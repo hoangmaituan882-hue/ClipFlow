@@ -1,7 +1,7 @@
 {
   "version": "0.4.0",
-  "pub_date": "2026-12-08T17:15:00.000Z",
-  "notes": "新增：全新边缘常驻便签牌组（三边吸附、撕离置顶与磁吸回槽、富文本/Markdown/待办/Obsidian .md 文件夹双向同步）；内置 Clawd Mono 可变等宽字体及品如/全濑/杨任东竹石体等 6 款离线字体与字重实时预览；新增硅基流动云端 OCR 与 B 站 Index-Translate 免费翻译源；修复 HDR 截屏过曝、Win10 圆角适配与浮窗幽灵遮罩卡死问题。",
+  "pub_date": "2026-12-08T17:32:55.835Z",
+  "notes": "新增：全新边缘常驻便签牌组：支持左 / 底 / 右三边吸附，提供药丸彩条与叠层栈两种外观，鼠标靠近级联扇开、点击从边缘平滑变形弹出，支持向外拖出固定为桌面置顶小组件或磁吸丢回牌组；便签富文本与 Markdown 体验：实时支持 H1–H3 标题、无序列表、可勾选待办清单、可点击链接与原生链接弹窗、选区深色气泡及「Aa」展开式格式与单条便签独立字体栏；便签高效管理与同步：支持「所有笔记」滑动胶囊切换、拖拽排序、归档/标记完成、上下条快捷键切换（Ctrl+[ / Ctrl+]）、一键打开最近编辑便签、自定义 6 色调色板、Obsidian 兼容 .md 文件夹实时双向同步及端到端加密云同步；内置 6 款离线字体与字重预览：新增 Clawd Mono（100–800 连续可变等宽字体）、品如手写体、cjkFonts 全濑体、杨任东竹石体（全套 200–800 七档原生实字重），搭配设置页可视化字体卡片网格、字重滑块与可编辑便签实时预览；新增硅基流动（SiliconFlow）云端免费 OCR 大模型引擎（支持 DeepSeek-OCR / PaddleOCR-VL-1.5 与自定义模型，DPAPI 加密保存密钥并可自动复用 AI 对话密钥）；新增 B 站 Index-Translate 免费在线翻译源（35B 开源翻译大模型，国内免密钥直连）\n改进：Windows HDR 显示器截屏深度适配：按显示器独立读取 SDRWhiteLevel，HDR10 屏幕走 DXGI 1.5 16-bit 浮点捕获与保色相色调映射，彻底消除截图过曝且 SDR 屏幕零额外开销；Windows 10 全面适配：修复主窗口与设置页圆角、优化毛玻璃与 Mica 降级判定并缓存系统版本号；截图原位贴片翻译增强：新增中文 OCR 英文词间粘连自动修复并打通硅基流动 OCR 引擎衔接；全面审查并优化边缘便签动效手感与性能：Rust 60Hz 光标监测零堆分配、文件夹同步加串行锁、窗口命中区域签名去重、打字保存回声抑制及 prefers-reduced-motion 无障碍适配；同步补齐简中、繁中、英语、日语、韩语 5 套完整界面文案\n修复：修复软件偶发卡死以及浮窗隐藏/缩小后局部透明区域挡住其他软件无法点击的问题（加固低级鼠标钩子自动过期兜底与 Win32 窗口穿透/区域同步）；修复点击「弹出贴纸」报错 localhost 连接被拒绝的问题；修复鼠标移动到屏幕边缘便签区域时牌组意外消失以及点击展开后边缘闪回又重展的抖动问题；修复部分场景下截图翻译无法触发或英文粘连导致译文异常的问题",
   "changes": {
     "added": [
       "全新边缘常驻便签牌组：支持左 / 底 / 右三边吸附，提供药丸彩条与叠层栈两种外观，鼠标靠近级联扇开、点击从边缘平滑变形弹出，支持向外拖出固定为桌面置顶小组件或磁吸丢回牌组",
@@ -48,5 +48,16 @@
       "Updated all 5 UI locales (zh-CN, zh-TW, en-US, ja-JP, ko-KR)"
     ]
   },
-  "platforms": {}
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcGgyK2RhT0RtOVFJOEY5ai9TUkVnSWhhVU10cDJQNVBoY3M0Z3pFQ0NyNFliZWhpeUlGOVY5dHhqMmRqTzk4VnRnNlV3aTdKZ3NHY0lLbXRIRGlRWlFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzUxMTc1CWZpbGU6Q2xpcEZsb3dfMC40LjBfeDY0LXNldHVwLmV4ZQpMbmRabEJQNU1WNTdCT05Ra1QvKzA4N3c0WHZTVzlISzMydjNjd3Q1dmJHQ1pVRVdyN3k1U0NHQVlsV21yK08yUk0ySzdaVlpwcHZMMTJJM1h1TmRBUT09Cg==",
+      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.4.0/ClipFlow_0.4.0_x64-setup.exe",
+      "size": 81112867
+    },
+    "windows-x86_64-portable": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcGhsaGR2K3FnR2NJTVNmSnFIaDRwQmlSOWwwNEl5d0xCNXBnRXJlTWVWb1R4L1hvajljQWZWV3VWQlBhTjVlRDR5VUZibUJ3S21NN1hKeFBQVldCRWdvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzUxMTc1CWZpbGU6Q2xpcEZsb3dfMC40LjBfeDY0LXBvcnRhYmxlLnppcAozMWR3NjNudWFsMXFjUTU2SVhWME1qUWFPRDJaZXJ0QVYxcE9qL01vR2JVQmtBcGRMaHNNYjZ5a1hNZXA2MnNGMEhMSzlhWnBscCtjZ2VRcnIrVWREdz09Cg==",
+      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.4.0/ClipFlow_0.4.0_x64-portable.zip",
+      "size": 83909865
+    }
+  }
 }
