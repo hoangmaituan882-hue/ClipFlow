@@ -72,3 +72,15 @@ pub const SELECTION_BUTTON_SHOW: &str = "selection-button-show";
 /// AI 窗口换上新的上下文（payload：AiContext）
 pub const AI_CONTEXT: &str = "ai-context";
 pub const EDITOR_OPEN: &str = "editor-open";
+/// 边缘便签数据有增删改/排序/归档变化，通知牌组、编辑窗与管理页同步刷新
+pub const NOTES_CHANGED: &str = "notes-changed";
+/// 光标进出边缘牌组有效命中区（Rust 侧感知，绕开 WebView2 切换穿透时丢失 mouseenter/leave 的问题）
+pub const NOTES_DECK_HOVER: &str = "notes-deck-hover";
+/// 要求「所有笔记」管理窗选中某条便签
+pub const NOTES_SELECT: &str = "notes-select";
+/// 拖拽桌面贴纸贴近/甩向右边缘时，通知牌组展示磁吸接收槽
+pub const NOTES_DECK_DOCK_HOVER: &str = "notes-deck-dock-hover";
+/// 便签收回边缘牌组瞬间，通知药丸做一次轻柔收入脉动
+pub const NOTES_DECK_PULSE: &str = "notes-deck-pulse";
+/// 贴纸编辑窗的物理运动阶段（morph-prep / morph-in / pop-in / tear-off / dragging / dock-hover / dock-leave / settle / morph-out / focus-pulse）
+pub const NOTES_EDITOR_MOTION: &str = "notes-editor-motion";

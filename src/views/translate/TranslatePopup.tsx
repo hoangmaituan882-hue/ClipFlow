@@ -340,15 +340,29 @@ export default function TranslatePopup() {
     }
     const shell = shellRef.current;
     if (isMac || !shell) {
-      void getCurrentWindow().hide();
+      shownRef.current = false;
+      void system.hideWindow().catch(() => getCurrentWindow().hide());
       return;
     }
     if (leaving.current) return;
-    const anim = shell.animate([{ opacity: 1, scale: '1' }, { opacity: 0, scale: '0.98' }], { duration: LEAVE_MS, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' });
+    const anim = shell.animate(
+      [
+        { opacity: 1, scale: '1' },
+        { opacity: 0, scale: '0.98' },
+      ],
+      { duration: LEAVE_MS, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' },
+    );
     if (blurRef.current) void system.backdropFade(false, LEAVE_MS).catch(() => undefined);
     const timer = window.setTimeout(() => {
+      // 关键：先清 leaving 锁、强制原生隐藏窗口，再撤销 forwards 动画，避免窗口残留成隐形吞点黑洞
+      leaving.current = null;
       shownRef.current = false;
-      void getCurrentWindow().hide();
+      void system
+        .hideWindow()
+        .catch(() => getCurrentWindow().hide())
+        .finally(() => {
+          anim.cancel();
+        });
     }, LEAVE_MS + 16);
     leaving.current = { anim, timer };
   }, []);

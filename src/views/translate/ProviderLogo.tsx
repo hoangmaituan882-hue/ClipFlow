@@ -23,6 +23,7 @@ const BADGES: Record<string, { bg: string; text: string }> = {
   bing: { bg: 'linear-gradient(135deg, #2fd1c4, #1b74e4)', text: 'b' },
   transmart: { bg: 'linear-gradient(135deg, #3d8bff, #6a4dff)', text: 'T' },
   youdao: { bg: '#e5322d', text: '有' },
+  indextranslate: { bg: 'linear-gradient(135deg, #fb7299, #00a1d6)', text: 'B' },
   deepl: { bg: '#0f2b46', text: 'D' },
   baidu: { bg: '#2932e1', text: '百' },
   caiyun: { bg: 'linear-gradient(135deg, #ffb347, #ff5f6d)', text: '彩' },

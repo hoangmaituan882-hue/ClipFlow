@@ -3,7 +3,9 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Check,
   ClipboardList,
+  Cloud,
   Crop,
   ExternalLink,
   FolderOpen,
@@ -14,6 +16,7 @@ import {
   type LucideIcon,
   Palette,
   Plug,
+  Plus,
   RefreshCw,
   RotateCcw,
   ScanText,
@@ -22,9 +25,11 @@ import {
   Settings2,
   ShieldCheck,
   Sparkles,
+  StickyNote,
   TextSelect,
   Video,
   Wifi,
+  X,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -32,15 +37,17 @@ import { useTranslation } from 'react-i18next';
 import { UI_LANGUAGE_NAMES, UI_LANGUAGES } from '@/i18n';
 import { formatBytes, relativeTime } from '@/lib/format';
 import { useEvent } from '@/lib/events';
-import { clipboard, ocr, record, system, update as updater } from '@/lib/ipc';
+import { clipboard, notes, ocr, record, system, update as updater } from '@/lib/ipc';
 import { accelLabel, isMac } from '@/lib/platform';
 import { useSettings, useSettingsStore } from '@/lib/settings';
 import { currentVisuals } from '@/lib/theme';
-import type { EngineStatus, HotkeyAction, MediaKind, PaddleDownload, Permissions, Settings } from '@/lib/types';
+import type { EngineStatus, HotkeyAction, MediaKind, NoteColor, NoteDockEdge, NoteDockStyle, NotePresetColor, PaddleDownload, Permissions, Settings } from '@/lib/types';
 import { BrandMark } from '@/ui/BrandMark';
 import { Button, SearchField, Segmented, Select, Slider, Switch, TextField } from '@/ui/controls';
 import { HotkeyInput } from '@/ui/HotkeyInput';
 import { confirmDialog, notify } from '@/ui/overlays';
+import { buildPaletteList, isHexColor, paletteOf } from '@/views/notes/noteTheme';
+import { NoteFontSettings } from '@/views/notes/NoteFontSettings';
 
 import { AiSettingsGroups } from './AiSettings';
 import { MailCodesRows } from './MailCodesSettings';
@@ -57,7 +64,7 @@ import { UpdateBanner, UpdateDialog, useUpdate } from './UpdateDialog';
 /** 验证码保留时间的预设（秒）；0 = 不删 */
 const OTP_EXPIRE_PRESETS = ['30', '60', '300', '0'];
 
-const SECTIONS = ['general', 'permissions', 'capture', 'longshot', 'record', 'ocr', 'translate', 'selection', 'ai', 'mcp', 'network', 'clipboard', 'hotkeys', 'appearance', 'storage', 'update', 'about'] as const;
+const SECTIONS = ['general', 'permissions', 'capture', 'longshot', 'record', 'ocr', 'translate', 'selection', 'ai', 'mcp', 'network', 'clipboard', 'notes', 'hotkeys', 'appearance', 'storage', 'update', 'about'] as const;
 type Section = (typeof SECTIONS)[number];
 
 /** 左边栏每个分类的图标和底色（像 macOS 的系统设置：彩色圆角方块里一个白色图标） */
@@ -74,6 +81,7 @@ const SECTION_ICON: Record<Section, [LucideIcon, string]> = {
   mcp: [Plug, '#7d5cf0'],
   network: [Wifi, '#007aff'],
   clipboard: [ClipboardList, '#ff9500'],
+  notes: [StickyNote, '#f0b429'],
   hotkeys: [Keyboard, '#636366'],
   appearance: [Palette, '#ff2d55'],
   storage: [HardDrive, '#8e8e93'],
@@ -580,7 +588,13 @@ export function SettingsPage({ section }: { section: string | null }) {
           <Group
             id="ocr"
             title={t('settings.section.ocr')}
-            note={info.data && !info.data.ocr.rapid ? t('settings.ocr.rapidMissing') : t('settings.ocr.note')}
+            note={
+              settings.ocr.engine === 'siliconflow'
+                ? t('settings.ocr.siliconflowNote')
+                : info.data && !info.data.ocr.rapid
+                  ? t('settings.ocr.rapidMissing')
+                  : t('settings.ocr.note')
+            }
           >
             <Row title={t('settings.ocr.engine')}>
               <Select
@@ -588,11 +602,18 @@ export function SettingsPage({ section }: { section: string | null }) {
                 options={[
                   { value: 'rapid', label: `RapidOCR${info.data?.ocr.rapid === false ? ` (${t('settings.ocr.unavailable')})` : ''}` },
                   ...(info.data?.ocr.paddle || settings.ocr.engine === 'paddle' ? [{ value: 'paddle' as const, label: 'PaddleOCR' }] : []),
+                  {
+                    value: 'siliconflow',
+                    label: `${t('settings.ocr.siliconflow')}${info.data?.ocr.siliconflow === false ? ` (${t('settings.ocr.needKey')})` : ''}`,
+                  },
                   { value: 'system', label: `${t('settings.ocr.system')}${info.data?.ocr.system === false ? ` (${t('settings.ocr.unavailable')})` : ''}` },
                 ]}
                 onChange={(v) => set((d) => void (d.ocr.engine = v))}
               />
             </Row>
+            {settings.ocr.engine === 'siliconflow' && (
+              <SiliconFlowOcrRows settings={settings} set={set} status={info.data?.ocr} />
+            )}
             <Row title={t('settings.ocr.autoCopy')} desc={t('settings.ocr.autoCopyDesc')}>
               <Switch checked={settings.ocr.autoCopy} onChange={(v) => set((d) => void (d.ocr.autoCopy = v))} />
             </Row>
@@ -828,8 +849,379 @@ export function SettingsPage({ section }: { section: string | null }) {
             </Row>
           </Group>
 
+          <Group id="notes" title={t('settings.section.notes')} note={t('settings.notes.note')}>
+            <Row title={t('settings.notes.enabled')} desc={t('settings.notes.enabledDesc')}>
+              <Switch
+                checked={settings.notes.enabled}
+                onChange={(v) => set((d) => void (d.notes.enabled = v))}
+                label={t('settings.notes.enabled')}
+              />
+            </Row>
+            <Row title={t('settings.notes.dockStyle')} desc={t('settings.notes.dockStyleDesc')}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {(['dots', 'stack'] as NoteDockStyle[]).map((styleId) => {
+                  const active = (settings.notes.dockStyle ?? 'dots') === styleId;
+                  const edge = settings.notes.dockEdge ?? 'right';
+                  const isLeft = edge === 'left';
+                  const isBottom = edge === 'bottom';
+                  return (
+                    <button
+                      key={styleId}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => set((d) => void (d.notes.dockStyle = styleId))}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        gap: 5,
+                        padding: 0,
+                        background: 'transparent',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span
+                        style={{
+                          position: 'relative',
+                          width: 96,
+                          height: 60,
+                          borderRadius: 10,
+                          border: active ? '2px solid var(--cn-accent)' : '1px solid var(--cn-separator)',
+                          background: 'var(--cn-fill-quaternary)',
+                          boxShadow: active ? '0 0 0 2px color-mix(in srgb, var(--cn-accent) 20%, transparent)' : 'none',
+                          overflow: 'hidden',
+                          display: 'block',
+                          transition: 'border-color 150ms ease, box-shadow 150ms ease',
+                        }}
+                      >
+                        {active && (
+                          <span
+                            style={{
+                              position: 'absolute',
+                              left: 5,
+                              top: 5,
+                              width: 14,
+                              height: 14,
+                              borderRadius: '50%',
+                              background: 'var(--cn-accent)',
+                              color: '#fff',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <Check size={9} strokeWidth={3} />
+                          </span>
+                        )}
+                        {styleId === 'dots' ? (
+                          <span
+                            style={{
+                              position: 'absolute',
+                              ...(isBottom
+                                ? { bottom: 0, left: '50%', transform: 'translateX(-50%)', flexDirection: 'row', padding: '2px 4px', borderRadius: '4px 4px 0 0' }
+                                : isLeft
+                                  ? { left: 0, top: '50%', transform: 'translateY(-50%)', flexDirection: 'column', padding: '4px 2px', borderRadius: '0 4px 4px 0' }
+                                  : { right: 0, top: '50%', transform: 'translateY(-50%)', flexDirection: 'column', padding: '4px 2px', borderRadius: '4px 0 0 4px' }),
+                              background: 'rgba(34, 36, 48, 0.56)',
+                              display: 'inline-flex',
+                              gap: 2,
+                            }}
+                          >
+                            {['#f5e27a', '#a8e6cf', '#a8d1ff', '#f8b195'].map((c) => (
+                              <span
+                                key={c}
+                                style={{
+                                  width: isBottom ? 6 : 2.5,
+                                  height: isBottom ? 2.5 : 6,
+                                  borderRadius: 2,
+                                  background: c,
+                                }}
+                              />
+                            ))}
+                          </span>
+                        ) : (
+                          <span
+                            style={{
+                              position: 'absolute',
+                              ...(isBottom
+                                ? { bottom: 0, left: '50%', transform: 'translateX(-50%)', width: 26, height: 11 }
+                                : isLeft
+                                  ? { left: 0, top: '50%', transform: 'translateY(-50%)', width: 11, height: 26 }
+                                  : { right: 0, top: '50%', transform: 'translateY(-50%)', width: 11, height: 26 }),
+                            }}
+                          >
+                            {['#f5e27a', '#a8d1ff', '#f8b195'].map((c, idx) => (
+                              <span
+                                key={c}
+                                style={{
+                                  position: 'absolute',
+                                  ...(isBottom
+                                    ? { bottom: 0, left: idx * 3, width: 18, height: 10 - idx * 1.2, borderRadius: '3px 3px 0 0' }
+                                    : isLeft
+                                      ? { left: 0, top: idx * 3, width: 10 - idx * 1.2, height: 18, borderRadius: '0 3px 3px 0' }
+                                      : { right: 0, top: idx * 3, width: 10 - idx * 1.2, height: 18, borderRadius: '3px 0 0 3px' }),
+                                  background: c,
+                                  border: '0.5px solid rgba(0,0,0,0.14)',
+                                  zIndex: 5 - idx,
+                                }}
+                              />
+                            ))}
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: active ? 600 : 400,
+                          color: active ? 'var(--cn-accent)' : 'var(--cn-label-secondary)',
+                        }}
+                      >
+                        {t(styleId === 'dots' ? 'settings.notes.dockStyleDots' : 'settings.notes.dockStyleStack')}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </Row>
+            <Row title={t('settings.notes.dockEdge')} desc={t('settings.notes.dockEdgeDesc')}>
+              <Segmented
+                value={settings.notes.dockEdge ?? 'right'}
+                options={[
+                  { value: 'left' as NoteDockEdge, label: t('settings.notes.edgeLeft') },
+                  { value: 'bottom' as NoteDockEdge, label: t('settings.notes.edgeBottom') },
+                  { value: 'right' as NoteDockEdge, label: t('settings.notes.edgeRight') },
+                ]}
+                onChange={(v) => set((d) => void (d.notes.dockEdge = v))}
+              />
+            </Row>
+            <NoteFontSettings settings={settings} set={set} />
+            <Row title={t('settings.notes.defaultColor')} desc={t('settings.notes.defaultColorDesc')}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                {buildPaletteList(settings.notes.customPalette).map((cid: NoteColor) => {
+                  const selected = settings.notes.defaultColor === cid;
+                  const p = paletteOf(cid);
+                  const label = isHexColor(cid) ? cid : t(`notes.colors.${cid as NotePresetColor}`);
+                  return (
+                    <button
+                      key={cid}
+                      type="button"
+                      title={label}
+                      aria-label={label}
+                      onClick={() => set((d) => void (d.notes.defaultColor = cid))}
+                      style={{
+                        width: 20,
+                        height: 20,
+                        borderRadius: '50%',
+                        backgroundColor: p.bg,
+                        border: selected ? '1.5px solid var(--cn-bg)' : '1px solid rgba(0,0,0,0.16)',
+                        boxShadow: selected ? '0 0 0 1.6px var(--cn-label)' : 'none',
+                        transform: selected ? 'scale(1.08)' : 'scale(1)',
+                        transition: 'transform 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease',
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </Row>
+            <Row title={t('settings.notes.customPalette')} desc={t('settings.notes.customPaletteDesc')}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {(settings.notes.customPalette ?? []).map((hex) => (
+                  <span
+                    key={hex}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '2px 6px 2px 4px',
+                      borderRadius: 999,
+                      background: 'var(--cn-fill-tertiary)',
+                      fontSize: 11,
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 12,
+                        height: 12,
+                        borderRadius: '50%',
+                        backgroundColor: hex,
+                        border: '1px solid rgba(0,0,0,0.18)',
+                      }}
+                    />
+                    <span className="cn-mono">{hex}</span>
+                    <button
+                      type="button"
+                      aria-label={t('common.delete')}
+                      onClick={() =>
+                        set((d) => {
+                          d.notes.customPalette = (d.notes.customPalette ?? []).filter((c) => c !== hex);
+                          if (d.notes.defaultColor === hex) d.notes.defaultColor = 'green';
+                        })
+                      }
+                      style={{ display: 'inline-flex', opacity: 0.65, cursor: 'pointer' }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+                {(settings.notes.customPalette?.length ?? 0) < 6 && (
+                  <label
+                    title={t('notes.pickCustomColor')}
+                    style={{
+                      position: 'relative',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '3px 8px',
+                      borderRadius: 7,
+                      border: '1px dashed var(--cn-separator)',
+                      fontSize: 12,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Plus size={12} />
+                    <span>{t('settings.notes.addColor')}</span>
+                    <input
+                      type="color"
+                      defaultValue="#F8D7E8"
+                      onChange={(e) => {
+                        const hex = e.target.value.toUpperCase();
+                        set((d) => {
+                          const list = d.notes.customPalette ?? [];
+                          if (!list.includes(hex) && list.length < 6) {
+                            d.notes.customPalette = [...list, hex];
+                          }
+                        });
+                      }}
+                      style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer', width: '100%' }}
+                    />
+                  </label>
+                )}
+              </div>
+            </Row>
+            <Row title={t('settings.notes.markdownPreview')} desc={t('settings.notes.markdownPreviewDesc')}>
+              <Switch
+                checked={settings.notes.markdownPreview ?? false}
+                onChange={(v) => set((d) => void (d.notes.markdownPreview = v))}
+                label={t('settings.notes.markdownPreview')}
+              />
+            </Row>
+            <Row title={t('settings.notes.cloudSync')} desc={t('settings.notes.cloudSyncDesc')}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Button
+                  size="sm"
+                  icon={Cloud}
+                  onClick={() =>
+                    void notes
+                      .syncNow()
+                      .then((count) => notify.success(t('notes.syncSuccess', { count })))
+                      .catch(notify.error)
+                  }
+                >
+                  {t('notes.syncNow')}
+                </Button>
+                <Switch
+                  checked={settings.notes.cloudSync ?? true}
+                  onChange={(v) => set((d) => void (d.notes.cloudSync = v))}
+                  label={t('settings.notes.cloudSync')}
+                />
+              </div>
+            </Row>
+            <Row
+              title={t('settings.notes.notesFolder')}
+              desc={
+                settings.notes.notesFolder?.trim() ? (
+                  <span className="cn-selectable">{settings.notes.notesFolder}</span>
+                ) : (
+                  t('settings.notes.notesFolderDesc')
+                )
+              }
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <Button
+                  size="sm"
+                  icon={FolderOpen}
+                  onClick={() =>
+                    void system.pickDirectory().then((dir) => {
+                      if (dir) {
+                        set((d) => void (d.notes.notesFolder = dir));
+                      }
+                    })
+                  }
+                >
+                  {t('settings.notes.chooseFolder')}
+                </Button>
+                {settings.notes.notesFolder?.trim() && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => void notes.openFolder().catch(notify.error)}
+                    >
+                      {t('common.open')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={RefreshCw}
+                      onClick={() =>
+                        void notes
+                          .syncFolderNow()
+                          .then((count) => notify.success(t('notes.folderSyncSuccess', { count })))
+                          .catch(notify.error)
+                      }
+                    >
+                      {t('settings.notes.syncFolderNow')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => set((d) => void (d.notes.notesFolder = ''))}
+                    >
+                      {t('settings.translate.clear')}
+                    </Button>
+                  </>
+                )}
+              </div>
+            </Row>
+            {(['notesManager', 'notesNew', 'notesOpenLast', 'notesToggleDeck'] as HotkeyAction[]).map((a) => {
+              const status = hk(a);
+              return (
+                <Row
+                  key={a}
+                  title={t(`settings.hotkeys.${a}`)}
+                  desc={status && !status.ok ? <span className="set-row__error">{status.error}</span> : undefined}
+                >
+                  <HotkeyInput value={settings.hotkeys[a]} error={status ? !status.ok : false} onChange={(v) => setHotkey(a, v)} />
+                </Row>
+              );
+            })}
+            <Row
+              title={t('settings.notes.editorShortcuts')}
+              desc={t('settings.notes.editorShortcutsDesc', { mod: isMac ? '⌘' : 'Ctrl+' })}
+            />
+            <Row title={t('settings.notes.hideInFullscreen')} desc={t('settings.notes.hideInFullscreenDesc')}>
+              <Switch
+                checked={settings.notes.hideInFullscreen}
+                onChange={(v) => set((d) => void (d.notes.hideInFullscreen = v))}
+                label={t('settings.notes.hideInFullscreen')}
+              />
+            </Row>
+            <Row title={t('settings.notes.excludeFromCapture')} desc={t('settings.notes.excludeFromCaptureDesc')}>
+              <Switch
+                checked={settings.notes.excludeFromCapture}
+                onChange={(v) => set((d) => void (d.notes.excludeFromCapture = v))}
+                label={t('settings.notes.excludeFromCapture')}
+              />
+            </Row>
+            <Row title={t('settings.notes.openManager')}>
+              <Button size="sm" icon={ExternalLink} onClick={() => void notes.openManager()}>
+                {t('notes.allNotes')}
+              </Button>
+            </Row>
+          </Group>
+
           <Group id="hotkeys" title={t('settings.section.hotkeys')} note={t('settings.hotkeys.note')}>
-            {(['capture', 'instant', 'longshot', 'ocr', 'clipboard', 'translate', 'inputTranslate', 'ai', 'pinClipboard'] as HotkeyAction[]).map((a) => {
+            {(['capture', 'instant', 'longshot', 'ocr', 'clipboard', 'notesManager', 'notesNew', 'notesOpenLast', 'notesToggleDeck', 'translate', 'inputTranslate', 'ai', 'pinClipboard'] as HotkeyAction[]).map((a) => {
               const status = hk(a);
               return (
                 <Row key={a} title={t(`settings.hotkeys.${a}`)} desc={status && !status.ok ? <span className="set-row__error">{status.error}</span> : undefined}>
@@ -857,7 +1249,15 @@ export function SettingsPage({ section }: { section: string | null }) {
           <Group
             id="appearance"
             title={t('settings.section.appearance')}
-            note={visuals && !visuals.transparencyEnabled ? t('settings.appearance.transparencyOff') : visuals?.powerSaver ? t('settings.appearance.powerSaver') : undefined}
+            note={
+              visuals?.micaSupported === false
+                ? t('settings.appearance.micaUnsupported')
+                : visuals && !visuals.transparencyEnabled
+                  ? t('settings.appearance.transparencyOff')
+                  : visuals?.powerSaver
+                    ? t('settings.appearance.powerSaver')
+                    : undefined
+            }
           >
             <Row title={t('settings.appearance.theme')}>
               <Segmented
@@ -871,15 +1271,17 @@ export function SettingsPage({ section }: { section: string | null }) {
               />
             </Row>
             <Row title={t('settings.appearance.glass')} desc={t('settings.appearance.glassDesc')}>
-              <Segmented
-                value={settings.appearance.glassEffect}
-                options={[
-                  { value: 'auto', label: t('settings.appearance.auto') },
-                  { value: 'on', label: t('settings.appearance.on') },
-                  { value: 'off', label: t('settings.appearance.off') },
-                ]}
-                onChange={(v) => set((d) => void (d.appearance.glassEffect = v))}
-              />
+              <div style={visuals?.micaSupported === false ? { opacity: 0.45, pointerEvents: 'none' } : undefined}>
+                <Segmented
+                  value={settings.appearance.glassEffect}
+                  options={[
+                    { value: 'auto', label: t('settings.appearance.auto') },
+                    { value: 'on', label: t('settings.appearance.on') },
+                    { value: 'off', label: t('settings.appearance.off') },
+                  ]}
+                  onChange={(v) => set((d) => void (d.appearance.glassEffect = v))}
+                />
+              </div>
             </Row>
           </Group>
 
@@ -1017,6 +1419,173 @@ export function SettingsPage({ section }: { section: string | null }) {
 }
 
 /** PaddleOCR：下载（带进度）/ 已安装可删除 / 处理器不支持 */
+const SILICONFLOW_OCR_PRESETS = [
+  { value: 'deepseek-ai/DeepSeek-OCR', label: 'DeepSeek-OCR（推荐）' },
+  { value: 'PaddlePaddle/PaddleOCR-VL-1.5', label: 'PaddleOCR-VL-1.5（0.9B 文档解析）' },
+  { value: 'PaddlePaddle/PaddleOCR-VL', label: 'PaddleOCR-VL' },
+  { value: 'Qwen/Qwen2.5-VL-7B-Instruct', label: 'Qwen2.5-VL-7B-Instruct' },
+  { value: 'THUDM/GLM-4.1V-9B-Thinking', label: 'GLM-4.1V-9B-Thinking' },
+] as const;
+
+function SiliconFlowOcrRows({
+  settings,
+  set,
+  status,
+}: {
+  settings: Settings;
+  set: (mutate: (d: Settings) => void) => void;
+  status?: EngineStatus;
+}) {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const secrets = useQuery({ queryKey: ['secrets'], queryFn: system.secrets });
+  const [keyDraft, setKeyDraft] = useState('');
+  const [savingKey, setSavingKey] = useState(false);
+
+  const curModel = settings.ocr.siliconflowModel || 'deepseek-ai/DeepSeek-OCR';
+  const isPreset = SILICONFLOW_OCR_PRESETS.some((p) => p.value === curModel);
+  const [customMode, setCustomMode] = useState(!isPreset);
+  const [customModelDraft, setCustomModelDraft] = useState(curModel);
+  const [baseUrlDraft, setBaseUrlDraft] = useState(settings.ocr.siliconflowBaseUrl || 'https://api.siliconflow.cn/v1');
+
+  useEffect(() => {
+    setCustomModelDraft(curModel);
+    if (!SILICONFLOW_OCR_PRESETS.some((p) => p.value === curModel)) {
+      setCustomMode(true);
+    }
+  }, [curModel]);
+
+  useEffect(() => {
+    setBaseUrlDraft(settings.ocr.siliconflowBaseUrl || 'https://api.siliconflow.cn/v1');
+  }, [settings.ocr.siliconflowBaseUrl]);
+
+  const savedMask = secrets.data?.siliconflow ?? null;
+  const keyDesc = savedMask
+    ? t('settings.ocr.siliconflowKeySaved', { mask: savedMask })
+    : status?.siliconflowFromAi
+      ? t('settings.ocr.siliconflowKeyFromAi')
+      : t('settings.ocr.siliconflowKeyDesc');
+
+  const saveKey = async () => {
+    const trimmed = keyDraft.trim();
+    if (!trimmed) return;
+    setSavingKey(true);
+    try {
+      await system.setSecret('siliconflow', trimmed);
+      setKeyDraft('');
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['secrets'] }),
+        qc.invalidateQueries({ queryKey: ['app-info'] }),
+        qc.invalidateQueries({ queryKey: ['ocr-status'] }),
+      ]);
+      notify.success(t('settings.ocr.siliconflowKeyUpdated'));
+    } catch (err) {
+      notify.error(err);
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
+  const clearKey = async () => {
+    setSavingKey(true);
+    try {
+      await system.setSecret('siliconflow', null);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['secrets'] }),
+        qc.invalidateQueries({ queryKey: ['app-info'] }),
+        qc.invalidateQueries({ queryKey: ['ocr-status'] }),
+      ]);
+      notify.success(t('settings.ocr.siliconflowKeyCleared'));
+    } catch (err) {
+      notify.error(err);
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
+  return (
+    <>
+      <Row title={t('settings.ocr.siliconflowModel')} desc={t('settings.ocr.siliconflowModelDesc')}>
+        <Select
+          value={customMode ? '__custom__' : curModel}
+          options={[
+            ...SILICONFLOW_OCR_PRESETS.map((p) => ({ value: p.value, label: p.label })),
+            { value: '__custom__', label: t('settings.ocr.siliconflowCustomModel') },
+          ]}
+          onChange={(v) => {
+            if (v === '__custom__') {
+              setCustomMode(true);
+            } else {
+              setCustomMode(false);
+              set((d) => void (d.ocr.siliconflowModel = v));
+            }
+          }}
+        />
+      </Row>
+      {customMode && (
+        <Row title={t('settings.ocr.siliconflowCustomModelId')} desc={t('settings.ocr.siliconflowCustomModelIdDesc')}>
+          <TextField
+            value={customModelDraft}
+            placeholder="deepseek-ai/DeepSeek-OCR"
+            style={{ width: 260 }}
+            onChange={(e) => setCustomModelDraft(e.target.value)}
+            onBlur={() => {
+              const v = customModelDraft.trim();
+              if (v && v !== settings.ocr.siliconflowModel) {
+                set((d) => void (d.ocr.siliconflowModel = v));
+              }
+            }}
+          />
+        </Row>
+      )}
+      <Row title={t('settings.ocr.siliconflowKey')} desc={keyDesc}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <TextField
+            type="password"
+            value={keyDraft}
+            placeholder={savedMask ? t('settings.translate.changeKey') : 'sk-...'}
+            style={{ width: 170 }}
+            onChange={(e) => setKeyDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void saveKey();
+            }}
+          />
+          <Button size="sm" loading={savingKey} disabled={!keyDraft.trim()} onClick={() => void saveKey()}>
+            {t('common.save')}
+          </Button>
+          {savedMask && (
+            <Button size="sm" variant="ghost" disabled={savingKey} onClick={() => void clearKey()}>
+              {t('settings.translate.clear')}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => void system.openUrl('https://cloud.siliconflow.cn/account/ak').catch(notify.error)}
+          >
+            {t('settings.ocr.siliconflowGetKey')}
+          </Button>
+        </div>
+      </Row>
+      <Row title={t('settings.ocr.siliconflowBaseUrl')} desc={t('settings.ocr.siliconflowBaseUrlDesc')}>
+        <TextField
+          value={baseUrlDraft}
+          placeholder="https://api.siliconflow.cn/v1"
+          style={{ width: 260 }}
+          onChange={(e) => setBaseUrlDraft(e.target.value)}
+          onBlur={() => {
+            const v = baseUrlDraft.trim() || 'https://api.siliconflow.cn/v1';
+            setBaseUrlDraft(v);
+            if (v !== settings.ocr.siliconflowBaseUrl) {
+              set((d) => void (d.ocr.siliconflowBaseUrl = v));
+            }
+          }}
+        />
+      </Row>
+    </>
+  );
+}
+
 function PaddleEngineRow({ status }: { status?: EngineStatus }) {
   const { t } = useTranslation();
   const qc = useQueryClient();

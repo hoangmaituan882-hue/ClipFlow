@@ -83,6 +83,8 @@ const ICONS: Record<string, LucideIcon> = {
   instant: Camera,
   longshot: ScrollText,
   clipboard: ClipboardList,
+  notes: StickyNote,
+  noteNew: PenLine,
   ai: Bot,
   pinImage: ImageUp,
   restore: History,

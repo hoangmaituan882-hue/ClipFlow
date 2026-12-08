@@ -23,7 +23,7 @@ use crate::ocr::{
     self,
     reflow::{aabb, char_width, needs_space, vertical_overlap, OcrBlock, Rect},
 };
-use crate::platform::{MonitorId, PhysicalRect};
+use crate::platform::{self, MonitorId, PhysicalRect};
 use crate::state::state;
 use crate::translate::{self, TranslateRequest};
 
@@ -901,6 +901,242 @@ fn split_back(text: &str, n: usize) -> Option<Vec<String>> {
     (by_line.len() == n).then_some(by_line)
 }
 
+/// 判断一条英文 OCR 文本是否被中文模型（PP-OCRv4 等）粘连掉了词间空格：
+/// 例如 `FinancialMarketAnalysisSkill-LetTabbitcheck-isthebull marketreallyhere?`。
+/// 跳过 URL、文件路径与代码标识符，避免误伤。
+fn looks_glued_latin(text: &str) -> bool {
+    let t = text.trim();
+    if t.len() < 12 {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.contains("http://")
+        || lower.contains("https://")
+        || lower.contains("www.")
+        || t.contains(":\\")
+        || t.contains('/')
+        || t.contains('_')
+    {
+        return false;
+    }
+    let mut alpha = 0usize;
+    let mut spaces = 0usize;
+    let mut run = 0usize;
+    let mut max_run = 0usize;
+    for ch in t.chars() {
+        if ch.is_ascii_alphabetic() {
+            alpha += 1;
+            run += 1;
+            if run > max_run {
+                max_run = run;
+            }
+        } else {
+            run = 0;
+            if ch.is_whitespace() {
+                spaces += 1;
+            }
+        }
+    }
+    alpha >= 12 && (max_run >= 16 || (alpha >= 18 && (spaces + 1) * 11 < alpha))
+}
+
+/// 纯文本兜底：在驼峰边界（`FinancialMarket`）、破折号/连字符两侧以及句末标点后补空格。
+fn split_glued_camel_and_punct(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 16);
+    for i in 0..chars.len() {
+        let c = chars[i];
+        let prev = i.checked_sub(1).map(|j| chars[j]);
+        let next = chars.get(i + 1).copied();
+        if let Some(p) = prev {
+            // 小写接大写：FinancialMarket -> Financial Market
+            let camel_lower_upper = p.is_ascii_lowercase() && c.is_ascii_uppercase();
+            // 缩写后接单词：HTMLParser -> HTML Parser
+            let camel_acronym = p.is_ascii_uppercase()
+                && c.is_ascii_uppercase()
+                && next.is_some_and(|n| n.is_ascii_lowercase());
+            // 句号/逗号/问号/感叹号/冒号后紧跟字母：Tabbit.You -> Tabbit. You
+            let after_punct = matches!(p, '.' | ',' | '?' | '!' | ':' | ';')
+                && c.is_ascii_alphabetic();
+            if camel_lower_upper || camel_acronym || after_punct {
+                out.push(' ');
+            }
+        }
+        if matches!(c, '—' | '–') {
+            if !out.ends_with(' ') && !out.is_empty() {
+                out.push(' ');
+            }
+            out.push(c);
+            if next.is_some_and(|n| !n.is_whitespace()) {
+                out.push(' ');
+            }
+        } else if c == '-'
+            && prev.is_some_and(|p| p.is_ascii_alphabetic())
+            && next.is_some_and(|n| n.is_ascii_uppercase())
+        {
+            // Skill-Let -> Skill - Let（不拆常见小写连字符词如 e-mail / well-known）
+            out.push_str(" - ");
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn ascii_alpha_count(s: &str) -> usize {
+    s.chars().filter(|c| c.is_ascii_alphabetic()).count()
+}
+
+fn whitespace_count(s: &str) -> usize {
+    s.chars().filter(|c| c.is_whitespace()).count()
+}
+
+/// 在 `haystack`（ASCII 小写字节）的 `[from..limit]` 范围内找与 `word` 最佳匹配的子串，
+/// 允许长度 >= 5 的词有 1 处单字误识（如系统 OCR 把 `verification` 认成 `verificatian`）。
+fn find_fuzzy_word(haystack: &[u8], word: &[u8], from: usize, max_lookahead: usize) -> Option<(usize, usize)> {
+    let wlen = word.len();
+    if wlen == 0 || from + wlen > haystack.len() {
+        return None;
+    }
+    let end_start = (from + max_lookahead).min(haystack.len() - wlen);
+    // 先找精确匹配
+    for i in from..=end_start {
+        if &haystack[i..i + wlen] == word {
+            return Some((i, i + wlen));
+        }
+    }
+    // 长度 >= 5 的词允许最多 1 个字母替换（避免系统 OCR 个别字母认错就丢掉整个词边界）
+    if wlen >= 5 {
+        for i in from..=end_start {
+            let mismatches = haystack[i..i + wlen]
+                .iter()
+                .zip(word.iter())
+                .filter(|(a, b)| a != b)
+                .count();
+            if mismatches <= 1 {
+                return Some((i, i + wlen));
+            }
+        }
+    }
+    None
+}
+
+/// 把系统 OCR 带空格的参考结果里的词边界「投影」回 PaddleOCR 的干净原文上：
+/// 只向原文插入空格，绝不带入系统 OCR 在小字英文上的误识字符（如把英文乱认成中文偏旁）。
+fn project_word_spaces(orig: &str, spaced_ref: &str) -> String {
+    let orig_bytes: Vec<u8> = orig.bytes().collect();
+    let lower: Vec<u8> = orig.bytes().map(|b| b.to_ascii_lowercase()).collect();
+    let mut boundaries = vec![false; orig_bytes.len() + 1];
+
+    // 按空白与破折号切词，保留词内数字（如系统 OCR 把 `Exclusives` 认成 `Exclus1ves` 时仍作为一个整词，
+    // 交给 1 字符容错的模糊匹配整体对上 `Exclusives`，不会在 `1` 处把单词腰斩）
+    let mut ref_words: Vec<String> = Vec::new();
+    for raw_tok in spaced_ref.split(|c: char| c.is_whitespace() || matches!(c, '—' | '–' | '-')) {
+        let trimmed = raw_tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if trimmed.is_empty() {
+            continue;
+        }
+        // 只保留以 ASCII 字母为主的词（过滤纯数字或混入中文乱码的段）
+        let ascii_alpha = trimmed.chars().filter(|c| c.is_ascii_alphabetic()).count();
+        if ascii_alpha == 0 || !trimmed.is_ascii() || ascii_alpha * 2 < trimmed.len() {
+            continue;
+        }
+        ref_words.push(trimmed.to_ascii_lowercase());
+    }
+
+    let mut cursor = 0usize;
+    for w in &ref_words {
+        // 单字母词只认常见英文词 a / I，避免随机单字母乱切
+        if w.len() == 1 && !matches!(w.as_str(), "a" | "i") {
+            continue;
+        }
+        let lookahead = if w.len() <= 2 { 8 } else { 28 };
+        if let Some((start, end)) = find_fuzzy_word(&lower, w.as_bytes(), cursor, lookahead) {
+            // 对单字母 a/i，要求紧挨着上一个已匹配词的边界，避免误切进长词内部
+            if w.len() == 1 && start != cursor {
+                continue;
+            }
+            boundaries[start] = true;
+            boundaries[end] = true;
+            cursor = end;
+        }
+    }
+
+    // 只在 ASCII 字母/数字/标点合法位置插空格，原字符一字不改
+    let mut out = String::with_capacity(orig.len() + 24);
+    for (idx, ch) in orig.char_indices() {
+        if boundaries[idx]
+            && !out.is_empty()
+            && !out.ends_with(' ')
+            && !ch.is_whitespace()
+            && !matches!(ch, '.' | ',' | '?' | '!' | ':' | ';' | ')' | ']' | '’' | '\'')
+        {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    split_glued_camel_and_punct(&out)
+}
+
+/// 当 PaddleOCR / RapidOCR 的中文识别模型把英文句子粘连成一长串无空格字母时，
+/// 裁出该行原图交给系统原生 OCR（Windows.Media.Ocr，按词切分天生保留英文空格）提取词边界，
+/// 再把空格安全投影回原有字符上（零错字、保留精确像素坐标框）。
+fn repair_glued_latin_blocks(image: &RgbaImage, blocks: &mut [OcrBlock]) -> usize {
+    let sys_ok = platform::system_ocr_available();
+    let (iw, ih) = image.dimensions();
+    let mut repaired = 0usize;
+
+    for b in blocks.iter_mut() {
+        if !looks_glued_latin(&b.text) {
+            continue;
+        }
+        let orig_alpha = ascii_alpha_count(&b.text);
+        let orig_spaces = whitespace_count(&b.text);
+        let mut candidate: Option<String> = None;
+
+        if sys_ok {
+            let r = aabb(&b.quad);
+            let pad = (r.h * 0.35).clamp(6.0, 24.0);
+            let x0 = (r.x - pad).floor().max(0.0) as u32;
+            let y0 = (r.y - pad).floor().max(0.0) as u32;
+            let x1 = (r.right() + pad).ceil().min(f64::from(iw)) as u32;
+            let y1 = (r.bottom() + pad).ceil().min(f64::from(ih)) as u32;
+            if x1 > x0 + 4 && y1 > y0 + 4 {
+                let mut crop = image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0).to_image();
+                // 小字行先放大两倍再交给 Windows OCR，英文分词与空格更稳
+                if crop.height() < 90 && crop.width() * crop.height() < 400_000 {
+                    crop = image::imageops::resize(
+                        &crop,
+                        crop.width() * 2,
+                        crop.height() * 2,
+                        image::imageops::FilterType::CatmullRom,
+                    );
+                }
+                if let Ok(lines) = platform::system_ocr(&crop) {
+                    let joined = lines
+                        .into_iter()
+                        .map(|l| l.text.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let projected = project_word_spaces(&b.text, &joined);
+                    if whitespace_count(&projected) > orig_spaces && orig_alpha > 0 {
+                        candidate = Some(projected);
+                    }
+                }
+            }
+        }
+
+        let final_text = candidate.unwrap_or_else(|| split_glued_camel_and_punct(&b.text));
+        if whitespace_count(&final_text) > orig_spaces {
+            tracing::debug!(before = %b.text, after = %final_text, "英文粘连已恢复词间空格");
+            b.text = final_text;
+            repaired += 1;
+        }
+    }
+    repaired
+}
+
 /// 识别完、开始翻译前先把要翻的每一行的位置（本屏局部物理坐标 x, y, 宽, 高）交给前端：
 /// 翻译要等网络，这段时间遮罩在这些行上放"正在加载"的占位动画，而不是整块干等。
 pub async fn translate_region(
@@ -923,12 +1159,36 @@ pub async fn translate_region(
         imaging::crop_opaque(&shot.image, req.rect)?
     };
     let ocr_app = app.clone();
-    let (result, image) = tauri::async_runtime::spawn_blocking(move || {
-        ocr::recognize(&ocr_app, &image, None, false).map(|r| (r, image))
+    let (mut ocr_blocks, image) = tauri::async_runtime::spawn_blocking(move || {
+        // 若用户把 OCR 引擎设为硅基流动，且所选模型支持 <|grounding|> 坐标输出（如 DeepSeek-OCR），
+        // 优先直接用硅基流动拿到精准带空格的文字与像素坐标框；失败或选用无框模型时自动回退本地引擎
+        let use_siliconflow = state(&ocr_app).settings.read().ocr.engine == "siliconflow";
+        if use_siliconflow {
+            match ocr::siliconflow::try_recognize_blocks(&ocr_app, &image) {
+                Ok(Some(blocks)) => {
+                    tracing::info!(blocks = blocks.len(), "截图原位翻译使用硅基流动定位 OCR");
+                    return Ok((blocks, image));
+                }
+                Ok(None) => {
+                    tracing::debug!("当前硅基流动模型无定位框或未填密钥，截图原位翻译改用本地引擎");
+                }
+                Err(err) => {
+                    tracing::warn!("硅基流动定位 OCR 失败，截图原位翻译回退本地引擎：{err}");
+                }
+            }
+        }
+        // 小选区先放大两倍再识字（小字号英文词间距更清晰）；主引擎若选了无坐标框的云端模型则自动走本地引擎拿框
+        let upscale = image.width() * image.height() < 1_500_000;
+        let engine = ocr::local_engine_for_geometry(&ocr_app);
+        ocr::recognize(&ocr_app, &image, engine, upscale).map(|r| (r.blocks, image))
     })
     .await
     .map_err(|e| AppError::msg(e.to_string()))??;
-    let mut blocks = layout_blocks(&result.blocks, Some(&image));
+    let repaired = repair_glued_latin_blocks(&image, &mut ocr_blocks);
+    if repaired > 0 {
+        tracing::info!(repaired, "原位翻译已修复英文无空格粘连块");
+    }
+    let mut blocks = layout_blocks(&ocr_blocks, Some(&image));
     if blocks.is_empty() {
         return Err(AppError::msg("选区里没有识别到文字"));
     }
@@ -1387,5 +1647,66 @@ mod tests {
         let out = layout_blocks(&blocks, None);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].text(), "March 31, 2026");
+    }
+
+    #[test]
+    fn glued_latin_detection_and_fallback_split_work() {
+        assert!(looks_glued_latin(
+            "FinancialMarketAnalysisSkill-LetTabbitcheck-isthebull marketreallyhere?"
+        ));
+        assert!(looks_glued_latin(
+            "TabbitStudentExclusives-CompletestudentverificationtounlockaPromembershipandcampusskills."
+        ));
+        assert!(looks_glued_latin(
+            "TabbitReferralProgram-InviteanewusertoTabbit.YoubothgetPro."
+        ));
+        // 正常带空格的英文、URL、文件路径、代码标识符不误判
+        assert!(!looks_glued_latin(
+            "Financial Market Analysis Skill - Let Tabbit check—is the bull market really here?"
+        ));
+        assert!(!looks_glued_latin("https://github.com/hoangmaituan882-hue/ClipFlow"));
+        assert!(!looks_glued_latin("C:\\Users\\Linze\\Documents\\longfilename.txt"));
+        assert!(!looks_glued_latin("some_long_snake_case_identifier_name"));
+
+        assert_eq!(
+            split_glued_camel_and_punct("FinancialMarketAnalysisSkill-LetTabbit"),
+            "Financial Market Analysis Skill - Let Tabbit"
+        );
+        assert_eq!(
+            split_glued_camel_and_punct("Tabbit.You"),
+            "Tabbit. You"
+        );
+
+        // 投影词边界：即使系统 OCR 把小字英文认出中文乱码或单字拼错，也绝不污染原文字符，只精准还原空格
+        assert_eq!(
+            project_word_spaces(
+                "FinancialMarketAnalysisSkill-LetTabbitcheck-isthebull marketreallyhere?",
+                "Financial Market Analysis Skill-Let Tabbit check—is the bull market really here?"
+            ),
+            "Financial Market Analysis Skill - Let Tabbit check - is the bull market really here?"
+        );
+        let projected_noisy = project_word_spaces(
+            "TabbitStudentExclusives-CompletestudentverificationtounlockaPromembershipandcampusskills.",
+            "Tabbit Student Exclus1ves Complete student verificatian to u' ]地〔彐Pro membership and campus skills"
+        );
+        assert!(
+            projected_noisy.contains("Tabbit Student Exclusives")
+                && projected_noisy.contains("Complete student verification to")
+                && projected_noisy.contains("Pro membership and campus skills.")
+                && !projected_noisy.contains('地'),
+            "projected_noisy={projected_noisy}"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn live_windows_ocr_check_on_image() {
+        let path = std::env::var("CHENOCR_TEST_IMG").unwrap();
+        let img = image::open(&path).unwrap().to_rgba8();
+        let lines = platform::system_ocr(&img).unwrap();
+        for l in &lines {
+            println!("SYS_OCR: ({:.0},{:.0} {:.0}x{:.0}) {:?}", l.x, l.y, l.width, l.height, l.text);
+        }
+        assert!(!lines.is_empty());
     }
 }

@@ -32,8 +32,70 @@ pub struct Settings {
     pub mcp: McpSettings,
     pub record: RecordSettings,
     pub storage: StorageSettings,
+    pub notes: NotesSettings,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// 边缘常驻便签设置（复刻 Hold My Notes + 多边吸附 / Markdown 待办 / 自定义字体与色板 / 云同步）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NotesSettings {
+    /// 是否启用边缘常驻便签牌组
+    pub enabled: bool,
+    /// 吸附屏幕边缘：`right`（右侧，默认）| `left`（左侧）| `bottom`（底部）
+    pub dock_edge: String,
+    /// 边缘静息样式：`dots`（药丸彩条，默认）| `stack`（叠层便签栈）
+    pub dock_style: String,
+    /// 便签正文字体：yozai | wenkai | clawd-mono | pinru | allseto | zhushi | sans | custom
+    pub font_style: String,
+    /// `font_style == "custom"` 时使用的自定义字体家族名
+    pub custom_font: String,
+    /// 便签正文字号（13..=24，默认 17）
+    pub font_size: u32,
+    /// 便签正文字重（100..=800，默认 400；Clawd Mono 支持 100–800 连续可变字重，杨任东竹石体支持 200–800 七档实字重）
+    pub font_weight: u32,
+    /// 新建便签默认颜色：yellow | coral | green | blue | purple | #RRGGBB
+    pub default_color: String,
+    /// 用户自定义色板（最多 6 个 `#RRGGBB` 柔和色块）
+    pub custom_palette: Vec<String>,
+    /// 打开便签时默认以 Markdown 渲染视图展示（随时可切回编辑）
+    pub markdown_preview: bool,
+    /// 启用云同步（随 WebDAV 网盘 / 局域网同步自动端到端加密同步便签）
+    pub cloud_sync: bool,
+    /// 自定义便签同步文件夹路径（非空时自动输出带 YAML Frontmatter 的 `.md` 文件并实时双向同步，兼容 Obsidian）
+    pub notes_folder: String,
+    /// 前台全屏视频/游戏时自动隐藏边缘药丸
+    pub hide_in_fullscreen: bool,
+    /// 截图时自动隐藏边缘药丸（WDA_EXCLUDEFROMCAPTURE）
+    pub exclude_from_capture: bool,
+    /// 静息药丸沿吸附边缘的位置比例（0.12..=0.88；左右边为纵坐标，底边为横坐标）
+    pub dock_y_ratio: f64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for NotesSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dock_edge: "right".into(),
+            dock_style: "dots".into(),
+            font_style: "yozai".into(),
+            custom_font: String::new(),
+            font_size: 17,
+            font_weight: 400,
+            default_color: "green".into(),
+            custom_palette: Vec::new(),
+            markdown_preview: false,
+            cloud_sync: true,
+            notes_folder: String::new(),
+            hide_in_fullscreen: true,
+            exclude_from_capture: true,
+            dock_y_ratio: 0.5,
+            extra: Map::new(),
+        }
+    }
 }
 
 /// 存储：定时自动清理（见 `cleanup`）。
@@ -301,6 +363,7 @@ impl Default for Settings {
             mcp: Default::default(),
             record: Default::default(),
             storage: Default::default(),
+            notes: Default::default(),
             extra: Map::new(),
         }
     }
@@ -388,6 +451,14 @@ pub struct HotkeySettings {
     pub pin_clipboard: String,
     /// 输入翻译：弹出翻译面板，自己打字翻（默认不设）
     pub input_translate: String,
+    /// 打开所有笔记管理窗
+    pub notes_manager: String,
+    /// 快速新建边缘便签
+    pub notes_new: String,
+    /// 切换显示 / 隐藏边缘便签牌组
+    pub notes_toggle_deck: String,
+    /// 打开最近编辑过的那条便签
+    pub notes_open_last: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -406,6 +477,10 @@ impl Default for HotkeySettings {
             ai: String::new(),
             pin_clipboard: String::new(),
             input_translate: keys.input_translate.into(),
+            notes_manager: keys.notes_manager.into(),
+            notes_new: keys.notes_new.into(),
+            notes_toggle_deck: keys.notes_toggle_deck.into(),
+            notes_open_last: keys.notes_open_last.into(),
             extra: Map::new(),
         }
     }
@@ -801,8 +876,12 @@ impl Default for LongshotSettings {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OcrSettings {
-    /// rapid | paddle | system
+    /// rapid | paddle | siliconflow | system
     pub engine: String,
+    /// 硅基流动 OCR 模型 ID（如 deepseek-ai/DeepSeek-OCR、PaddlePaddle/PaddleOCR-VL-1.5）
+    pub siliconflow_model: String,
+    /// 硅基流动 OpenAI 兼容接口地址
+    pub siliconflow_base_url: String,
     /// 0 = 永不回收
     pub idle_timeout_minutes: u32,
     pub keep_line_breaks: bool,
@@ -816,6 +895,8 @@ impl Default for OcrSettings {
     fn default() -> Self {
         Self {
             engine: "rapid".into(),
+            siliconflow_model: "deepseek-ai/DeepSeek-OCR".into(),
+            siliconflow_base_url: "https://api.siliconflow.cn/v1".into(),
             idle_timeout_minutes: 5,
             keep_line_breaks: false,
             auto_copy: true,
@@ -998,10 +1079,11 @@ impl AiSettings {
 pub const THINKING_LEVELS: [&str; 5] = ["auto", "low", "medium", "high", "max"];
 
 /// 全部翻译源 id。内置免费源在前，自填密钥的在后。
-pub const TRANSLATE_PROVIDERS: [&str; 12] = [
+pub const TRANSLATE_PROVIDERS: [&str; 13] = [
     "bing",
     "transmart",
     "youdao",
+    "indextranslate",
     "google",
     "deepl",
     "openai",
@@ -1138,8 +1220,16 @@ impl Default for TranslateSettings {
     fn default() -> Self {
         Self {
             target_language: "auto".into(),
-            // 默认顺序：有道、必应、谷歌、腾讯；要自己填密钥的两个排在后面、默认不开
-            providers: ["youdao", "bing", "google", "transmart", "deepl", "openai"]
+            // 默认顺序：有道、B站 Index-Translate、必应、谷歌、腾讯；要自己填密钥的两个排在后面、默认不开
+            providers: [
+                "youdao",
+                "indextranslate",
+                "bing",
+                "google",
+                "transmart",
+                "deepl",
+                "openai",
+            ]
                 .iter()
                 .map(|id| ProviderEntry {
                     id: (*id).into(),
@@ -1571,6 +1661,60 @@ impl Settings {
         {
             hk.input_translate = crate::platform::default_hotkeys().input_translate.into();
         }
+        // 边缘便签默认热键：老用户首次升级自动补全，之后用户手动清空就不再覆盖
+        if hk.extra.insert("notesHotkeysDefaultV1".into(), Value::Bool(true)).is_none() {
+            let defaults = crate::platform::default_hotkeys();
+            if hk.notes_manager.is_empty() {
+                hk.notes_manager = defaults.notes_manager.into();
+            }
+            if hk.notes_new.is_empty() {
+                hk.notes_new = defaults.notes_new.into();
+            }
+        }
+        if hk.extra.insert("notesHotkeysDefaultV2".into(), Value::Bool(true)).is_none() {
+            let defaults = crate::platform::default_hotkeys();
+            if hk.notes_toggle_deck.is_empty() {
+                hk.notes_toggle_deck = defaults.notes_toggle_deck.into();
+            }
+        }
+        if hk.extra.insert("notesHotkeysDefaultV3".into(), Value::Bool(true)).is_none() {
+            let defaults = crate::platform::default_hotkeys();
+            if hk.notes_open_last.is_empty() {
+                hk.notes_open_last = defaults.notes_open_last.into();
+            }
+        }
+        let n = &mut self.notes;
+        if !matches!(n.dock_edge.as_str(), "right" | "left" | "bottom") {
+            n.dock_edge = "right".into();
+        }
+        if !matches!(n.dock_style.as_str(), "dots" | "stack") {
+            n.dock_style = "dots".into();
+        }
+        if !matches!(
+            n.font_style.as_str(),
+            "yozai" | "wenkai" | "clawd-mono" | "pinru" | "allseto" | "zhushi" | "sans" | "custom"
+        ) {
+            n.font_style = "yozai".into();
+        }
+        n.custom_font = n.custom_font.trim().chars().take(80).collect();
+        n.font_size = n.font_size.clamp(13, 24);
+        n.font_weight = n.font_weight.clamp(100, 800);
+        n.default_color = crate::storage::notes::normalize_color(&n.default_color);
+        let mut dedup_palette = Vec::new();
+        for hex in &n.custom_palette {
+            if let Some(norm) = crate::storage::notes::normalize_hex_color(hex) {
+                if !dedup_palette.contains(&norm) && dedup_palette.len() < 6 {
+                    dedup_palette.push(norm);
+                }
+            }
+        }
+        n.custom_palette = dedup_palette;
+        n.notes_folder = n.notes_folder.trim().to_string();
+        n.dock_y_ratio = if n.dock_y_ratio.is_finite() {
+            n.dock_y_ratio.clamp(0.12, 0.88)
+        } else {
+            0.5
+        };
         let c = &mut self.capture;
         // 品牌改名：还是旧默认值的跟着换成新名字，用户自己改过的不动
         if matches!(
@@ -1829,6 +1973,22 @@ fn migrate_translate_providers(tr: &mut TranslateSettings) {
             );
             continue;
         }
+        if id == "indextranslate" {
+            // 后来加的免费大模型翻译源：老用户也直接打开，排在有道翻译后面（没有就排最后）
+            let at = tr
+                .providers
+                .iter()
+                .position(|p| p.id == "youdao")
+                .map_or(tr.providers.len(), |i| i + 1);
+            tr.providers.insert(
+                at,
+                ProviderEntry {
+                    id: id.into(),
+                    enabled: true,
+                },
+            );
+            continue;
+        }
         tr.providers.push(ProviderEntry {
             id: id.into(),
             enabled: false,
@@ -2012,6 +2172,7 @@ mod tests {
                 ("google", true),
                 ("transmart", false),
                 ("youdao", true),
+                ("indextranslate", true),
                 ("openai", false),
                 // 后来加的要自己填密钥的源：补在最后，默认关着
                 ("baidu", false),
@@ -2075,5 +2236,21 @@ mod tests {
         let s = s.sanitized();
         assert_eq!(ids(&s)[0], ("google", true));
         assert_eq!(s.translate.providers.len(), TRANSLATE_PROVIDERS.len());
+    }
+
+    #[test]
+    fn notes_fonts_and_weight_are_sanitized() {
+        for style in ["yozai", "wenkai", "clawd-mono", "pinru", "allseto", "zhushi", "sans", "custom"] {
+            let text = format!(r#"{{"notes":{{"fontStyle":"{style}","fontWeight":600}}}}"#);
+            let s: Settings = serde_json::from_str(&text).unwrap();
+            let s = s.sanitized();
+            assert_eq!(s.notes.font_style, style);
+            assert_eq!(s.notes.font_weight, 600);
+        }
+        let bad = r#"{"notes":{"fontStyle":"unknown","fontWeight":9999}}"#;
+        let s: Settings = serde_json::from_str(bad).unwrap();
+        let s = s.sanitized();
+        assert_eq!(s.notes.font_style, "yozai");
+        assert_eq!(s.notes.font_weight, 800);
     }
 }

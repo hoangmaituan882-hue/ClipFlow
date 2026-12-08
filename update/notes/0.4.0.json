@@ -1,0 +1,46 @@
+{
+  "added": [
+    "全新边缘常驻便签牌组：支持左 / 底 / 右三边吸附，提供药丸彩条与叠层栈两种外观，鼠标靠近级联扇开、点击从边缘平滑变形弹出，支持向外拖出固定为桌面置顶小组件或磁吸丢回牌组",
+    "便签富文本与 Markdown 体验：实时支持 H1–H3 标题、无序列表、可勾选待办清单、可点击链接与原生链接弹窗、选区深色气泡及「Aa」展开式格式与单条便签独立字体栏",
+    "便签高效管理与同步：支持「所有笔记」滑动胶囊切换、拖拽排序、归档/标记完成、上下条快捷键切换（Ctrl+[ / Ctrl+]）、一键打开最近编辑便签、自定义 6 色调色板、Obsidian 兼容 .md 文件夹实时双向同步及端到端加密云同步",
+    "内置 6 款离线字体与字重预览：新增 Clawd Mono（100–800 连续可变等宽字体）、品如手写体、cjkFonts 全濑体、杨任东竹石体（全套 200–800 七档原生实字重），搭配设置页可视化字体卡片网格、字重滑块与可编辑便签实时预览",
+    "新增硅基流动（SiliconFlow）云端免费 OCR 大模型引擎（支持 DeepSeek-OCR / PaddleOCR-VL-1.5 与自定义模型，DPAPI 加密保存密钥并可自动复用 AI 对话密钥）",
+    "新增 B 站 Index-Translate 免费在线翻译源（35B 开源翻译大模型，国内免密钥直连）"
+  ],
+  "improved": [
+    "Windows HDR 显示器截屏深度适配：按显示器独立读取 SDRWhiteLevel，HDR10 屏幕走 DXGI 1.5 16-bit 浮点捕获与保色相色调映射，彻底消除截图过曝且 SDR 屏幕零额外开销",
+    "Windows 10 全面适配：修复主窗口与设置页圆角、优化毛玻璃与 Mica 降级判定并缓存系统版本号",
+    "截图原位贴片翻译增强：新增中文 OCR 英文词间粘连自动修复并打通硅基流动 OCR 引擎衔接",
+    "全面审查并优化边缘便签动效手感与性能：Rust 60Hz 光标监测零堆分配、文件夹同步加串行锁、窗口命中区域签名去重、打字保存回声抑制及 prefers-reduced-motion 无障碍适配",
+    "同步补齐简中、繁中、英语、日语、韩语 5 套完整界面文案"
+  ],
+  "fixed": [
+    "修复软件偶发卡死以及浮窗隐藏/缩小后局部透明区域挡住其他软件无法点击的问题（加固低级鼠标钩子自动过期兜底与 Win32 窗口穿透/区域同步）",
+    "修复点击「弹出贴纸」报错 localhost 连接被拒绝的问题",
+    "修复鼠标移动到屏幕边缘便签区域时牌组意外消失以及点击展开后边缘闪回又重展的抖动问题",
+    "修复部分场景下截图翻译无法触发或英文粘连导致译文异常的问题"
+  ],
+  "en": {
+    "added": [
+      "New edge-docked sticky notes deck: dock to left, bottom, or right edge with Dots or Stack styles, hover to fan out, click to morph smoothly into an editor, tear off to pin as an always-on-top desktop widget, or flick back to dock magnetically",
+      "Rich text & Markdown editor for notes: live H1–H3 headings, bullet lists, clickable todo checkboxes, clickable links with native dialog, floating dark formatting bubble, and expandable Aa toolbar with per-note font selection",
+      "Full notes workflow & sync: All Notes manager with sliding pill tabs, drag reorder, archive/complete, cycle notes (Ctrl+[ / Ctrl+]), open last worked note hotkey, custom 6-color palette, Obsidian-compatible live .md folder sync, and encrypted cloud sync",
+      "6 bundled offline fonts with live preview & weight controls: Clawd Mono (100–800 variable monospace), Pinru Hand, Allseto Hand, and YangRenDong ZhuShi (all 7 optical weights 200–800), plus visual font picker grid, weight slider, and editable sticky preview",
+      "SiliconFlow cloud OCR engine supporting DeepSeek-OCR, PaddleOCR-VL-1.5, and custom models with DPAPI key storage and AI Chat key reuse",
+      "Bilibili Index-Translate (35B) free key-less online translation provider"
+    ],
+    "improved": [
+      "Windows HDR monitor capture support: per-display SDRWhiteLevel detection with DXGI 1.5 16-bit float capture and hue-preserving tone mapping to eliminate HDR overexposure while keeping zero overhead on SDR displays",
+      "Windows 10 compatibility polish: fixed window/settings corner rounding, Mica/frosted fallback, and cached OS build checks",
+      "Improved in-place screenshot translation with glued Latin word recovery and SiliconFlow OCR integration",
+      "Comprehensive edge notes audit: zero-allocation 60Hz Rust watcher, serialized folder sync locking, SetWindowRgn deduplication, self-save echo suppression, and reduced-motion support",
+      "Updated all 5 UI locales (zh-CN, zh-TW, en-US, ja-JP, ko-KR)"
+    ],
+    "fixed": [
+      "Fixed occasional UI freezes and ghost invisible hit regions blocking clicks to other apps after hiding/minimizing popups",
+      "Fixed localhost connection refused error when popping out a sticky note",
+      "Fixed edge deck unexpectedly disappearing on hover and flickering right after clicking a note",
+      "Fixed translation failures on glued OCR English lines and provider handoff"
+    ]
+  }
+}

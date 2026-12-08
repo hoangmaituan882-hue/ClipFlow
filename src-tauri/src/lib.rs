@@ -33,6 +33,7 @@ mod longshot;
 mod maintenance;
 mod mcp;
 mod net;
+mod notes;
 mod ocr;
 mod otp;
 mod paths;
@@ -464,6 +465,7 @@ pub fn run() {
             commands::system::window_glass_snapshot_ready,
             commands::system::window_is_foreground,
             commands::system::window_set_region,
+            commands::system::window_hide,
             commands::system::permissions_status,
             commands::system::ui_language,
             commands::system::window_ready,
@@ -473,6 +475,31 @@ pub fn run() {
             commands::system::permission_request,
             commands::system::quit_app,
             commands::system::report_error,
+            commands::notes::notes_list,
+            commands::notes::notes_get,
+            commands::notes::notes_stats,
+            commands::notes::notes_create,
+            commands::notes::notes_update,
+            commands::notes::notes_set_status,
+            commands::notes::notes_reorder,
+            commands::notes::notes_delete,
+            commands::notes::notes_open_editor,
+            commands::notes::notes_close_editor,
+            commands::notes::notes_editor_switch,
+            commands::notes::notes_open_last,
+            commands::notes::notes_quick_create,
+            commands::notes::notes_tear_off,
+            commands::notes::notes_editor_start_drag,
+            commands::notes::notes_deck_suppress_until_leave,
+            commands::notes::notes_sync_now,
+            commands::notes::notes_sync_folder_now,
+            commands::notes::notes_open_folder,
+            commands::notes::notes_open_manager,
+            commands::notes::notes_deck_set_rects,
+            commands::notes::notes_deck_set_dragging,
+            commands::notes::notes_deck_set_dock_y,
+            commands::notes::notes_export,
+            commands::notes::notes_import,
         ]);
 
     // 这是 windows_subsystem = "windows" 的 GUI 进程，没有控制台，panic 信息进虚空。
@@ -583,6 +610,7 @@ fn on_ready(app: &AppHandle) {
     clipboard::panel::prewarm(app);
     lifecycle::start(app);
     translate::selection::reconfigure(app);
+    notes::reconfigure(app);
     clipboard::start(app);
     sync::start(app);
     otp::start(app);
@@ -653,6 +681,7 @@ fn on_system_event(event: SystemEvent) {
             }
             if event == SystemEvent::DisplayChanged {
                 schedule_overlay_prewarm(app);
+                notes::reposition_deck(app);
             }
         }
         SystemEvent::ThemeChanged => {
@@ -724,8 +753,8 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                     quit(app);
                 }
             }
-            // 识字窗口、AI 窗口复用，关闭 = 隐藏（AI 窗口里的对话还留着）
-            ocr::WINDOW | ai::WINDOW => {
+            // 识字窗口、AI 窗口、所有笔记窗口复用，关闭 = 隐藏
+            ocr::WINDOW | ai::WINDOW | notes::MANAGER_WINDOW => {
                 api.prevent_close();
                 let _ = window.hide();
             }

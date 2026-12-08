@@ -7,6 +7,7 @@
 
 pub mod paddle;
 pub mod rapid;
+pub mod siliconflow;
 pub mod formula;
 pub mod glyphs;
 pub mod latex;
@@ -86,6 +87,9 @@ pub struct EngineStatus {
     /// PaddleOCR 已下载
     pub paddle: bool,
     pub paddle_download: paddle::DownloadStatus,
+    /// 硅基流动云端 OCR：已配置 API Key（或自动复用了 AI 对话里的硅基流动密钥）
+    pub siliconflow: bool,
+    pub siliconflow_from_ai: bool,
     /// 本地公式识别：这台电脑能不能用、下载了没有、要下多少字节、下载进度
     pub latex_supported: bool,
     pub latex: bool,
@@ -107,6 +111,7 @@ pub fn status(app: &AppHandle) -> EngineStatus {
     let st = state(app);
     let rapid_running = st.ocr.rapid.lock().is_some();
     let paddle_download = st.ocr.paddle_download.lock().clone();
+    let (siliconflow, siliconflow_from_ai) = siliconflow::availability(app);
     EngineStatus {
         rapid: rapid::engine_dir(&st.paths).is_some(),
         rapid_running,
@@ -114,6 +119,8 @@ pub fn status(app: &AppHandle) -> EngineStatus {
         avx: supports_avx(),
         paddle: paddle::engine_dir(&st.paths).is_some(),
         paddle_download,
+        siliconflow,
+        siliconflow_from_ai,
         latex_supported: latex::supported(),
         latex: latex::installed_dir(&st.paths).is_some(),
         latex_size: latex::download_size(),
@@ -278,6 +285,9 @@ pub fn recognize(
     };
 
     let started = Instant::now();
+    if preferred == "siliconflow" {
+        return siliconflow::recognize(app, input);
+    }
     let system = platform::system_ocr_name();
     let paddle_result = (preferred == "paddle").then(|| run_engine(app, Engine::Paddle, input));
     let (mut blocks, used) = if let Some(Ok(b)) = paddle_result {
@@ -467,12 +477,28 @@ pub async fn formula_image(
     }
 }
 
+/// 表格网格 / 公式区域划分 / 截图原位翻译依赖像素级文字四点框；若用户主引擎选的是无坐标框的云端大模型（硅基流动），
+/// 几何分析阶段自动选用本地引擎。
+pub(crate) fn local_engine_for_geometry(app: &AppHandle) -> Option<&'static str> {
+    let st = state(app);
+    if st.settings.read().ocr.engine != "siliconflow" {
+        return None;
+    }
+    if paddle::engine_dir(&st.paths).is_some() {
+        Some("paddle")
+    } else if rapid::engine_dir(&st.paths).is_some() {
+        Some("rapid")
+    } else {
+        Some("system")
+    }
+}
+
 /// 本地识别表格：识字一次，再按表格线 / 文字对齐排成格子，给 HTML（和 AI 的格式一样）。
 /// 小图先放大两倍再识字（表格里的字一般都小）
 pub fn table_local(app: &AppHandle, image: &image::RgbaImage) -> AppResult<String> {
     let started = Instant::now();
     let upscale = image.width() * image.height() < 1_500_000;
-    let result = recognize(app, image, None, upscale)?;
+    let result = recognize(app, image, local_engine_for_geometry(app), upscale)?;
     let rows =
         table::build(image, &result.blocks).ok_or_else(|| AppError::msg("图里没有认出表格"))?;
     tracing::info!(
@@ -496,7 +522,7 @@ pub struct PlacedTable {
 pub fn tables_layout(app: &AppHandle, image: &image::RgbaImage) -> AppResult<Vec<PlacedTable>> {
     let started = Instant::now();
     let upscale = image.width() * image.height() < 1_500_000;
-    let result = recognize(app, image, None, upscale)?;
+    let result = recognize(app, image, local_engine_for_geometry(app), upscale)?;
     let tables = find_tables(image, &result.blocks);
     if tables.is_empty() {
         return Err(AppError::msg("图里没有认出表格"));
@@ -553,7 +579,7 @@ pub fn find_tables(image: &image::RgbaImage, blocks: &[reflow::OcrBlock]) -> Vec
 /// 一块都看不出像公式时：图里有表格就交其余有字的块，没有表格就整张图交（和以前一样）
 pub fn formula_regions(app: &AppHandle, image: &image::RgbaImage) -> AppResult<Vec<table::Box2>> {
     let pixels = image.width() * image.height();
-    let result = recognize(app, image, None, pixels < 1_500_000)?;
+    let result = recognize(app, image, local_engine_for_geometry(app), pixels < 1_500_000)?;
     Ok(find_formulas(image, &result.blocks))
 }
 
@@ -799,7 +825,13 @@ pub fn open_record(app: &AppHandle, record_id: i64) -> AppResult<()> {
     let st = state(app);
     let rec = st.db.with(|c| repo::get(c, record_id))?;
     let blocks: Vec<OcrBlock> = serde_json::from_str(&rec.raw_blocks).unwrap_or_default();
-    let r = reflow::reflow(&blocks);
+    let (paragraphs, raw_text) = if blocks.is_empty() && !rec.plain_text.trim().is_empty() {
+        let (p, _, raw) = siliconflow::text_to_paragraphs(&rec.plain_text);
+        (p, raw)
+    } else {
+        let r = reflow::reflow(&blocks);
+        (r.paragraphs, r.raw_text)
+    };
     let job = OcrJob {
         id: uuid::Uuid::new_v4().simple().to_string(),
         status: "done".into(),
@@ -810,10 +842,10 @@ pub fn open_record(app: &AppHandle, record_id: i64) -> AppResult<()> {
         record_id: Some(rec.id),
         result: Some(OcrResult {
             blocks,
-            paragraphs: r.paragraphs,
+            paragraphs,
             // 用户可能编辑过文字，以库里存的为准
             plain_text: rec.plain_text,
-            raw_text: r.raw_text,
+            raw_text,
             engine: rec.engine,
             elapsed_ms: rec.elapsed_ms.unwrap_or(0) as u64,
         }),

@@ -48,8 +48,10 @@ struct HookState {
     last_click: Option<(POINT, Instant, u32)>,
     /// 悬浮按钮当前的屏幕矩形；None = 没显示
     button: Option<PhysicalRect>,
-    /// 吞掉了按钮上的按下，对应的抬起也要吞
-    swallow_up: bool,
+    /// 按钮矩形写入时间（兜底上限：防止上层异常未清导致永久吞点）
+    button_set_at: Option<Instant>,
+    /// 吞掉了按钮上的按下，对应的抬起也要吞（同样带极短过期兜底）
+    swallow_up: Option<Instant>,
 }
 
 static STATE: Mutex<HookState> = Mutex::new(HookState {
@@ -57,7 +59,8 @@ static STATE: Mutex<HookState> = Mutex::new(HookState {
     down: None,
     last_click: None,
     button: None,
-    swallow_up: false,
+    button_set_at: None,
+    swallow_up: None,
 });
 
 pub struct Guard {
@@ -78,6 +81,8 @@ impl Drop for Guard {
         st.tx = None;
         st.down = None;
         st.button = None;
+        st.button_set_at = None;
+        st.swallow_up = None;
     }
 }
 
@@ -124,8 +129,9 @@ pub fn install(tx: Sender<SelectionEvent>) -> AppResult<Guard> {
 pub fn set_button_rect(rect: Option<PhysicalRect>) {
     let mut st = STATE.lock();
     st.button = rect;
+    st.button_set_at = rect.map(|_| Instant::now());
     if rect.is_none() {
-        st.swallow_up = false;
+        st.swallow_up = None;
     }
 }
 
@@ -168,98 +174,115 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
 /// 返回 true = 吞掉这个事件。
 fn handle(msg: u32, pt: POINT) -> bool {
-    let mut st = STATE.lock();
-    match msg {
-        WM_LBUTTONDOWN => {
-            if st.button.is_some_and(|r| r.contains_point(pt.x, pt.y)) {
-                st.swallow_up = true;
-                st.down = None;
-                send(&st, SelectionEvent::ButtonClicked);
-                return true;
+    let mut warm_up_pt: Option<(i32, i32)> = None;
+    let swallow = {
+        let mut st = STATE.lock();
+        // 安全兜底：即使上层异常未能清掉按钮矩形，超过 8 秒也绝不继续吞掉全局鼠标点击
+        if let Some(at) = st.button_set_at {
+            if at.elapsed() > Duration::from_secs(8) {
+                st.button = None;
+                st.button_set_at = None;
+                st.swallow_up = None;
             }
-            // 翻译面板靠它知道"点了面板外面"（面板没拿到键盘焦点时等不到失焦，以前 Windows 上不发这个，
-            // 那种时候点别处面板就一直不收）
-            send(&st, SelectionEvent::PointerDown);
-            if st.button.is_some() {
-                send(&st, SelectionEvent::Dismiss);
-            }
-            // SAFETY: 纯查询。
-            let (dbl_ms, dbl_w, dbl_h) = unsafe {
-                (
-                    GetDoubleClickTime(),
-                    GetSystemMetrics(SM_CXDOUBLECLK),
-                    GetSystemMetrics(SM_CYDOUBLECLK),
-                )
-            };
-            let now = Instant::now();
-            let clicks = match st.last_click {
-                Some((p, t, n))
-                    if now.duration_since(t) <= Duration::from_millis(u64::from(dbl_ms))
-                        && (p.x - pt.x).abs() <= dbl_w / 2
-                        && (p.y - pt.y).abs() <= dbl_h / 2 =>
-                {
-                    n + 1
+        }
+        match msg {
+            WM_LBUTTONDOWN => {
+                if st.button.is_some_and(|r| r.contains_point(pt.x, pt.y)) {
+                    st.swallow_up = Some(Instant::now());
+                    st.down = None;
+                    send(&st, SelectionEvent::ButtonClicked);
+                    return true;
                 }
-                _ => 1,
-            };
-            st.last_click = Some((pt, now, clicks));
-            let ibeam = is_ibeam_cursor();
-            // 按在文字上：先叫醒那个程序的无障碍树，松开时才问得到选中的字在哪（只是往 UIA 线程丢个活，不等）
-            if ibeam {
-                super::elements::warm_up(pt.x, pt.y);
-            }
-            st.down = Some(Down {
-                at: pt,
-                ibeam,
-                alt: key_down(VK_MENU.0),
-                ctrl: key_down(VK_CONTROL.0),
-                clicks,
-            });
-        }
-        WM_LBUTTONUP => {
-            if st.swallow_up {
-                st.swallow_up = false;
-                return true;
-            }
-            let Some(down) = st.down.take() else {
-                return false;
-            };
-            let dragged = (down.at.x - pt.x).abs().max((down.at.y - pt.y).abs()) >= DRAG_MIN;
-            let multi = down.clicks >= 2;
-            if !dragged && !multi {
-                return false;
-            }
-            let alt = down.alt || key_down(VK_MENU.0);
-            let ctrl = down.ctrl || key_down(VK_CONTROL.0);
-            if down.ibeam || alt || ctrl || is_ibeam_cursor() {
-                let (x0, x1) = (down.at.x.min(pt.x), down.at.x.max(pt.x));
-                let (y0, y1) = (down.at.y.min(pt.y), down.at.y.max(pt.y));
-                let anchor = PhysicalRect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32);
-                send(
-                    &st,
-                    SelectionEvent::Selected {
-                        anchor,
-                        end: (pt.x, pt.y),
-                        alt,
-                        ctrl,
-                        text: None,
-                        text_rect: None,
-                    },
-                );
-            }
-        }
-        WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            st.down = None;
-            if msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL {
+                // 翻译面板 / 右键菜单 / Spotlight 靠它知道"点了面板外面"（不依赖键盘焦点）
                 send(&st, SelectionEvent::PointerDown);
+                if st.button.is_some() {
+                    send(&st, SelectionEvent::Dismiss);
+                }
+                // SAFETY: 纯查询。
+                let (dbl_ms, dbl_w, dbl_h) = unsafe {
+                    (
+                        GetDoubleClickTime(),
+                        GetSystemMetrics(SM_CXDOUBLECLK),
+                        GetSystemMetrics(SM_CYDOUBLECLK),
+                    )
+                };
+                let now = Instant::now();
+                let clicks = match st.last_click {
+                    Some((p, t, n))
+                        if now.duration_since(t) <= Duration::from_millis(u64::from(dbl_ms))
+                            && (p.x - pt.x).abs() <= dbl_w / 2
+                            && (p.y - pt.y).abs() <= dbl_h / 2 =>
+                    {
+                        n + 1
+                    }
+                    _ => 1,
+                };
+                st.last_click = Some((pt, now, clicks));
+                let ibeam = is_ibeam_cursor();
+                if ibeam {
+                    warm_up_pt = Some((pt.x, pt.y));
+                }
+                st.down = Some(Down {
+                    at: pt,
+                    ibeam,
+                    alt: key_down(VK_MENU.0),
+                    ctrl: key_down(VK_CONTROL.0),
+                    clicks,
+                });
+                false
             }
-            if st.button.is_some() {
-                send(&st, SelectionEvent::Dismiss);
+            WM_LBUTTONUP => {
+                if let Some(at) = st.swallow_up.take() {
+                    if at.elapsed() <= Duration::from_millis(1500) {
+                        return true;
+                    }
+                }
+                let Some(down) = st.down.take() else {
+                    return false;
+                };
+                let dragged = (down.at.x - pt.x).abs().max((down.at.y - pt.y).abs()) >= DRAG_MIN;
+                let multi = down.clicks >= 2;
+                if !dragged && !multi {
+                    return false;
+                }
+                let alt = down.alt || key_down(VK_MENU.0);
+                let ctrl = down.ctrl || key_down(VK_CONTROL.0);
+                if down.ibeam || alt || ctrl || is_ibeam_cursor() {
+                    let (x0, x1) = (down.at.x.min(pt.x), down.at.x.max(pt.x));
+                    let (y0, y1) = (down.at.y.min(pt.y), down.at.y.max(pt.y));
+                    let anchor = PhysicalRect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32);
+                    send(
+                        &st,
+                        SelectionEvent::Selected {
+                            anchor,
+                            end: (pt.x, pt.y),
+                            alt,
+                            ctrl,
+                            text: None,
+                            text_rect: None,
+                        },
+                    );
+                }
+                false
             }
+            WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                st.down = None;
+                if msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL {
+                    send(&st, SelectionEvent::PointerDown);
+                }
+                if st.button.is_some() {
+                    send(&st, SelectionEvent::Dismiss);
+                }
+                false
+            }
+            _ => false,
         }
-        _ => {}
+    };
+    // 锁外唤醒 UIA，绝不在 WH_MOUSE_LL 持锁期间调用外部模块
+    if let Some((x, y)) = warm_up_pt {
+        super::elements::warm_up(x, y);
     }
-    false
+    swallow
 }
 
 /// 调试版：Windows 的划词判断不问系统，没什么可看的

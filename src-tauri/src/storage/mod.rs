@@ -4,6 +4,7 @@
 //! **禁止在持锁时做 IO 以外的慢操作**（图片编码、网络请求之类先做完再进锁）。
 
 pub mod clipboard;
+pub mod notes;
 pub mod ocr;
 pub mod screenshots;
 pub mod secrets;
@@ -22,6 +23,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (2, include_str!("../../migrations/002_sync.sql")),
     (3, include_str!("../../migrations/003_otp.sql")),
     (4, include_str!("../../migrations/004_device_kind.sql")),
+    (5, include_str!("../../migrations/005_notes.sql")),
+    (6, include_str!("../../migrations/006_notes_font.sql")),
 ];
 
 pub struct Db {

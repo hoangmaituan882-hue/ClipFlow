@@ -51,6 +51,10 @@ export interface Settings {
     ai: string;
     pinClipboard: string;
     inputTranslate: string;
+    notesManager: string;
+    notesNew: string;
+    notesToggleDeck: string;
+    notesOpenLast: string;
   };
   capture: CaptureSettings;
   longshot: {
@@ -59,7 +63,9 @@ export interface Settings {
     detectFixedHeader: boolean;
   };
   ocr: {
-    engine: 'rapid' | 'paddle' | 'system';
+    engine: 'rapid' | 'paddle' | 'siliconflow' | 'system';
+    siliconflowModel: string;
+    siliconflowBaseUrl: string;
     idleTimeoutMinutes: number;
     keepLineBreaks: boolean;
     /** 识别完自动复制到剪贴板 */
@@ -162,6 +168,147 @@ export interface Settings {
     autoCleanDays: number;
     autoCleanTargets: StorageTarget[];
   };
+  notes: NotesSettings;
+}
+
+export type NotePresetColor = 'yellow' | 'coral' | 'green' | 'blue' | 'purple';
+/** 预设色名或自定义 `#RRGGBB` 十六进制颜色 */
+export type NoteColor = NotePresetColor | (string & {});
+export type NoteStatus = 'active' | 'archived';
+export type NoteFontStyle =
+  | 'yozai'
+  | 'wenkai'
+  | 'clawd-mono'
+  | 'pinru'
+  | 'allseto'
+  | 'zhushi'
+  | 'sans'
+  | 'custom';
+export type NoteDockEdge = 'right' | 'left' | 'bottom';
+export type NoteDockStyle = 'dots' | 'stack';
+export type NotesExportFormat = 'markdown' | 'text' | 'single' | 'stickies';
+
+export interface NotesSettings {
+  enabled: boolean;
+  dockEdge: NoteDockEdge;
+  dockStyle: NoteDockStyle;
+  fontStyle: NoteFontStyle;
+  customFont: string;
+  fontSize: number;
+  fontWeight: number;
+  defaultColor: NoteColor;
+  customPalette: string[];
+  markdownPreview: boolean;
+  cloudSync: boolean;
+  notesFolder: string;
+  hideInFullscreen: boolean;
+  excludeFromCapture: boolean;
+  dockYRatio: number;
+}
+
+export interface NoteItem {
+  id: string;
+  title: string;
+  body: string;
+  color: NoteColor;
+  font: string;
+  status: NoteStatus;
+  sortOrder: number;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+  archivedAt: number | null;
+}
+
+export interface NoteQuery {
+  status?: 'all' | 'active' | 'archived';
+  keyword?: string;
+}
+
+export interface NoteStats {
+  total: number;
+  active: number;
+  archived: number;
+}
+
+export interface NewNoteInput {
+  title?: string;
+  body?: string;
+  color?: NoteColor;
+  font?: string;
+  insertTop?: boolean;
+}
+
+export interface UpdateNoteInput {
+  id: string;
+  title?: string;
+  body?: string;
+  color?: NoteColor;
+  font?: string;
+  pinned?: boolean;
+}
+
+export interface NoteImportResult {
+  imported: number;
+  updated: number;
+  skipped: number;
+  ids: string[];
+}
+
+export interface LogicalRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DeckHoverPayload {
+  inside: boolean;
+  x: number;
+  y: number;
+}
+
+export interface LaunchOrigin {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  inDeck?: boolean;
+}
+
+export interface DeckDockHoverPayload {
+  active: boolean;
+  noteId: string;
+  color: NoteColor;
+  y: number;
+  edge: NoteDockEdge;
+}
+
+export interface DeckPulsePayload {
+  color: NoteColor;
+}
+
+export type EditorMotionPhase =
+  | 'morph-prep'
+  | 'morph-in'
+  | 'pop-prep'
+  | 'pop-in'
+  | 'tear-off'
+  | 'dragging'
+  | 'dock-hover'
+  | 'dock-leave'
+  | 'settle'
+  | 'morph-out'
+  | 'focus-pulse';
+
+export interface EditorMotionPayload {
+  phase: EditorMotionPhase;
+  scaleX: number;
+  scaleY: number;
+  durationMs: number;
+  tiltDeg: number;
+  originRight: boolean;
+  edge: NoteDockEdge;
 }
 
 /** 设置 → 存储里能清理的几类 */
@@ -354,6 +501,8 @@ export interface CaptureSettings {
 export interface VisualCapabilities {
   glass: boolean;
   backdrop: 'mica' | 'none';
+  /** 系统是否支持主窗口材质（Windows 11+ 支持 Mica；Windows 10 为 false） */
+  micaSupported?: boolean;
   /** macOS 浮动面板的背板是液态玻璃（否则是经典毛玻璃） */
   liquidGlass: boolean;
   darkMode: boolean;
@@ -362,7 +511,20 @@ export interface VisualCapabilities {
   powerSaver: boolean;
 }
 
-export type HotkeyAction = 'capture' | 'longshot' | 'ocr' | 'clipboard' | 'translate' | 'instant' | 'ai' | 'pinClipboard' | 'inputTranslate';
+export type HotkeyAction =
+  | 'capture'
+  | 'longshot'
+  | 'ocr'
+  | 'clipboard'
+  | 'translate'
+  | 'instant'
+  | 'ai'
+  | 'pinClipboard'
+  | 'inputTranslate'
+  | 'notesManager'
+  | 'notesNew'
+  | 'notesToggleDeck'
+  | 'notesOpenLast';
 
 export interface HotkeyStatus {
   action: HotkeyAction;
@@ -374,6 +536,7 @@ export interface HotkeyStatus {
 export interface SecretsStatus {
   deepl: string | null;
   openai: string | null;
+  siliconflow: string | null;
 }
 
 export interface EngineStatus {
@@ -384,6 +547,9 @@ export interface EngineStatus {
   /** PaddleOCR 已下载 */
   paddle: boolean;
   paddleDownload: PaddleDownload;
+  /** 硅基流动云端 OCR：已配置密钥或已复用 AI 对话里的硅基流动密钥 */
+  siliconflow: boolean;
+  siliconflowFromAi: boolean;
   /** 本地公式识别：这台电脑能不能用、下载了没有、要下多少字节、下载进度 */
   latexSupported: boolean;
   latex: boolean;

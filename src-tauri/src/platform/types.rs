@@ -246,6 +246,14 @@ pub struct DefaultHotkeys {
     pub instant: &'static str,
     /// 输入翻译（屏幕中间弹一条输入框）
     pub input_translate: &'static str,
+    /// 打开所有笔记管理窗
+    pub notes_manager: &'static str,
+    /// 快速新建边缘便签
+    pub notes_new: &'static str,
+    /// 切换显示 / 隐藏边缘便签牌组
+    pub notes_toggle_deck: &'static str,
+    /// 打开最近编辑过的便签
+    pub notes_open_last: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

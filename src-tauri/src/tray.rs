@@ -53,6 +53,20 @@ pub fn build(app: &AppHandle) -> AppResult<()> {
         true,
         None::<&str>,
     )?;
+    let notes_mgr = MenuItem::with_id(
+        app,
+        "notes-manager",
+        label(&tr("所有笔记"), &hk.notes_manager),
+        true,
+        None::<&str>,
+    )?;
+    let notes_new = MenuItem::with_id(
+        app,
+        "notes-new",
+        label(&tr("新建便签"), &hk.notes_new),
+        true,
+        None::<&str>,
+    )?;
     let pin_clip = MenuItem::with_id(
         app,
         "pin-clipboard",
@@ -83,6 +97,8 @@ pub fn build(app: &AppHandle) -> AppResult<()> {
             &longshot,
             &ocr,
             &clip,
+            &notes_mgr,
+            &notes_new,
             &input_tr,
             &ai,
             &sep_pins,
@@ -161,6 +177,8 @@ pub fn run(app: &AppHandle, id: &str) {
         "ai" => hotkeys::dispatch(app, HotkeyAction::Ai),
         "pin-clipboard" => hotkeys::pin_clipboard(app),
         "input-translate" => hotkeys::dispatch(app, HotkeyAction::InputTranslate),
+        "notes-manager" => hotkeys::dispatch(app, HotkeyAction::NotesManager),
+        "notes-new" => hotkeys::dispatch(app, HotkeyAction::NotesNew),
         "restore-pin" => {
             if !matches!(crate::pin::restore_last(app), Ok(true)) {
                 wm::toast(app, "info", "没有刚关闭的贴图");
@@ -191,6 +209,8 @@ fn open_menu(app: &AppHandle) {
         item("longshot", "longshot", "长截图", &hk.longshot),
         item("ocr", "ocr", "识字", &hk.ocr),
         item("clipboard", "clipboard", "剪贴板", &hk.clipboard),
+        item("notes-manager", "notes", "所有笔记", &hk.notes_manager),
+        item("notes-new", "noteNew", "新建便签", &hk.notes_new),
         item("input-translate", "translate", "输入翻译", &hk.input_translate),
         item("ai", "ai", "AI 对话", &hk.ai),
         sep(),

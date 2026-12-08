@@ -171,6 +171,8 @@ pub struct VisualCapabilities {
     /// 主窗口是否启用了系统材质（Windows 的 Mica、macOS 的毛玻璃）。false 时前端必须画不透明底色。
     pub glass: bool,
     pub backdrop: &'static str,
+    /// 系统是否支持主窗口材质（Windows 11+ 支持 Mica；Windows 10 为 false）
+    pub mica_supported: bool,
     /// macOS 浮动面板的背板是液态玻璃（系统有就用；老系统是经典毛玻璃）。页面按它调盖在上面的色调
     pub liquid_glass: bool,
     pub dark_mode: bool,
@@ -191,6 +193,7 @@ pub fn visual_capabilities(app: &AppHandle) -> VisualCapabilities {
     VisualCapabilities {
         glass,
         backdrop: if glass { "mica" } else { "none" },
+        mica_supported: v.mica_supported,
         liquid_glass: platform::liquid_glass_available(),
         dark_mode: v.dark_mode,
         reduced_motion: v.reduced_motion,
@@ -300,6 +303,8 @@ pub fn track_glass(window: &WebviewWindow) {
 pub struct GlassSnapshot {
     app: AppHandle,
     windows: Vec<WebviewWindow>,
+    /// Win10 走系统 Acrylic 降级时，抓屏前临时卸掉 Acrylic，抓完再恢复；Win11 走 Composition 背板淡隐
+    acrylic_fallback: bool,
 }
 
 /// 页面回了"已经换好"的窗口
@@ -346,11 +351,16 @@ impl GlassSnapshot {
         }
         drop(ready);
         // 背板藏起来（要在 UI 线程上动）；合成器下一帧才生效，再等两帧
+        let acrylic_fallback = !state(app).visuals.read().mica_supported;
         let (tx, rx) = std::sync::mpsc::channel();
         let ws = windows.clone();
         let _ = app.run_on_main_thread(move || {
             for w in &ws {
-                platform::fade_backdrop(w, false, 0);
+                if acrylic_fallback {
+                    let _ = w.set_effects(None::<tauri::utils::config::WindowEffectsConfig>);
+                } else {
+                    platform::fade_backdrop(w, false, 0);
+                }
             }
             let _ = tx.send(());
         });
@@ -359,6 +369,7 @@ impl GlassSnapshot {
         Some(Self {
             app: app.clone(),
             windows,
+            acrylic_fallback,
         })
     }
 }
@@ -366,12 +377,18 @@ impl GlassSnapshot {
 impl Drop for GlassSnapshot {
     fn drop(&mut self) {
         let ws = std::mem::take(&mut self.windows);
+        let acrylic_fallback = self.acrylic_fallback;
         for w in &ws {
             let _ = self.app.emit_to(w.label(), events::GLASS_SNAPSHOT, false);
         }
         let _ = self.app.run_on_main_thread(move || {
             for w in &ws {
-                platform::fade_backdrop(w, true, 0);
+                if acrylic_fallback {
+                    let effects = EffectsBuilder::new().effect(Effect::Acrylic).build();
+                    let _ = w.set_effects(Some(effects));
+                } else {
+                    platform::fade_backdrop(w, true, 0);
+                }
             }
         });
     }
@@ -450,8 +467,9 @@ fn create_toast(app: &AppHandle) {
         .inner_size(360.0, 220.0);
     match platform::build_floating(toast, FloatingKind::Panel) {
         Ok(window) => {
-            let _ = window.set_ignore_cursor_events(true);
+            // 先设抓屏排除再加 WS_EX_LAYERED|WS_EX_TRANSPARENT，规避 Win10 上 0x80070008
             platform::set_exclude_from_capture(&window, true);
+            let _ = window.set_ignore_cursor_events(true);
         }
         Err(err) => tracing::warn!("创建 toast 窗口失败：{err}"),
     }

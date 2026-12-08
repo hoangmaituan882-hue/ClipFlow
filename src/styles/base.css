@@ -28,6 +28,29 @@ body {
   height: 100%;
 }
 
+/* Windows 10 无边框主窗口圆角适配：配合原生圆角区域，补一层抗锯齿裁切与 1px 细描边；最大化自动恢复直角 */
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='main'] body,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ocr'] body,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='editor'] body,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ai'] body,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='notes-manager'] body {
+  border-radius: 8px;
+  overflow: hidden;
+}
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='main'] body::after,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ocr'] body::after,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='editor'] body::after,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ai'] body::after,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='notes-manager'] body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--cn-separator);
+  pointer-events: none;
+  z-index: 99999;
+}
+
 button,
 input,
 textarea,

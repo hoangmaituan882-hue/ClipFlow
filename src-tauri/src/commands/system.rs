@@ -12,6 +12,7 @@ use crate::hotkeys::{self, HotkeyStatus};
 use crate::settings::Settings;
 use crate::state::state;
 use crate::storage::secrets;
+use crate::ocr::siliconflow::SECRET_SILICONFLOW;
 use crate::translate::{SECRET_DEEPL, SECRET_OPENAI};
 use crate::wm::{self, VisualCapabilities};
 use crate::{ocr, translate, tray};
@@ -80,6 +81,9 @@ pub async fn settings_set(app: AppHandle, mut settings: Settings) -> AppResult<S
     }
     if before.translate.selection != next.translate.selection {
         translate::selection::reconfigure(&app);
+    }
+    if before.notes != next.notes {
+        crate::notes::reconfigure(&app);
     }
     if before.clipboard.mail_codes != next.clipboard.mail_codes
         || before.general.offline_mode != next.general.offline_mode
@@ -161,6 +165,7 @@ pub async fn hotkey_validate(accelerator: String) -> AppResult<()> {
 pub struct SecretsStatus {
     pub deepl: Option<String>,
     pub openai: Option<String>,
+    pub siliconflow: Option<String>,
 }
 
 #[tauri::command]
@@ -176,6 +181,7 @@ pub async fn secrets_status(app: AppHandle) -> AppResult<SecretsStatus> {
     Ok(SecretsStatus {
         deepl: get(SECRET_DEEPL),
         openai: get(SECRET_OPENAI),
+        siliconflow: get(SECRET_SILICONFLOW),
     })
 }
 
@@ -184,6 +190,7 @@ pub async fn secret_set(app: AppHandle, key: String, value: Option<String>) -> A
     let key = match key.as_str() {
         "deepl" => SECRET_DEEPL,
         "openai" => SECRET_OPENAI,
+        "siliconflow" => SECRET_SILICONFLOW,
         _ => return Err(AppError::msg("未知密钥")),
     };
     state(&app)
@@ -421,6 +428,14 @@ impl BackdropRect {
             (self.height * s) as f32,
         )
     }
+}
+
+/// 强制隐藏当前窗口（同时清 Win32 WS_VISIBLE 与 tao 内部状态，并重置 Win10 BACKDROP_HIDDEN，避免残留透明吞点浮层）。
+#[tauri::command]
+pub async fn window_hide(window: tauri::WebviewWindow) -> AppResult<()> {
+    let w = window.clone();
+    window.run_on_main_thread(move || crate::platform::hide_window(&w))?;
+    Ok(())
 }
 
 /// 窗口只保留一块（逻辑像素）：外面不显示、点击穿透；`rect` 为空 = 整个窗口。

@@ -1,0 +1,181 @@
+/* 便签 Markdown 与交互式待办事项列表渲染样式（自适应浅/深色自定调色板） */
+
+.hmn-md {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  line-height: 1.5;
+  font-size-adjust: from-font;
+  color: inherit;
+  overflow-wrap: break-word;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  user-select: text;
+}
+
+.hmn-md--empty {
+  opacity: 0.42;
+  font-style: italic;
+}
+
+.hmn-md__p {
+  margin: 0;
+}
+
+.hmn-md__gap {
+  height: 6px;
+  flex-shrink: 0;
+}
+
+.hmn-md__h {
+  font-family: var(--hmn-font-title);
+  font-weight: 700;
+  line-height: 1.28;
+  margin-top: 3px;
+}
+
+.hmn-md__h1 {
+  font-size: 1.25em;
+}
+
+.hmn-md__h2 {
+  font-size: 1.12em;
+}
+
+.hmn-md__h3 {
+  font-size: 1.02em;
+}
+
+.hmn-md__todo {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding-block: 1px;
+}
+
+.hmn-md__check {
+  width: 15px;
+  height: 15px;
+  margin-top: 0.3em;
+  border-radius: 4px;
+  border: 1.45px solid currentColor;
+  opacity: 0.56;
+  background: transparent;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    opacity 130ms ease,
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hmn-md__check:hover {
+  opacity: 0.95;
+  transform: scale(1.06);
+}
+
+.hmn-md__check.is-checked {
+  opacity: 0.9;
+  background: currentColor;
+  border-color: currentColor;
+}
+
+.hmn-md__check.is-checked svg {
+  color: #ffffff;
+  mix-blend-mode: difference;
+}
+
+.hmn-md__todo-text {
+  flex: 1;
+  min-width: 0;
+  transition: opacity 160ms ease;
+}
+
+.hmn-md__todo.is-done .hmn-md__todo-text {
+  text-decoration: line-through;
+  opacity: 0.5;
+}
+
+.hmn-md__li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.hmn-md__dot,
+.hmn-md__num {
+  flex-shrink: 0;
+  opacity: 0.65;
+  font-family: var(--hmn-font-title);
+  font-size: 0.88em;
+  margin-top: 0.08em;
+}
+
+.hmn-md__li-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.hmn-md__quote {
+  margin: 2px 0;
+  padding: 2px 0 2px 10px;
+  border-left: 2.5px solid currentColor;
+  opacity: 0.78;
+}
+
+.hmn-md__hr {
+  border: none;
+  border-top: 1px solid currentColor;
+  opacity: 0.18;
+  margin: 5px 0;
+}
+
+.hmn-md__code {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.84em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.is-dark-card .hmn-md__code {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.hmn-md__pre {
+  margin: 3px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.08);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.78em;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.is-dark-card .hmn-md__pre {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.hmn-md__link {
+  color: #165df5;
+  text-decoration: underline;
+  text-decoration-thickness: 1.25px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.is-dark-card .hmn-md__link {
+  color: #82b8ff;
+}
+
+.hmn-md__link:hover {
+  opacity: 0.8;
+}

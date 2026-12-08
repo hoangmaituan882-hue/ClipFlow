@@ -3,16 +3,17 @@
 import './main.css';
 
 import { useQuery } from '@tanstack/react-query';
-import { ClipboardList, Crop, Images, Keyboard, MonitorSmartphone, ScanText, ScrollText, Settings as SettingsIcon, type LucideIcon } from 'lucide-react';
+import { ClipboardList, Crop, Images, Keyboard, MonitorSmartphone, ScanText, ScrollText, Settings as SettingsIcon, StickyNote, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
 import { capture, clipboard } from '@/lib/ipc';
-import { useLiveInvalidation } from '@/lib/queries';
+import { useLiveInvalidation, useNoteStats } from '@/lib/queries';
 import { BrandMark } from '@/ui/BrandMark';
 import { notify } from '@/ui/overlays';
 import { TitleBar } from '@/ui/TitleBar';
+import { NotesManagerPanel } from '@/views/notes-manager/NotesManagerPanel';
 
 import { ClipboardPage } from './ClipboardPage';
 import { LibraryPage } from './LibraryPage';
@@ -21,11 +22,12 @@ import { SettingsPage } from './SettingsPage';
 import { SyncPage } from './SyncPage';
 import { useUpdate } from './UpdateDialog';
 
-export type Page = 'library' | 'clipboard' | 'ocr' | 'sync' | 'settings';
+export type Page = 'library' | 'clipboard' | 'notes' | 'ocr' | 'sync' | 'settings';
 
 const NAV: { id: Page; icon: LucideIcon }[] = [
   { id: 'library', icon: Images },
   { id: 'clipboard', icon: ClipboardList },
+  { id: 'notes', icon: StickyNote },
   { id: 'ocr', icon: ScanText },
   { id: 'sync', icon: MonitorSmartphone },
   { id: 'settings', icon: SettingsIcon },
@@ -37,13 +39,14 @@ export default function MainView() {
   const [page, setPage] = useState<Page>('library');
   const [section, setSection] = useState<string | null>(null);
   const stats = useQuery({ queryKey: ['clip-stats'], queryFn: clipboard.stats });
+  const noteStats = useNoteStats();
   // 有新版本（且没选"不显示更新提示"）：设置旁边亮个小红点
   const { prompt: updatePrompt } = useUpdate();
 
   // Rust 侧（托盘、剪贴板面板的齿轮按钮）可以指定打开哪一页：`settings` / `settings:translate`
   useEvent('navigate', (target) => {
     const [p, s] = target.split(':');
-    if (p === 'library' || p === 'clipboard' || p === 'ocr' || p === 'sync' || p === 'settings') {
+    if (p === 'library' || p === 'clipboard' || p === 'notes' || p === 'ocr' || p === 'sync' || p === 'settings') {
       setPage(p);
       setSection(s ?? null);
     }
@@ -91,6 +94,9 @@ export default function MainView() {
             <Icon size={16} strokeWidth={1.5} />
             {t(`nav.${id}`)}
             {id === 'clipboard' && stats.data && <span className="sidebar__count cn-numeric">{stats.data.total.toLocaleString()}</span>}
+            {id === 'notes' && noteStats.data && noteStats.data.active > 0 && (
+              <span className="sidebar__count cn-numeric">{noteStats.data.active}</span>
+            )}
             {id === 'settings' && updatePrompt && <span className="sidebar__dot" title={t('update.dot')} />}
           </button>
         ))}
@@ -111,6 +117,7 @@ export default function MainView() {
         <TitleBar />
         {page === 'library' && <LibraryPage />}
         {page === 'clipboard' && <ClipboardPage />}
+        {page === 'notes' && <NotesManagerPanel />}
         {page === 'ocr' && <OcrHistoryPage />}
         {page === 'sync' && <SyncPage />}
         {page === 'settings' && <SettingsPage section={section} />}

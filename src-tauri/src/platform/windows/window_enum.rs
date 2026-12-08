@@ -328,6 +328,46 @@ fn window_text(h: HWND) -> String {
     String::from_utf16_lossy(&buf[..len.max(0) as usize])
 }
 
+fn window_class(h: HWND) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    let mut buf = [0u16; 128];
+    // SAFETY: 缓冲区长度由切片给出。
+    let len = unsafe { GetClassNameW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..len.max(0) as usize])
+}
+
+/// 当前前台是否有其他程序的独占/无边框全屏窗口铺满 `monitor_bounds`（用于全屏视频/游戏自动隐藏边缘便签）。
+pub fn is_fullscreen_on_monitor(monitor_bounds: PhysicalRect) -> bool {
+    // SAFETY: 只读查询系统前台窗口与矩形。
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+            return false;
+        }
+        let own_pid = GetCurrentProcessId();
+        let mut fg_pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid == own_pid {
+            return false;
+        }
+        let class = window_class(fg);
+        if matches!(
+            class.as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow"
+        ) {
+            return false;
+        }
+        let mut rc = RECT::default();
+        if GetWindowRect(fg, &mut rc).is_err() {
+            return false;
+        }
+        rc.left <= monitor_bounds.x + 2
+            && rc.top <= monitor_bounds.y + 2
+            && rc.right >= monitor_bounds.right() - 2
+            && rc.bottom >= monitor_bounds.bottom() - 2
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

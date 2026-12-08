@@ -90,6 +90,10 @@ pub fn current() -> Option<String> {
     CURRENT.lock().clone()
 }
 
+pub fn is_button_active() -> bool {
+    BUTTON.lock().is_some()
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranslatePopup {
@@ -378,9 +382,11 @@ fn open_popup(app: &AppHandle, text: String, at: Option<(i32, i32)>, preview: bo
                 }
             }
             *RESERVE.lock() = reserve;
-            if refresh_only && window.is_visible().unwrap_or(false) {
+            if refresh_only && platform::is_window_visible(&window) {
                 return;
             }
+            // 先确保 Win10 上次收起时可能留下的 BACKDROP_HIDDEN 空裁剪已清掉
+            platform::fade_backdrop(&window, true, 0);
             let _ = app.emit_to(
                 WINDOW,
                 events::TRANSLATE_REQUEST,
@@ -398,7 +404,7 @@ fn open_popup(app: &AppHandle, text: String, at: Option<(i32, i32)>, preview: bo
             }
             // Tauri 的 show() 只在它记的状态从"藏"变"显示"时才真的显示。窗口被原生调用藏过的话，
             // 它可能还记着"显示中"，先对齐一下
-            if !window.is_visible().unwrap_or(false) {
+            if !platform::is_window_visible(&window) {
                 let _ = window.hide();
             }
             let _ = window.show();
@@ -602,23 +608,48 @@ pub fn button_pressed_in_page(app: &AppHandle) {
     }
 }
 
-/// 鼠标按下了：翻译面板开着、而且不是按在面板上，就告诉面板"点了外面"，由它决定收不收（钉住、对话模式不收）。
-/// 面板平时靠失焦收起，但它有时拿不到键盘焦点（那就永远等不到失焦），这条路不依赖焦点。
+/// 鼠标按下了：翻译面板 / 右键菜单 / Spotlight 开着、而且不是按在它自己上面时，触发收起。
+/// 浮层平时靠失焦收起，但 Windows 前台焦点锁会导致偶发拿不到焦点（也就永远等不到失焦），这条路不依赖焦点。
 fn outside_click(app: &AppHandle) {
-    if PREVIEW.load(Ordering::SeqCst) {
-        return;
-    }
+    let is_preview = PREVIEW.load(Ordering::SeqCst);
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
+        // 1. 右键菜单 / Spotlight 若因拿不到焦点未能靠失焦关闭，点外面立即收起
+        if let Some(menu) = ui.get_webview_window(crate::popmenu::WINDOW) {
+            if platform::is_window_visible(&menu) {
+                let on_menu = platform::cursor_position().is_some_and(|c| {
+                    platform::native_handle(&menu)
+                        .ok()
+                        .is_some_and(|own| platform::window_at(c.0, c.1).is_some_and(|w| w.0 == own))
+                });
+                if !on_menu {
+                    crate::popmenu::close(&ui);
+                }
+            }
+        }
+        if let Some(spot) = ui.get_webview_window(super::spotlight::WINDOW) {
+            if platform::is_window_visible(&spot) {
+                let on_spot = platform::cursor_position().is_some_and(|c| {
+                    platform::native_handle(&spot)
+                        .ok()
+                        .is_some_and(|own| platform::window_at(c.0, c.1).is_some_and(|w| w.0 == own))
+                });
+                if !on_spot {
+                    platform::hide_window(&spot);
+                }
+            }
+        }
+
+        // 2. 划词翻译面板
+        if is_preview {
+            return;
+        }
         let Some(window) = ui.get_webview_window(WINDOW) else {
             return;
         };
-        if !window.is_visible().unwrap_or(false) {
+        if !platform::is_window_visible(&window) {
             return;
         }
-        // Windows：鼠标下面就是面板窗口时，把按下的点（相对窗口、CSS 像素）交给页面，由它看是不是按在
-        // 面板上 —— 窗口四周有给阴影留的透明边、顶上还可能有给展开留的空白，按在那些地方也算外面。
-        // 下面是别的窗口就是 null（肯定在外面）
         #[cfg(windows)]
         {
             let on_popup = platform::cursor_position().and_then(|c| {

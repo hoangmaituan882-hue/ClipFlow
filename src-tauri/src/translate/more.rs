@@ -58,6 +58,12 @@ pub const BUILTINS: &[Builtin] = &[
         fields: &[],
     },
     Builtin {
+        id: "indextranslate",
+        name: "B站 Index-Translate",
+        free: true,
+        fields: &[],
+    },
+    Builtin {
         id: "google",
         name: "谷歌翻译",
         free: true,

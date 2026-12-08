@@ -64,6 +64,10 @@ pub fn current_yab() -> Option<YabPeekState> {
     CURRENT_YAB.lock().clone()
 }
 
+pub fn is_active() -> bool {
+    CURRENT.lock().is_some() || CURRENT_YAB.lock().is_some()
+}
+
 /// 卡片在面板页面里的位置（CSS 像素，相对页面左上角）
 #[derive(Clone, Copy, Deserialize)]
 pub struct CardRect {
@@ -372,16 +376,21 @@ pub fn hide(app: &AppHandle) {
     let had_classic = CURRENT.lock().take().is_some();
     let had_yab = CURRENT_YAB.lock().take().is_some();
     *LAST_YAB_LANE.lock() = None;
-    if !had_classic && !had_yab {
+    let Some(w) = app.get_webview_window(LABEL) else {
+        return;
+    };
+    let still_visible = platform::is_window_visible(&w);
+    if !had_classic && !had_yab && !still_visible {
         return;
     }
-    if let Some(w) = app.get_webview_window(LABEL) {
-        platform::set_rect_region(&w, None);
-        platform::set_backdrop_rect(&w, None, 0);
-        let _ = app.emit_to(LABEL, crate::events::CLIP_PEEK, None::<i64>);
-        let _ = app.emit_to(LABEL, crate::events::CLIP_PEEK_YAB, None::<YabPeekState>);
-        let _ = w.hide();
-    }
+    // 关键：show_yab 关闭了鼠标穿透并用原生 SW_SHOWNOACTIVATE 显示（绕过 tao 缓存），
+    // 收起时必须先恢复穿透 + 走原生 hide_window，否则会在屏幕上留下 400px×整屏高的隐形吞点幽灵窗！
+    let _ = w.set_ignore_cursor_events(true);
+    platform::set_rect_region(&w, None);
+    platform::set_backdrop_rect(&w, None, 0);
+    let _ = app.emit_to(LABEL, crate::events::CLIP_PEEK, None::<i64>);
+    let _ = app.emit_to(LABEL, crate::events::CLIP_PEEK_YAB, None::<YabPeekState>);
+    platform::hide_window(&w);
 }
 
 #[cfg(test)]

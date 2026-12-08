@@ -1,7 +1,7 @@
 [package]
 name = "chenocr"
-version = "0.3.5"
-description = "ClipFlow · 键盘优先剪贴板 · 截图 · 识字 · 翻译 · AI"
+version = "0.4.0"
+description = "ClipFlow · 键盘优先剪贴板 · 边缘便签 · 截图 · 识字 · 翻译 · AI"
 authors = ["ClipFlow"]
 license = "GPL-3.0-only"
 edition = "2021"
@@ -92,8 +92,13 @@ hmac = "0.12"
 # 抓屏（Apache-2.0）。必须开 wgc：默认 GDI 路径在 4K 屏上要 260ms+。
 xcap = { version = "0.9", features = ["wgc"] }
 windows = { version = "0.62", features = [
+  "Win32_Devices_Display",
   "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_Security",
   "Win32_Security_Cryptography",

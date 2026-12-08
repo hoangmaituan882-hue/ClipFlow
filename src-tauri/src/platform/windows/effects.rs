@@ -2,9 +2,10 @@
 
 use tauri::WebviewWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_NOACTIVATE,
+    GetWindowDisplayAffinity, GetWindowLongPtrW, IsWindowVisible, IsZoomed,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_NOACTIVATE,
 };
 
 use windows::Win32::Foundation::RECT;
@@ -36,7 +37,7 @@ use crate::platform::PhysicalRect;
 // 网页内容盖在它上面（窗口本身是透明的）。
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use windows::core::Interface;
 use windows::core::BOOL;
@@ -220,21 +221,81 @@ type LocalRect = (i32, i32, i32, i32);
 /// 每个窗口当前要求保留的那一块；没有 = 整个窗口
 static REGION_RECT: parking_lot::Mutex<Option<HashMap<isize, LocalRect>>> =
     parking_lot::Mutex::new(None);
+/// Win10 退回系统亚克力时的圆角半径（物理像素）；`apply_region` 在裁矩形/背板范围时同步保留圆角
+static ROUND_RADIUS: parking_lot::Mutex<Option<HashMap<isize, u32>>> =
+    parking_lot::Mutex::new(None);
+/// Win10 退回系统亚克力时的局部背板裁剪范围（`set_backdrop_rect`）：用于 400px 侧边预览等全高透明通道窗口
+static BACKDROP_CLIP_RECT: parking_lot::Mutex<Option<HashMap<isize, LocalRect>>> =
+    parking_lot::Mutex::new(None);
+/// Win10 退回系统亚克力时由 `fade_backdrop(false)` 临时隐藏背板的窗口集合
+static BACKDROP_HIDDEN: parking_lot::Mutex<Option<HashSet<isize>>> =
+    parking_lot::Mutex::new(None);
 
-/// 按记下的"保留哪一块"重设窗口区域
+fn intersect_rect(a: LocalRect, b: LocalRect) -> LocalRect {
+    let x0 = a.0.max(b.0);
+    let y0 = a.1.max(b.1);
+    let x1 = (a.0 + a.2).min(b.0 + b.2);
+    let y1 = (a.1 + a.3).min(b.1 + b.3);
+    (x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
+}
+
+/// 按记下的"保留哪一块" + Win10 亚克力圆角/背板范围重设窗口区域
 fn apply_region(h: HWND) {
     let key = h.0 as isize;
-    let rect = REGION_RECT.lock().as_ref().and_then(|m| m.get(&key).copied());
+    let hidden = BACKDROP_HIDDEN
+        .lock()
+        .as_ref()
+        .is_some_and(|s| s.contains(&key));
+    let radius = ROUND_RADIUS
+        .lock()
+        .as_ref()
+        .and_then(|m| m.get(&key).copied())
+        .unwrap_or(0);
+    let backdrop_rect = BACKDROP_CLIP_RECT
+        .lock()
+        .as_ref()
+        .and_then(|m| m.get(&key).copied());
+    let region_rect = REGION_RECT.lock().as_ref().and_then(|m| m.get(&key).copied());
+
     // 不让系统跟着重画（第三个参数 false）：重画会给这个无边框窗口画一遍非客户区，新露出来的地方闪过一帧
     // 老式的浅蓝标题栏（剪贴板面板打开筛选时放开顶上预留那截，屏幕下半截闪一下）。网页内容是 WebView2
     // 自己合成的，不需要系统重画
     // SAFETY: h 是存活的本进程窗口。SetWindowRgn 成功后区域归系统所有，失败才由我们释放。
     unsafe {
-        let Some((x, y, w, hh)) = rect else {
-            let _ = SetWindowRgn(h, None, false);
+        if hidden {
+            let rgn = CreateRectRgn(0, 0, 0, 0);
+            if SetWindowRgn(h, Some(rgn), false) == 0 {
+                let _ = DeleteObject(rgn.into());
+            }
             return;
+        }
+        let effective = match (backdrop_rect, region_rect) {
+            (Some(a), Some(b)) => Some(intersect_rect(a, b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
         };
-        let rgn = CreateRectRgn(x, y, x + w, y + hh);
+        let rect = match effective {
+            Some(r) => r,
+            None if radius > 0 => {
+                let mut rc = RECT::default();
+                if GetWindowRect(h, &mut rc).is_err() {
+                    return;
+                }
+                (0, 0, (rc.right - rc.left).max(0), (rc.bottom - rc.top).max(0))
+            }
+            None => {
+                let _ = SetWindowRgn(h, None, false);
+                return;
+            }
+        };
+        let (x, y, w, hh) = rect;
+        let rgn = if radius > 0 && w > 0 && hh > 0 {
+            let d = (radius * 2) as i32;
+            CreateRoundRectRgn(x, y, x + w + 1, y + hh + 1, d, d)
+        } else {
+            CreateRectRgn(x, y, x + w, y + hh)
+        };
         if SetWindowRgn(h, Some(rgn), false) == 0 {
             let _ = DeleteObject(rgn.into());
         }
@@ -245,21 +306,35 @@ fn apply_region(h: HWND) {
 /// 挂不上返回 false（Win10 没有 `DWMWA_USE_HOSTBACKDROPBRUSH`，调用方退回系统亚克力）。
 pub fn set_backdrop(window: &WebviewWindow, radius: Option<u32>) -> bool {
     let Ok(h) = window.hwnd() else { return false };
+    let key = h.0 as isize;
     match radius {
-        Some(r) => match attach_backdrop(h, r as f32) {
-            Ok(()) => {
-                // `wm::set_glass` 挂背板之前把窗口区域清掉了：要求过只保留一块的，重新设上
-                apply_region(h);
-                true
+        Some(r) => {
+            // Win10 不支持 `DWMWA_USE_HOSTBACKDROPBRUSH`，直接返回 false 走系统亚克力 + 圆角区域降级，
+            // 避免每次打开面板都在日志里刷一条无意义的 WARN。
+            if !super::system_info::is_win11() {
+                return false;
             }
-            Err(err) => {
-                tracing::warn!(label = window.label(), "毛玻璃背板设置失败：{err}");
-                false
+            match attach_backdrop(h, r as f32) {
+                Ok(()) => {
+                    // `wm::set_glass` 挂背板之前把窗口区域清掉了：要求过只保留一块的，重新设上
+                    apply_region(h);
+                    true
+                }
+                Err(err) => {
+                    tracing::warn!(label = window.label(), "毛玻璃背板设置失败：{err}");
+                    false
+                }
             }
-        },
+        }
         None => {
+            if let Some(m) = BACKDROP_CLIP_RECT.lock().as_mut() {
+                m.remove(&key);
+            }
+            if let Some(s) = BACKDROP_HIDDEN.lock().as_mut() {
+                s.remove(&key);
+            }
             apply_region(h);
-            let removed = BACKDROPS.with(|b| b.borrow_mut().remove(&(h.0 as isize)));
+            let removed = BACKDROPS.with(|b| b.borrow_mut().remove(&key));
             if removed.is_some() {
                 let off = BOOL(0);
                 // SAFETY: 同上。
@@ -309,7 +384,37 @@ pub fn set_backdrop_rect(window: &WebviewWindow, rect: Option<(f32, f32, f32, f3
         bd.manual = rect.is_some();
         Some(bd.geometry.clone())
     });
-    let Some(geometry) = geometry else { return };
+    let Some(geometry) = geometry else {
+        // Win10 退回系统亚克力：用圆角窗口区域把亚克力紧贴到面板/卡片的局部范围，避免全高透明通道露出一整条亚克力
+        let has_win10_round = ROUND_RADIUS
+            .lock()
+            .as_ref()
+            .is_some_and(|m| m.contains_key(&key));
+        if has_win10_round || rect.is_none() {
+            {
+                let mut map = BACKDROP_CLIP_RECT.lock();
+                let map = map.get_or_insert_with(HashMap::new);
+                match rect {
+                    Some((x, y, w, hh)) => {
+                        map.insert(
+                            key,
+                            (
+                                x.round() as i32,
+                                y.round() as i32,
+                                w.round().max(1.0) as i32,
+                                hh.round().max(1.0) as i32,
+                            ),
+                        );
+                    }
+                    None => {
+                        map.remove(&key);
+                    }
+                }
+            }
+            apply_region(h);
+        }
+        return;
+    };
     let (offset, size) = match rect {
         Some((x, y, w, hh)) => (
             Vector2 { X: x, Y: y },
@@ -359,12 +464,34 @@ pub fn set_backdrop_rect(window: &WebviewWindow, rect: Option<(f32, f32, f32, f3
 /// 只能在 UI 线程调用；没挂背板什么都不做。
 pub fn fade_backdrop(window: &WebviewWindow, visible: bool, ms: u32) {
     let Ok(h) = window.hwnd() else { return };
+    let key = h.0 as isize;
     let parts = BACKDROPS.with(|b| {
         b.borrow()
-            .get(&(h.0 as isize))
+            .get(&key)
             .map(|bd| (bd.visual.clone(), bd.geometry.clone()))
     });
-    let Some((visual, geometry)) = parts else { return };
+    let Some((visual, geometry)) = parts else {
+        // Win10 退回系统亚克力：收起/量尺寸前先用空区域藏住亚克力，量完再放开，避免闪整条亚克力
+        let has_win10_glass = ROUND_RADIUS
+            .lock()
+            .as_ref()
+            .is_some_and(|m| m.contains_key(&key));
+        if has_win10_glass || visible {
+            let changed = {
+                let mut set = BACKDROP_HIDDEN.lock();
+                let set = set.get_or_insert_with(HashSet::new);
+                if visible {
+                    set.remove(&key)
+                } else {
+                    set.insert(key)
+                }
+            };
+            if changed {
+                apply_region(h);
+            }
+        }
+        return;
+    };
     let result = (|| -> windows::core::Result<()> {
         let at = geometry.Offset()?;
         let size = geometry.Size()?;
@@ -471,6 +598,11 @@ pub fn slide_window(window: &WebviewWindow, to: PhysicalRect, ms: u32) {
     // 要求过"只保留窗口里的一块"（`set_rect_region`，剪贴板面板顶上给筛选面板的预留）：滑动时也只露那一块
     let keep = REGION_RECT.lock().as_ref().and_then(|m| m.get(&handle).copied());
     let (kx, ky, kw, kh) = keep.unwrap_or((0, 0, w, hh));
+    let round_r = ROUND_RADIUS
+        .lock()
+        .as_ref()
+        .and_then(|m| m.get(&handle).copied())
+        .unwrap_or(0);
     let gen = SLIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let step = move |y: i32, last: bool| {
         let h = HWND(handle as *mut _);
@@ -481,7 +613,13 @@ pub fn slide_window(window: &WebviewWindow, to: PhysicalRect, ms: u32) {
                 apply_region(h);
             } else {
                 let bottom = (line - y).clamp(0, hh).min(ky + kh);
-                let rgn = CreateRectRgn(kx, ky, kx + kw, bottom.max(ky));
+                let top_bottom = bottom.max(ky);
+                let rgn = if round_r > 0 && top_bottom > ky {
+                    let d = (round_r * 2) as i32;
+                    CreateRoundRectRgn(kx, ky, kx + kw + 1, top_bottom + 1, d, d)
+                } else {
+                    CreateRectRgn(kx, ky, kx + kw, top_bottom)
+                };
                 if SetWindowRgn(h, Some(rgn), false) == 0 {
                     let _ = DeleteObject(rgn.into());
                 }
@@ -542,32 +680,129 @@ pub fn set_exclude_from_capture(window: &WebviewWindow, exclude: bool) {
     } else {
         WDA_NONE
     };
-    // SAFETY: h 是存活的 Tauri 窗口。Win10 2004 以下不支持 EXCLUDE，静默降级。
-    if let Err(err) = unsafe { SetWindowDisplayAffinity(h, affinity) } {
-        tracing::debug!(label = window.label(), "设置抓屏排除失败：{err}");
+    // SAFETY: h 是存活的 Tauri 窗口。
+    unsafe {
+        let mut current = 0u32;
+        if GetWindowDisplayAffinity(h, &mut current).is_ok() && current == affinity.0 {
+            return;
+        }
+        // Win10 2004 以下不支持 EXCLUDE；Win10 上对开启了穿透的 WS_EX_LAYERED|WS_EX_TRANSPARENT 窗口
+        //（如 toast、clip-ghost）切换抓屏亲和性会返回 ERROR_NOT_ENOUGH_MEMORY (0x80070008)，属 Win10 DWM 限制，降为 trace。
+        if let Err(err) = SetWindowDisplayAffinity(h, affinity) {
+            if err.code().0 as u32 == 0x8007_0008 && !super::system_info::is_win11() {
+                tracing::trace!(label = window.label(), "Win10 透明穿透层跳过抓屏排除切换：{err}");
+            } else {
+                tracing::debug!(label = window.label(), "设置抓屏排除失败：{err}");
+            }
+        }
     }
 }
 
-/// Win11 系统圆角（无边框窗口默认是直角）。毛玻璃材质会跟着圆角裁，阴影也是系统画的。
-/// Win10 没有这个属性，调用失败就算了。
+/// Win10 顶层无边框窗口（主窗口、识字、编辑、AI）圆角子类 ID（"RN"）。
+const WIN10_ROUND_ID: usize = 0x524E;
+/// Win10 顶层窗口圆角半径（逻辑像素，与 Win11 系统默认 `DWMWCP_ROUND` 的 8dp 一致）。
+const WIN10_FRAME_RADIUS_DP: f64 = 8.0;
+
+/// 按当前 DPI 和最大化状态给 Win10 无边框主窗口裁圆角（最大化时自动恢复直角）。
+unsafe fn apply_win10_frame_round(h: HWND) {
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+
+    // SAFETY: h 是本进程的存活窗口；SetWindowRgn 成功后区域归系统所有。
+    unsafe {
+        if IsZoomed(h).as_bool() {
+            let _ = SetWindowRgn(h, None, true);
+            return;
+        }
+        let mut rc = RECT::default();
+        if GetWindowRect(h, &mut rc).is_err() {
+            return;
+        }
+        let w = rc.right - rc.left;
+        let hh = rc.bottom - rc.top;
+        if w <= 0 || hh <= 0 {
+            return;
+        }
+        let dpi = GetDpiForWindow(h);
+        let scale = if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 };
+        let r = (WIN10_FRAME_RADIUS_DP * scale).round().max(1.0) as i32;
+        let d = r * 2;
+        let rgn = CreateRoundRectRgn(0, 0, w + 1, hh + 1, d, d);
+        if SetWindowRgn(h, Some(rgn), true) == 0 {
+            let _ = DeleteObject(rgn.into());
+        }
+    }
+}
+
+unsafe extern "system" fn win10_round_proc(
+    h: HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{WM_DPICHANGED, WM_NCDESTROY, WM_SIZE};
+
+    if msg == WM_NCDESTROY {
+        // SAFETY: 窗口销毁前卸载子类。
+        unsafe {
+            let _ = RemoveWindowSubclass(h, Some(win10_round_proc), id);
+            return DefSubclassProc(h, msg, wparam, lparam);
+        }
+    }
+    // SAFETY: 先让默认过程完成尺寸/DPI 更新，再按最新尺寸更新圆角区域。
+    let res = unsafe { DefSubclassProc(h, msg, wparam, lparam) };
+    if msg == WM_SIZE || msg == WM_DPICHANGED {
+        unsafe { apply_win10_frame_round(h) };
+    }
+    res
+}
+
+fn attach_win10_round_subclass(h: HWND) {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+
+    // SAFETY: 在窗口所在 UI 线程调用；重复挂同一 id 只会更新不会叠加。
+    if unsafe { SetWindowSubclass(h, Some(win10_round_proc), WIN10_ROUND_ID, 0) }.as_bool() {
+        unsafe { apply_win10_frame_round(h) };
+    }
+}
+
+fn detach_win10_round_subclass(h: HWND) {
+    use windows::Win32::UI::Shell::RemoveWindowSubclass;
+
+    // SAFETY: 在窗口所在 UI 线程调用；若未挂载则无害返回 false。
+    let _ = unsafe { RemoveWindowSubclass(h, Some(win10_round_proc), WIN10_ROUND_ID) };
+}
+
+/// 窗口圆角：
+/// - Win11（Build >= 22000）：使用 `DWMWA_WINDOW_CORNER_PREFERENCE` 系统圆角与原生阴影。
+/// - Win10（Build < 22000）：不调用 Win11 专属 DWM 属性（消除 `0x80070057` 参数错误），
+///   `rounded == true` 时通过 `WM_SIZE` / `WM_DPICHANGED` 子类自动维护 8dp 圆角区域并在最大化时还原直角。
 pub fn set_rounded(window: &WebviewWindow, rounded: bool) {
     let Ok(h) = window.hwnd() else { return };
-    let pref: DWM_WINDOW_CORNER_PREFERENCE = if rounded {
-        DWMWCP_ROUND
+    if super::system_info::is_win11() {
+        let pref: DWM_WINDOW_CORNER_PREFERENCE = if rounded {
+            DWMWCP_ROUND
+        } else {
+            DWMWCP_DONOTROUND
+        };
+        // SAFETY: h 是存活的 Tauri 窗口；传入的是一个 4 字节枚举值及其大小。
+        let result = unsafe {
+            DwmSetWindowAttribute(
+                h,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                std::ptr::from_ref(&pref).cast(),
+                std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            )
+        };
+        if let Err(err) = result {
+            tracing::debug!(label = window.label(), "设置窗口圆角失败：{err}");
+        }
+    } else if rounded {
+        attach_win10_round_subclass(h);
     } else {
-        DWMWCP_DONOTROUND
-    };
-    // SAFETY: h 是存活的 Tauri 窗口；传入的是一个 4 字节枚举值及其大小。
-    let result = unsafe {
-        DwmSetWindowAttribute(
-            h,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            std::ptr::from_ref(&pref).cast(),
-            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
-        )
-    };
-    if let Err(err) = result {
-        tracing::debug!(label = window.label(), "设置窗口圆角失败：{err}");
+        detach_win10_round_subclass(h);
     }
     if !rounded {
         suppress_nc_frame(h);
@@ -612,22 +847,25 @@ fn suppress_nc_frame(h: HWND) {
 /// 用户要别的半径只能自己裁。窗口大小变了要重新裁（`wm::track_glass`）。
 pub fn set_round_region(window: &WebviewWindow, radius: u32) {
     let Ok(h) = window.hwnd() else { return };
-    // SAFETY: h 是存活的 Tauri 窗口。SetWindowRgn 成功后区域归系统所有，失败才由我们释放。
-    unsafe {
+    let key = h.0 as isize;
+    {
+        let mut map = ROUND_RADIUS.lock();
+        let map = map.get_or_insert_with(HashMap::new);
         if radius == 0 {
-            let _ = SetWindowRgn(h, None, true);
-            return;
-        }
-        let mut rc = RECT::default();
-        if GetWindowRect(h, &mut rc).is_err() {
-            return;
-        }
-        let d = (radius * 2) as i32;
-        let rgn = CreateRoundRectRgn(0, 0, rc.right - rc.left + 1, rc.bottom - rc.top + 1, d, d);
-        if SetWindowRgn(h, Some(rgn), true) == 0 {
-            let _ = DeleteObject(rgn.into());
+            map.remove(&key);
+        } else {
+            map.insert(key, radius);
         }
     }
+    if radius == 0 {
+        if let Some(m) = BACKDROP_CLIP_RECT.lock().as_mut() {
+            m.remove(&key);
+        }
+        if let Some(s) = BACKDROP_HIDDEN.lock().as_mut() {
+            s.remove(&key);
+        }
+    }
+    apply_region(h);
 }
 
 /// 把窗口限制在一个矩形里（物理像素，相对窗口左上角）：外面的部分不显示、点击直接穿过去。`None` = 整个窗口。
@@ -644,12 +882,59 @@ pub fn set_rect_region(window: &WebviewWindow, rect: Option<(i32, i32, i32, i32)
     apply_region(h);
 }
 
-pub fn hide_window(window: &WebviewWindow) {
+/// 把窗口裁剪为多个物理像素矩形的并集（L 形、多块浮层等）：
+/// 区域外 100% 不可见且内核级点击/滚轮穿透，且完全不触碰 WS_EX_LAYERED，规避 Win10 透明 WebView2 变黑问题。
+pub fn set_rects_region(window: &WebviewWindow, rects: &[(i32, i32, i32, i32)]) {
+    use windows::Win32::Graphics::Gdi::{CombineRgn, RGN_OR};
+
     let Ok(h) = window.hwnd() else { return };
-    // SAFETY: h 是存活的 Tauri 窗口。
+    // SAFETY: h 是本进程的存活窗口；SetWindowRgn 成功后区域归系统所有，失败时主动释放。
     unsafe {
-        let _ = ShowWindow(h, SW_HIDE);
+        if rects.is_empty() {
+            let empty = CreateRectRgn(0, 0, 0, 0);
+            if SetWindowRgn(h, Some(empty), true) == 0 {
+                let _ = DeleteObject(empty.into());
+            }
+            return;
+        }
+        let (x0, y0, w0, h0) = rects[0];
+        let combined = CreateRectRgn(x0, y0, x0 + w0.max(1), y0 + h0.max(1));
+        for &(x, y, w, hh) in &rects[1..] {
+            let part = CreateRectRgn(x, y, x + w.max(1), y + hh.max(1));
+            let _ = CombineRgn(Some(combined), Some(combined), Some(part), RGN_OR);
+            let _ = DeleteObject(part.into());
+        }
+        if SetWindowRgn(h, Some(combined), true) == 0 {
+            let _ = DeleteObject(combined.into());
+        }
     }
+}
+
+/// 取消正在后台跑的面板滑入/滑出线程（收起窗口时调用，防止旧线程在隐藏后继续改区域/位置）。
+pub fn stop_slide() {
+    SLIDE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// 查询 Win32 真实可见性（绕过 tao 内部缓存，能准确发现被 `show_without_activate` 显示但未真正隐藏的浮窗）。
+pub fn is_window_visible(window: &WebviewWindow) -> bool {
+    let Ok(h) = window.hwnd() else { return false };
+    // SAFETY: h 是存活的 Tauri 窗口。
+    unsafe { IsWindowVisible(h).as_bool() }
+}
+
+/// 强制同步隐藏：同时清除 Win32 `WS_VISIBLE`、同步 tao 内部状态，并清理 Win10 `BACKDROP_HIDDEN` 防止下次弹出被裁成 0×0。
+pub fn hide_window(window: &WebviewWindow) {
+    if let Ok(h) = window.hwnd() {
+        let key = h.0 as isize;
+        if let Some(set) = BACKDROP_HIDDEN.lock().as_mut() {
+            set.remove(&key);
+        }
+        // SAFETY: h 是存活的 Tauri 窗口。
+        unsafe {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+    }
+    let _ = window.hide();
 }
 
 /// 截图收工：藏起来、缩成 1×1、网页内存目标降到 Low。
@@ -659,7 +944,7 @@ pub fn hide_window(window: &WebviewWindow) {
 /// 马上清掉。网页照常运行（不像 `IsVisible = false` 那样停帧），下次截图前就能先画好。
 /// 下次截图 `overlay::arrange` 摆窗口时铺满整屏、`unpark_overlay` 把内存目标调回来。
 pub fn park_overlay(window: &WebviewWindow) {
-    let _ = window.hide();
+    hide_window(window);
     let _ = window.set_size(tauri::PhysicalSize::new(1, 1));
     super::webview_idle::set_memory_low(window, true);
 }
@@ -720,6 +1005,24 @@ pub fn set_bounds(
             width as i32,
             height as i32,
             SWP_NOZORDER | SWP_NOACTIVATE,
+        )?;
+    }
+    Ok(())
+}
+
+/// 仅平移窗口位置（物理像素，不触碰尺寸与 Z 序），120Hz 动画/拖拽跟随零重排零闪烁。
+pub fn move_window(window: &WebviewWindow, x: i32, y: i32) -> AppResult<()> {
+    let h = hwnd(native_handle(window)?);
+    // SAFETY: h 是存活的 Tauri 窗口。
+    unsafe {
+        SetWindowPos(
+            h,
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         )?;
     }
     Ok(())

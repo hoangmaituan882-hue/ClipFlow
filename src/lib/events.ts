@@ -6,7 +6,11 @@ import { useEffect, useRef } from 'react';
 import type {
   AiContext,
   ClipChanged,
+  DeckDockHoverPayload,
+  DeckHoverPayload,
+  DeckPulsePayload,
   EditorDoc,
+  EditorMotionPayload,
   GifProgress,
   GifStateEvent,
   LongshotLive,
@@ -118,6 +122,18 @@ export interface EventMap {
   'editor-open': EditorDoc;
   /** 剪辑窗口：又录完一段要剪（这段的 id） */
   'record-edit': number;
+  /** 边缘便签有增删改/归档/重排 */
+  'notes-changed': unknown;
+  /** 光标进出边缘牌组有效命中区 */
+  'notes-deck-hover': DeckHoverPayload;
+  /** 通知「所有笔记」窗口选中某条便签 */
+  'notes-select': string;
+  /** 桌面贴纸拖拽贴近右边缘时的磁吸接收槽状态 */
+  'notes-deck-dock-hover': DeckDockHoverPayload;
+  /** 便签收入右边缘牌组后的轻柔脉动反馈 */
+  'notes-deck-pulse': DeckPulsePayload;
+  /** 贴纸编辑窗的物理运动阶段 */
+  'notes-editor-motion': EditorMotionPayload;
 }
 
 export type EventName = keyof EventMap;

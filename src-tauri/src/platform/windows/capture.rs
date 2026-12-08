@@ -220,9 +220,16 @@ impl Drop for ScreenRecorder {
     }
 }
 
-/// 注意：WGC 给回来的 alpha 没有语义（常年是 0）。热路径上不逐像素修它 —— 底图层和
-/// BMP 编码都忽略 alpha；真正要输出的裁剪结果由 `imaging::crop_opaque` 统一补成不透明。
+/// 抓一整块显示器：开启了 Windows HDR 的屏幕优先走 DXGI 1.5 16-bit 浮点捕获 + SDR 白电平色调映射
+/// （彻底解决 HDR 过曝发白）；未开启 HDR 的屏幕继续走零 D3D 占用的极速 GDI `BitBlt`。
 fn capture_one(info: &MonitorInfo) -> AppResult<RgbaImage> {
+    match super::hdr_capture::try_capture_hdr(info.bounds) {
+        Ok(Some(img)) => return Ok(img),
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!(monitor = %info.name, "HDR DXGI 抓屏失败，回退 GDI：{err}");
+        }
+    }
     grab(info.bounds).map_err(|err| AppError::Capture(format!("抓屏失败：{err}")))
 }
 

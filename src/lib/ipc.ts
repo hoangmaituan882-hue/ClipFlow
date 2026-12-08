@@ -8,6 +8,16 @@ import type { AiContext, AppInfo, CaptureIntent, CaptureTables, ChatEvent, ChatR
   CleanResult,
   StorageTarget,
   StorageUsage,
+  NoteColor,
+  NoteImportResult,
+  NoteItem,
+  NoteQuery,
+  NoteStats,
+  NotesExportFormat,
+  NewNoteInput,
+  UpdateNoteInput,
+  LogicalRect,
+  LaunchOrigin,
 } from './types';
 
 /** Rust 侧 AppError 的结构化形态。 */
@@ -391,6 +401,52 @@ export const ai = {
   context: () => call<AiContext | null>('ai_context'),
 };
 
+export const notes = {
+  list: (query?: NoteQuery) => call<NoteItem[]>('notes_list', { query: query ?? null }),
+  get: (id: string) => call<NoteItem>('notes_get', { id }),
+  stats: () => call<NoteStats>('notes_stats'),
+  create: (input?: NewNoteInput) => call<NoteItem>('notes_create', { input: input ?? null }),
+  update: (input: UpdateNoteInput) => call<NoteItem>('notes_update', { input }),
+  setStatus: (ids: string[], status: 'active' | 'archived') => call<number>('notes_set_status', { ids, status }),
+  reorder: (orderedIds: string[]) => call<void>('notes_reorder', { orderedIds }),
+  remove: (ids: string[]) => call<number>('notes_delete', { ids }),
+  openEditor: (id: string, origin?: LaunchOrigin) =>
+    call<void>('notes_open_editor', { id, origin: origin ?? null }),
+  closeEditor: (id: string, animated = false) =>
+    call<void>('notes_close_editor', { id, animated }),
+  switchEditor: (id: string) => call<NoteItem>('notes_editor_switch', { id }),
+  openLast: () => call<void>('notes_open_last'),
+  quickCreate: (opts?: {
+    title?: string;
+    body?: string;
+    color?: NoteColor;
+    openWindow?: boolean;
+    origin?: LaunchOrigin;
+  }) =>
+    call<NoteItem>('notes_quick_create', {
+      title: opts?.title ?? null,
+      body: opts?.body ?? null,
+      color: opts?.color ?? null,
+      openWindow: opts?.openWindow ?? true,
+      origin: opts?.origin ?? null,
+    }),
+  tearOff: (id: string, grabX: number, grabY: number) =>
+    call<void>('notes_tear_off', { id, grabX, grabY }),
+  startEditorDrag: (id: string) =>
+    call<void>('notes_editor_start_drag', { id }),
+  suppressDeckUntilLeave: () =>
+    call<void>('notes_deck_suppress_until_leave'),
+  syncNow: () => call<number>('notes_sync_now'),
+  syncFolderNow: () => call<number>('notes_sync_folder_now'),
+  openFolder: () => call<void>('notes_open_folder'),
+  openManager: (noteId?: string) => call<void>('notes_open_manager', { noteId: noteId ?? null }),
+  setDeckRects: (rects: LogicalRect[]) => call<void>('notes_deck_set_rects', { rects }),
+  setDeckDragging: (dragging: boolean) => call<void>('notes_deck_set_dragging', { dragging }),
+  setDockY: (ratio: number) => call<void>('notes_deck_set_dock_y', { ratio }),
+  exportNotes: (ids: string[], format: NotesExportFormat) => call<number>('notes_export', { ids, format }),
+  importNotes: () => call<NoteImportResult>('notes_import'),
+};
+
 export const system = {
   /** 让某个浮层（截图遮罩、划词面板）拿键盘焦点，不激活整个应用（页面的 setFocus() 会把主窗口也带到最前面） */
   takeFocus: (label: string) => call<void>('window_take_focus', { label }),
@@ -411,7 +467,7 @@ export const system = {
   resumeHotkeys: () => call<HotkeyStatus[]>('hotkeys_resume'),
   validateHotkey: (accelerator: string) => call<void>('hotkey_validate', { accelerator }),
   secrets: () => call<SecretsStatus>('secrets_status'),
-  setSecret: (key: 'deepl' | 'openai', value: string | null) => call<void>('secret_set', { key, value }),
+  setSecret: (key: 'deepl' | 'openai' | 'siliconflow', value: string | null) => call<void>('secret_set', { key, value }),
   dataDir: () => call<string>('data_dir'),
   appInfo: () => call<AppInfo>('app_info'),
   storageUsage: () => call<StorageUsage[]>('storage_usage'),
@@ -447,6 +503,8 @@ export const system = {
     call<void>('window_set_bounds', { x, y, width, height, backdrop: backdrop ?? null }),
   /** 窗口只保留一块（逻辑像素）：外面不显示、点击穿透；null = 整个窗口 */
   setRegion: (rect: { x: number; y: number; width: number; height: number } | null) => call<void>('window_set_region', { rect }),
+  /** 强制同步原生隐藏当前窗口（防止 Windows 浮窗残留透明吞点区域） */
+  hideWindow: () => call<void>('window_hide'),
   /** 毛玻璃背板只铺窗口里的一块、`ms` 毫秒动画过去；`rect` 为 null = 铺满窗口 */
   backdrop: (rect: { x: number; y: number; width: number; height: number } | null, ms = 0) => call<void>('window_backdrop', { rect, ms }),
   /** 毛玻璃背板整体淡入（略放大）/ 淡出（略缩小，停在透明）：面板出场、收起时和页面动画一起走 */

@@ -1,6 +1,7 @@
 //! 系统外观信息：深浅色、透明效果开关、省电模式、减少动画（规格 06 §3.3）。
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use windows::core::w;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -64,25 +65,34 @@ pub fn device_kind() -> &'static str {
     }
 }
 
-fn windows_build() -> u32 {
-    let mut buf = [0u16; 32];
-    let mut size = (buf.len() * 2) as u32;
-    // SAFETY: 输出缓冲大小如实传入。
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
-            w!("CurrentBuildNumber"),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr().cast()),
-            Some(&mut size),
-        )
-    };
-    if status.is_err() {
-        return 0;
-    }
-    super::util::from_wide(&buf).parse().unwrap_or(0)
+pub(crate) fn windows_build() -> u32 {
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let mut buf = [0u16; 32];
+        let mut size = (buf.len() * 2) as u32;
+        // SAFETY: 输出缓冲大小如实传入。
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+                w!("CurrentBuildNumber"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        if status.is_err() {
+            return 0;
+        }
+        super::util::from_wide(&buf).parse().unwrap_or(0)
+    })
+}
+
+/// Windows 11 及以上（Build >= 22000）：支持 `DWMWA_WINDOW_CORNER_PREFERENCE`、
+/// `DWMWA_USE_HOSTBACKDROPBRUSH` 与 Mica 材质。
+pub(crate) fn is_win11() -> bool {
+    windows_build() >= 22000
 }
 
 pub fn visuals() -> SystemVisuals {

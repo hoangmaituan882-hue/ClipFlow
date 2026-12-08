@@ -1,0 +1,317 @@
+/* 设置 → 边缘便签：字体卡片网格、字重滑块/档位与交互式便签实时预览 */
+
+.hmn-font-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--cn-separator-subtle, rgba(0, 0, 0, 0.06));
+}
+
+.hmn-font-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 9px 11px 8px;
+  border-radius: 10px;
+  border: 1.25px solid var(--cn-separator, rgba(0, 0, 0, 0.1));
+  background: var(--cn-fill-quaternary, rgba(0, 0, 0, 0.025));
+  color: var(--cn-label);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease,
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) {
+  .hmn-font-card:hover {
+    background: var(--cn-fill-tertiary, rgba(0, 0, 0, 0.05));
+    border-color: var(--cn-separator-strong, rgba(0, 0, 0, 0.2));
+  }
+}
+
+.hmn-font-card.is-active {
+  border-color: var(--cn-accent);
+  background: color-mix(in srgb, var(--cn-accent) 9%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--cn-accent) 32%, transparent);
+}
+
+.hmn-font-card__top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.hmn-font-card__name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cn-label);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hmn-font-card__badge {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--cn-fill-secondary, rgba(0, 0, 0, 0.07));
+  color: var(--cn-label-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hmn-font-card.is-active .hmn-font-card__badge {
+  background: color-mix(in srgb, var(--cn-accent) 16%, transparent);
+  color: var(--cn-accent);
+}
+
+.hmn-font-card__sample {
+  width: 100%;
+  font-size: 15.5px;
+  line-height: 1.38;
+  color: var(--cn-label);
+  opacity: 0.9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hmn-font-card__check {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--cn-accent);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ── 字重控制区 ── */
+.hmn-weight-ctrl {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 7px;
+  min-width: 248px;
+  max-width: 100%;
+}
+
+.hmn-weight-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.hmn-weight-readout {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--cn-label);
+  min-width: 68px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.hmn-weight-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.hmn-weight-chip {
+  position: relative;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--cn-separator, rgba(0, 0, 0, 0.1));
+  background: var(--cn-fill-quaternary, rgba(0, 0, 0, 0.03));
+  color: var(--cn-label-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+@media (hover: hover) {
+  .hmn-weight-chip:hover {
+    background: var(--cn-fill-tertiary, rgba(0, 0, 0, 0.06));
+    color: var(--cn-label);
+  }
+}
+
+.hmn-weight-chip.is-active {
+  background: var(--cn-accent);
+  border-color: var(--cn-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.hmn-weight-chip__dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--cn-accent);
+}
+
+.hmn-weight-chip.is-active .hmn-weight-chip__dot {
+  background: #ffffff;
+}
+
+.hmn-weight-hint {
+  font-size: 11px;
+  color: var(--cn-label-tertiary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hmn-weight-rec-btn {
+  font-size: 11px;
+  color: var(--cn-accent);
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ── 实时便签预览卡片 ── */
+.hmn-font-preview-wrap {
+  padding: 10px 14px 14px;
+  border-top: 1px solid var(--cn-separator-subtle, rgba(0, 0, 0, 0.06));
+}
+
+.hmn-font-preview-card {
+  border-radius: 14px;
+  padding: 11px 14px 12px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition:
+    background-color 200ms ease,
+    color 200ms ease;
+}
+
+.hmn-font-preview-card.is-dark-card {
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.hmn-font-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.07);
+}
+
+.hmn-font-preview-card.is-dark-card .hmn-font-preview-head {
+  border-bottom-color: rgba(255, 255, 255, 0.12);
+}
+
+.hmn-font-preview-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.78;
+}
+
+.hmn-font-preview-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.hmn-font-preview-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.28;
+}
+
+.hmn-font-preview-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+.hmn-font-preview-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  opacity: 0.68;
+  cursor: pointer;
+}
+
+.hmn-font-preview-reset:hover {
+  opacity: 1;
+}
+
+.hmn-font-preview-input {
+  width: 100%;
+  min-height: 92px;
+  resize: vertical;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  line-height: 1.56;
+  padding: 0;
+  font-size-adjust: from-font;
+}
+
+.hmn-font-preview-footer {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(0, 0, 0, 0.09);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  opacity: 0.76;
+}
+
+.hmn-font-preview-card.is-dark-card .hmn-font-preview-footer {
+  border-top-color: rgba(255, 255, 255, 0.14);
+}

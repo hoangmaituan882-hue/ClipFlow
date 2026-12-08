@@ -34,6 +34,9 @@ const views: [match: (label: string) => boolean, name: string, load: () => Promi
   [(l) => l === 'translate', 'translate', () => import('@/views/translate/TranslatePopup')],
   [(l) => l === 'selbtn', 'selbtn', () => import('@/views/translate/SelectionButton')],
   [(l) => l === 'ai', 'ai', () => import('@/views/ai/AiView')],
+  [(l) => l === 'notes-deck', 'notes-deck', () => import('@/views/notes-deck/NotesDeckView')],
+  [(l) => l.startsWith('notes-editor-'), 'notes-editor', () => import('@/views/notes-editor/NoteEditorView')],
+  [(l) => l === 'notes-manager', 'notes-manager', () => import('@/views/notes-manager/NotesManagerWindow')],
   [() => true, 'main', () => import('@/views/main/MainView')],
 ];
 

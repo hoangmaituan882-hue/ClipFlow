@@ -141,8 +141,12 @@ pub fn close(app: &AppHandle) {
     });
 }
 
+pub fn is_open() -> bool {
+    PENDING.lock().is_some()
+}
+
 pub fn hide(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(WINDOW) {
-        let _ = w.hide();
+        platform::hide_window(&w);
     }
 }

@@ -5,6 +5,11 @@
 
 pub const TABLE: &[(&str, &str)] = &[
     ("输入翻译", "Type to Translate"),
+    ("所有笔记", "All Notes"),
+    ("新建便签", "New Sticky Note"),
+    ("没有可导出的便签", "No notes to export"),
+    ("不支持的导出格式：{}", "Unsupported export format: {}"),
+    ("无法解析存档文件：{}", "Could not parse archive file: {}"),
     ("数据已经在这个位置了", "Data is already in this location"),
     ("不能放到现在的数据目录里面", "Can't move data inside the current data folder"),
     ("不能放到现在数据目录的上一级", "Can't move data to a parent of the current data folder"),

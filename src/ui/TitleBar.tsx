@@ -56,7 +56,13 @@ export function TitleBar({
     const win = getCurrentWindow();
     let unlisten: (() => void) | undefined;
     const sync = () => {
-      win.isMaximized().then(setMaximized).catch(() => undefined);
+      win
+        .isMaximized()
+        .then((m) => {
+          setMaximized(m);
+          document.documentElement.dataset.maximized = m ? 'true' : 'false';
+        })
+        .catch(() => undefined);
     };
     sync();
     win

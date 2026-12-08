@@ -8,13 +8,13 @@ import { useQuery } from '@tanstack/react-query';
 import { LogicalPosition, LogicalSize } from '@tauri-apps/api/dpi';
 import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window';
 import clsx from 'clsx';
-import { ChevronDown, Copy, FileSearch, Languages, RotateCw, ScanText, Sparkles } from 'lucide-react';
+import { ChevronDown, Copy, FileSearch, Languages, RotateCw, ScanText, Sparkles, StickyNote } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { capture, ocr } from '@/lib/ipc';
+import { capture, notes, ocr } from '@/lib/ipc';
 import { assetUrl, modKey } from '@/lib/platform';
 import { useSettings, useSettingsStore } from '@/lib/settings';
 import type { OcrJob } from '@/lib/types';
@@ -480,11 +480,28 @@ export default function OcrView() {
         >
           {ai === 'opening' || ai === 'open' ? t('ai.hide') : t('ai.ask')}
         </Button>
+        <Button
+          icon={StickyNote}
+          disabled={job?.status !== 'done' || !fullText}
+          onClick={() => {
+            const firstLine = fullText.trim().split(/\r?\n/)[0]?.trim() ?? '';
+            const title = firstLine.length > 32 ? `${firstLine.slice(0, 32)}…` : firstLine;
+            void notes
+              .quickCreate({ title, body: fullText, openWindow: false })
+              .then(() => notify.success(t('notes.savedToDeck')))
+              .catch(notify.error);
+          }}
+        >
+          {t('notes.saveAsNote')}
+        </Button>
         <DropdownMenu
           align="start"
           items={[
             { label: t('ocr.rerunRapid'), onSelect: () => rerun('rapid', false) },
             ...(engines.data?.paddle ? [{ label: t('ocr.rerunPaddle'), onSelect: () => rerun('paddle', false) }] : []),
+            ...(engines.data?.siliconflow || settings?.ocr.engine === 'siliconflow'
+              ? [{ label: t('ocr.rerunSiliconFlow'), onSelect: () => rerun('siliconflow', false) }]
+              : []),
             { label: t('ocr.rerunSystem'), onSelect: () => rerun('system', false) },
             { separator: true },
             { label: t('ocr.rerunUpscale'), onSelect: () => rerun(null, true) },

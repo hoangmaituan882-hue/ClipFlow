@@ -338,6 +338,17 @@ pub async fn translate(app: &AppHandle, req: TranslateRequest) -> AppResult<Tran
             "bing" => providers::bing(&ctx).await,
             "transmart" => providers::transmart(&ctx, &detected).await,
             "youdao" => providers::youdao(&ctx).await,
+            "indextranslate" => {
+                // 35B MoE 大模型翻译长段可能需要 5~15 秒，不用 5 秒超时的短连接客户端
+                let ai_http = crate::net::client(app, crate::net::Purpose::Ai);
+                let ai_ctx = Ctx {
+                    client: &ai_http,
+                    text: &text,
+                    from: from.as_deref(),
+                    to: &to,
+                };
+                providers::index_translate(&ai_ctx).await
+            }
             "google" => providers::google(&ctx).await,
             "deepl" => match secret(app, SECRET_DEEPL) {
                 Some(k) => providers::deepl(&ctx, &k).await,

@@ -10,6 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
+import { system } from '@/lib/ipc';
 
 import { TranslateBox } from './TranslateBox';
 
@@ -45,7 +46,7 @@ export default function SpotlightView() {
     return () => window.clearTimeout(id);
   }, [text]);
 
-  const hide = useCallback(() => void getCurrentWindow().hide(), []);
+  const hide = useCallback(() => void system.hideWindow().catch(() => getCurrentWindow().hide()), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {

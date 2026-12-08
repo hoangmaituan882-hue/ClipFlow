@@ -2,6 +2,7 @@
 
 import { on } from './events';
 import { system } from './ipc';
+import { isMac } from './platform';
 import { useSettingsStore } from './settings';
 import type { VisualCapabilities } from './types';
 
@@ -14,6 +15,8 @@ function apply(): void {
   const dark = pref === 'dark' || (pref === 'system' && (visuals?.darkMode ?? media.matches));
   root.dataset.theme = dark ? 'dark' : 'light';
   root.dataset.glass = visuals?.glass ? 'on' : 'off';
+  // Windows 10 不支持 DWMWA_WINDOW_CORNER_PREFERENCE，由原生圆角区域 + 前端抗锯齿圆角描边联合呈现
+  root.dataset.winRounded = !isMac && visuals?.micaSupported === false ? 'css' : 'native';
   // 浮动面板背后挂的是液态玻璃还是经典毛玻璃（macOS）：盖在上面的色调、描边跟着变
   root.dataset.macGlass = visuals?.liquidGlass ? 'liquid' : 'classic';
   root.dataset.reducedMotion = visuals?.reducedMotion ? 'true' : 'false';

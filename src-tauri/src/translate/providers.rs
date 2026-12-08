@@ -599,6 +599,105 @@ pub async fn openai(
     })
 }
 
+// ───────────────────────── B站 Index-Translate（免费公网 API） ─────────────────────────
+
+const INDEX_TRANSLATE_URL: &str = "https://index-translate.bilibili.com/v1/chat/completions";
+const INDEX_TRANSLATE_MODEL: &str = "Index-Translate-35B-A3B";
+const INDEX_TRANSLATE_UA: &str = "Index-Translate-Client/1.0";
+
+fn index_lang_name(code: &str) -> &str {
+    match code {
+        "zh" | "zh-CN" | "zh-Hans" => "中文",
+        "zh-TW" | "zh-HK" | "zh-Hant" => "繁体中文",
+        "en" => "英语",
+        "ja" => "日语",
+        "ko" => "韩语",
+        "fr" => "法语",
+        "de" => "德语",
+        "es" => "西班牙语",
+        "ru" => "俄语",
+        "pt" => "葡萄牙语",
+        "it" => "意大利语",
+        "ar" => "阿拉伯语",
+        "th" => "泰语",
+        "vi" => "越南语",
+        "nl" => "荷兰语",
+        "pl" => "波兰语",
+        "tr" => "土耳其语",
+        "id" => "印尼语",
+        "ms" => "马来语",
+        "hi" => "印地语",
+        other => other,
+    }
+}
+
+/// 按官方 `bilibili/Index-Translate/inference/llm/call_api.py` 规范拼装提示词。
+fn index_translate_prompt(text: &str, from: Option<&str>, to: &str) -> String {
+    let tgt = index_lang_name(to);
+    match from.filter(|s| !s.is_empty() && *s != "auto") {
+        Some(src) => format!(
+            "请将以下{}文本翻译为{}，直接输出翻译结果，不要进行任何解释。\n\n{}",
+            index_lang_name(src),
+            tgt,
+            text.trim()
+        ),
+        None => format!(
+            "请将以下文本翻译为{}，直接输出翻译结果，不要进行任何解释。\n\n{}",
+            tgt,
+            text.trim()
+        ),
+    }
+}
+
+fn strip_think(text: &str) -> String {
+    let body = match text.split_once("</think>") {
+        Some((_, after)) => after,
+        None => text,
+    };
+    body.trim()
+        .strip_prefix("<think>")
+        .unwrap_or(body.trim())
+        .trim()
+        .to_string()
+}
+
+/// B站开源 Index-Translate 免费公网接口（35B-A3B MoE 翻译大模型，无需 API Key）。
+/// 需携带官方 `User-Agent: Index-Translate-Client/1.0` 并通过 `chat_template_kwargs.enable_thinking = false` 关闭思维链。
+pub async fn index_translate(ctx: &Ctx<'_>) -> AppResult<Output> {
+    let prompt = index_translate_prompt(ctx.text, ctx.from, ctx.to);
+    let resp: Value = ctx
+        .client
+        .post(INDEX_TRANSLATE_URL)
+        .timeout(Duration::from_secs(25))
+        .header("User-Agent", INDEX_TRANSLATE_UA)
+        .json(&json!({
+            "model": INDEX_TRANSLATE_MODEL,
+            "messages": [
+                { "role": "user", "content": prompt }
+            ],
+            "temperature": 0.0,
+            "max_tokens": 4096,
+            "stream": false,
+            "chat_template_kwargs": { "enable_thinking": false }
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let raw = resp["choices"][0]["message"]["content"]
+        .as_str()
+        .ok_or_else(|| malformed("B站 Index-Translate", &resp))?;
+    let text = strip_think(raw);
+    if text.is_empty() {
+        return Err(AppError::Network("B站 Index-Translate 返回为空".into()));
+    }
+    Ok(Output {
+        text,
+        detected: None,
+    })
+}
+
 /// 各家返回的检测语言码 → 内部语言码。
 pub(super) fn normalize_detected(code: &str) -> String {
     let lower = code.to_ascii_lowercase();
@@ -612,6 +711,42 @@ pub(super) fn normalize_detected(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_translate_prompt_and_think_stripping() {
+        assert_eq!(
+            index_translate_prompt("Hello, world.", None, "zh"),
+            "请将以下文本翻译为中文，直接输出翻译结果，不要进行任何解释。\n\nHello, world."
+        );
+        assert_eq!(
+            index_translate_prompt("你好，世界。", Some("zh"), "en"),
+            "请将以下中文文本翻译为英语，直接输出翻译结果，不要进行任何解释。\n\n你好，世界。"
+        );
+        assert_eq!(strip_think("<think>step 1</think>\n你好，世界。"), "你好，世界。");
+        assert_eq!(strip_think("  Hello, world.  "), "Hello, world.");
+    }
+
+    /// 真的联网请求 B站 Index-Translate：`cargo test index_translate_live -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn index_translate_live() {
+        let client = reqwest::Client::new();
+        for (text, from, to) in [
+            ("Hello, world.", Some("en"), "zh"),
+            ("你好，世界。今天天气不错。", None, "en"),
+        ] {
+            let out = index_translate(&Ctx {
+                client: &client,
+                text,
+                from,
+                to,
+            })
+            .await
+            .unwrap();
+            println!("{text:?} -> {:?}", out.text);
+            assert!(!out.text.trim().is_empty());
+        }
+    }
 
     /// 真的联网请求有道：`cargo test youdao_live -- --ignored`
     #[tokio::test]

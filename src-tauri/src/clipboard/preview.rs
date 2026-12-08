@@ -50,6 +50,6 @@ pub fn open(app: &AppHandle, id: i64) -> AppResult<()> {
 pub fn close(app: &AppHandle) {
     *CURRENT.lock() = None;
     if let Some(w) = app.get_webview_window(LABEL) {
-        let _ = w.hide();
+        platform::hide_window(&w);
     }
 }

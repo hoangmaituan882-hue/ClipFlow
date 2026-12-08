@@ -4,7 +4,7 @@
 //! 按鼠标位置挪它一次（页面那边拖到窗口外面时也收得到移动，但每次移动都过一趟 IPC 不如这里直接跟）。
 //! 第一次用时才建，面板打开时会先建好（`prepare`），之后藏起来复用。
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -23,6 +23,11 @@ const PAD: f64 = 40.0;
 
 /// 第几次拖：结束时加一，跟随线程看到变了就停
 static GEN: AtomicU64 = AtomicU64::new(0);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::SeqCst)
+}
 /// 最近一次拖动松手时鼠标在哪（物理像素）、什么时候。拖放粘贴要点在这里，而不是点的那一刻
 /// 鼠标在的地方：松手后到点下去有零点几秒，这期间用户顺手一挪鼠标就点偏了，粘贴落了空
 static RELEASED_AT: parking_lot::Mutex<Option<((i32, i32), std::time::Instant)>> = parking_lot::Mutex::new(None);
@@ -49,8 +54,9 @@ fn window(app: &AppHandle) -> AppResult<tauri::WebviewWindow> {
         .focused(false)
         .inner_size(SIZE.0, SIZE.1);
     let w = platform::build_floating(builder, FloatingKind::Panel)?;
-    let _ = w.set_ignore_cursor_events(true);
+    // 先设抓屏排除再加 WS_EX_LAYERED|WS_EX_TRANSPARENT，规避 Win10 上 0x80070008
     platform::set_exclude_from_capture(&w, true);
+    let _ = w.set_ignore_cursor_events(true);
     Ok(w)
 }
 
@@ -74,6 +80,7 @@ fn origin_for(cursor: (i32, i32), grab: (f64, f64)) -> PhysicalPosition<i32> {
 /// 那个窗口（松手时告诉它）。主线程上调用
 pub fn start(app: &AppHandle, items: Value, grab: (f64, f64), origin: String) -> AppResult<()> {
     let w = window(app)?;
+    ACTIVE.store(true, Ordering::SeqCst);
     RELEASED_AT.lock().take();
     let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     if let Some(c) = platform::cursor_position() {
@@ -152,6 +159,7 @@ pub fn start(app: &AppHandle, items: Value, grab: (f64, f64), origin: String) ->
 
 /// 拖完了（松手、取消）：影子收起
 pub fn end(app: &AppHandle) {
+    ACTIVE.store(false, Ordering::SeqCst);
     GEN.fetch_add(1, Ordering::SeqCst);
     {
         // 页面先收到了松开（Windows 上常这样），跟随线程还没来得及记：这时候的鼠标位置就是松手的地方
@@ -163,7 +171,7 @@ pub fn end(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(LABEL) {
         let _ = app.emit_to(LABEL, crate::events::CLIP_GHOST, serde_json::json!({ "items": [], "grab": [0, 0] }));
         let _ = app.emit_to(LABEL, crate::events::CLIP_GHOST_TARGET, false);
-        let _ = w.hide();
+        platform::hide_window(&w);
         platform::set_exclude_from_capture(&w, true);
     }
 }

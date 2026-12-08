@@ -297,9 +297,13 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
 
     // 开着毛玻璃的面板先换成页面画的实心底（Windows 抓屏里系统背板的圆角裁剪不起作用），抓完换回来
     let glass = wm::GlassSnapshot::begin(app);
+    // 边缘便签牌组不挂常驻 WDA_EXCLUDEFROMCAPTURE（Win10 HDR DXGI 下会把整块矩形截成黑条），
+    // 抓屏瞬间藏一下、抓完立刻恢复
+    let notes_guard = crate::notes::CaptureHideGuard::begin(app);
     // 窗口和子控件跟抓屏并行枚举，而且必须赶在遮罩出现之前：Chromium 系浏览器发现自己
     // 被完全遮住会把网页内容区那个子窗口藏起来，遮罩一盖上就枚举不到了
     let grabbed = grab_with_timeout(&settings);
+    drop(notes_guard);
     drop(glass);
     let (shots, windows, grab_ms, enum_ms) = match grabbed {
         Some(grabbed) => grabbed,

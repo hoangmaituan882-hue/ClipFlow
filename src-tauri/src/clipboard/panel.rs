@@ -443,13 +443,14 @@ pub fn dismiss(app: &AppHandle) {
 }
 
 pub fn hide(app: &AppHandle) {
+    platform::stop_slide();
     super::peek::hide(app);
     super::ghost::end(app);
     *SLID.lock() = None;
     *SHOWN_AT.lock() = None;
     *YAB_ANCHOR.lock() = None;
     if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = window.hide();
+        platform::hide_window(&window);
         platform::set_exclude_from_capture(&window, true);
     }
 }

@@ -2,7 +2,7 @@
 
 import type { TFunction } from 'i18next';
 
-import { clipboard, ocr } from '@/lib/ipc';
+import { clipboard, notes, ocr } from '@/lib/ipc';
 import type { ClipGroup, ClipItem } from '@/lib/types';
 import { notify, promptDialog } from '@/ui/overlays';
 import type { NativeItem } from '@/ui/nativeMenu';
@@ -78,6 +78,24 @@ export function clipMenu(
   items.push({ separator: true });
   if ((item.type === 'text' || item.type === 'link') && opts.onTranslate) {
     items.push({ label: t('clip.translate'), popIcon: 'translate', onSelect: () => opts.onTranslate?.(item) });
+  }
+  if (item.type === 'text' || item.type === 'link' || item.type === 'color' || item.type === 'otp') {
+    items.push({
+      label: t('notes.saveAsNote'),
+      popIcon: 'notes',
+      onSelect: () =>
+        run(
+          clipboard.get(item.id).then((detail) => {
+            const body = (detail.contentText ?? item.preview ?? '').trim();
+            if (!body) return;
+            const rawTitle = (item.note ?? body.split(/\r?\n/)[0] ?? '').trim();
+            const title = rawTitle.length > 32 ? `${rawTitle.slice(0, 32)}…` : rawTitle;
+            return notes
+              .quickCreate({ title, body, openWindow: false })
+              .then(() => notify.success(t('notes.savedToDeck')));
+          }),
+        ),
+    });
   }
   if (item.type === 'image') {
     items.push({ label: t('clip.ocr'), popIcon: 'ocr', onSelect: () => run(ocr.fromClip(item.id)) });

@@ -69,7 +69,7 @@ impl SyncRecord {
             return Err(bad());
         }
         match record.kind.as_str() {
-            "text" | "link" | "color" if record.text.is_some() => Ok(record),
+            "text" | "link" | "color" | "note" if record.text.is_some() => Ok(record),
             "image" if record.image.is_some() => Ok(record),
             _ => Err(bad()),
         }

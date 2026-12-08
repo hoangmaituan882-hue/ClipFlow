@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use parking_lot::Mutex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Listener};
 
 use crate::error::{AppError, AppResult};
@@ -481,12 +481,142 @@ fn dispatch(app: &AppHandle, record: &SyncRecord, via: &Via) {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteSyncPayload {
+    /// `upsert` | `delete`
+    action: String,
+    id: String,
+    updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<crate::storage::notes::NoteItem>,
+}
+
+fn note_sync_enabled(app: &AppHandle) -> bool {
+    state(app).settings.read().notes.cloud_sync && active(app)
+}
+
+fn build_note_record(app: &AppHandle, payload: &NoteSyncPayload) -> Option<SyncRecord> {
+    let text = serde_json::to_string(payload).ok()?;
+    let now = crate::storage::now_ms();
+    Some(SyncRecord {
+        id: format!("note:{}", payload.id),
+        origin: device_id(app),
+        origin_name: device_name(app),
+        kind: "note".into(),
+        text: Some(text),
+        created_at: payload.updated_at,
+        sent_at: now,
+        ..Default::default()
+    })
+}
+
+/// 本地便签新增/更新/归档后推送到已连接的 WebDAV 网盘与局域网同步节点（端到端加密）。
+pub fn on_note_changed(app: &AppHandle, note: &crate::storage::notes::NoteItem) {
+    if !note_sync_enabled(app) {
+        return;
+    }
+    let payload = NoteSyncPayload {
+        action: "upsert".into(),
+        id: note.id.clone(),
+        updated_at: note.updated_at,
+        note: Some(note.clone()),
+    };
+    if let Some(record) = build_note_record(app, &payload) {
+        mark_seen(app, &record);
+        dispatch(app, &record, &Via::Local);
+    }
+}
+
+/// 本地便签删除后推送删除事件到云同步。
+pub fn on_note_deleted(app: &AppHandle, id: &str) {
+    if !note_sync_enabled(app) {
+        return;
+    }
+    let payload = NoteSyncPayload {
+        action: "delete".into(),
+        id: id.to_string(),
+        updated_at: crate::storage::now_ms(),
+        note: None,
+    };
+    if let Some(record) = build_note_record(app, &payload) {
+        mark_seen(app, &record);
+        dispatch(app, &record, &Via::Local);
+    }
+}
+
+/// 立即把全部本地便签推送到云端并触发一次 WebDAV 拉取合并，返回推送条数。
+pub fn sync_all_notes_now(app: &AppHandle) -> AppResult<usize> {
+    if !active(app) {
+        return Err(AppError::msg("请先在「多端同步」中连接 WebDAV 网盘或开启局域网同步"));
+    }
+    let all = state(app)
+        .db
+        .with(|c| crate::storage::notes::list(c, &crate::storage::notes::NoteQuery::default()))?;
+    let mut pushed = 0usize;
+    for note in &all {
+        let payload = NoteSyncPayload {
+            action: "upsert".into(),
+            id: note.id.clone(),
+            updated_at: note.updated_at,
+            note: Some(note.clone()),
+        };
+        if let Some(record) = build_note_record(app, &payload) {
+            mark_seen(app, &record);
+            dispatch(app, &record, &Via::Local);
+            pushed += 1;
+        }
+    }
+    webdav_now(app);
+    Ok(pushed)
+}
+
 /// 收到其他设备的一条记录。`live` = 刚复制的，可以直接放进本机剪贴板。
 pub fn receive(app: &AppHandle, record: SyncRecord, via: Via, live: bool) {
     if record.origin == device_id(app) || !mark_seen(app, &record) {
         return;
     }
     let st = state(app);
+    if record.kind == "note" {
+        if !st.settings.read().notes.cloud_sync {
+            return;
+        }
+        let Some(raw) = record.text.as_deref() else {
+            return;
+        };
+        let Ok(payload) = serde_json::from_str::<NoteSyncPayload>(raw) else {
+            return;
+        };
+        let applied = match payload.action.as_str() {
+            "upsert" => payload
+                .note
+                .as_ref()
+                .and_then(|n| st.db.with(|c| crate::storage::notes::upsert_remote(c, n)).ok())
+                .unwrap_or(false),
+            "delete" => st
+                .db
+                .with(|c| crate::storage::notes::delete_remote(c, &payload.id, payload.updated_at))
+                .unwrap_or(false),
+            _ => false,
+        };
+        if applied {
+            tracing::info!(
+                from = %record.origin_name,
+                action = %payload.action,
+                note_id = %payload.id,
+                "收到云同步便签变更"
+            );
+            if payload.action == "delete" {
+                crate::notes::close_editor(app, &payload.id, false);
+                crate::notes::folder_sync::on_note_deleted(app, &payload.id);
+            } else if let Some(ref note) = payload.note {
+                crate::notes::folder_sync::on_note_changed(app, note);
+            }
+            let _ = app.emit(events::NOTES_CHANGED, &payload.id);
+        }
+        dispatch(app, &record, &via);
+        return;
+    }
     if !st.settings.read().clipboard.enabled {
         return;
     }

@@ -51,6 +51,10 @@ pub const DEFAULT_HOTKEYS: DefaultHotkeys = DefaultHotkeys {
     translate: "Ctrl+Alt+T",
     instant: "Alt+Shift+1",
     input_translate: "Alt+4",
+    notes_manager: "Alt+Super+L",
+    notes_new: "Alt+Super+N",
+    notes_toggle_deck: "Alt+Super+D",
+    notes_open_last: "Alt+Super+O",
 };
 pub const SYSTEM_OCR_NAME: &str = "Apple Vision";
 /// 可下载的 PaddleOCR 引擎（PaddleOCR-json）只有 Windows 版

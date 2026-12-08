@@ -100,7 +100,22 @@ fn tick(app: &AppHandle) {
 }
 
 fn watched(window: &WebviewWindow) -> bool {
-    lifecycle::is_ready(window.label()) && window.is_visible().unwrap_or(false)
+    lifecycle::is_ready(window.label()) && platform::is_window_visible(window)
+}
+
+fn is_transient_floating(label: &str) -> bool {
+    matches!(
+        label,
+        crate::translate::selection::WINDOW
+            | crate::translate::selection::BUTTON_WINDOW
+            | crate::translate::spotlight::WINDOW
+            | crate::clipboard::panel::LABEL
+            | crate::clipboard::peek::LABEL
+            | crate::clipboard::ghost::LABEL
+            | crate::clipboard::preview::LABEL
+            | crate::popmenu::WINDOW
+            | crate::wm::TOAST
+    )
 }
 
 fn recover(app: &AppHandle, window: &WebviewWindow, waited: Duration) {
@@ -112,6 +127,15 @@ fn recover(app: &AppHandle, window: &WebviewWindow, waited: Duration) {
     );
     if label.starts_with(capture::overlay::LABEL_PREFIX) {
         capture::cancel_current(app);
+    } else if is_transient_floating(&label) {
+        // 卡死的瞬态顶层浮窗先立刻撤离屏幕，绝不继续挡住用户点击其他软件
+        let ui = app.clone();
+        let lbl = label.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(w) = ui.get_webview_window(&lbl) {
+                platform::hide_window(&w);
+            }
+        });
     }
     restart(window);
 }

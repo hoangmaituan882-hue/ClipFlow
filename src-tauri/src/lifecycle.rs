@@ -26,6 +26,7 @@ const RELEASE_AFTER: &[(&str, Duration)] = &[
         Duration::from_secs(300),
     ),
     (crate::ocr::WINDOW, Duration::from_secs(120)),
+    (crate::notes::MANAGER_WINDOW, Duration::from_secs(120)),
 ];
 
 /// 巡检间隔
@@ -139,6 +140,7 @@ pub fn start(app: &AppHandle) {
 }
 
 fn sweep(app: &AppHandle) {
+    reap_zombie_overlays(app);
     let now = Instant::now();
     let mut hidden = HIDDEN_SINCE.lock();
     let hidden = hidden.get_or_insert_with(HashMap::new);
@@ -148,7 +150,7 @@ fn sweep(app: &AppHandle) {
             continue;
         };
         // 收进程序坞的窗口不算藏着：那是用户放着待会儿要用的。销毁的话程序坞里会留下一个没有页面的空窗口
-        if window.is_visible().unwrap_or(true) || window.is_minimized().unwrap_or(false) {
+        if crate::platform::is_window_visible(&window) || window.is_minimized().unwrap_or(false) {
             hidden.remove(label);
             continue;
         }
@@ -158,5 +160,57 @@ fn sweep(app: &AppHandle) {
             tracing::debug!(label, "窗口闲置，释放");
             let _ = window.destroy();
         }
+    }
+}
+
+/// 顶层透明浮窗僵尸自愈：如果逻辑状态已经关闭，但 Win32 窗口仍处于可见状态（会变成隐形吞点区域，
+/// 甚至缩小主软件后也挡住其他软件与弹窗点击），立即强行隐藏并记告警。
+fn reap_zombie_overlays(app: &AppHandle) {
+    if !crate::clipboard::peek::is_active() {
+        if let Some(w) = app.get_webview_window(crate::clipboard::peek::LABEL) {
+            if crate::platform::is_window_visible(&w) {
+                tracing::warn!("检测到残留的 clip-peek 顶层浮窗，已强制隐藏并恢复穿透");
+                crate::clipboard::peek::hide(app);
+            }
+        }
+    }
+    if !crate::clipboard::ghost::is_active() {
+        if let Some(w) = app.get_webview_window(crate::clipboard::ghost::LABEL) {
+            if crate::platform::is_window_visible(&w) {
+                tracing::warn!("检测到残留的 clip-ghost 顶层浮窗，已强制隐藏");
+                crate::clipboard::ghost::end(app);
+            }
+        }
+    }
+    if !crate::popmenu::is_open() {
+        if let Some(w) = app.get_webview_window(crate::popmenu::WINDOW) {
+            if crate::platform::is_window_visible(&w) {
+                tracing::warn!("检测到残留的 popmenu 顶层浮窗，已强制隐藏");
+                crate::popmenu::hide(app);
+            }
+        }
+    }
+    if !crate::translate::selection::is_button_active() {
+        if let Some(w) = app.get_webview_window(crate::translate::selection::BUTTON_WINDOW) {
+            if crate::platform::is_window_visible(&w) {
+                tracing::warn!("检测到残留的划词按钮浮窗，已强制隐藏");
+                crate::wm::conceal_floating(&w);
+                crate::platform::hide_window(&w);
+            }
+        }
+    }
+    let st = crate::state::state(app);
+    if st.capture.current().is_none()
+        && !st.longshot.is_active()
+        && !crate::gif_record::is_active()
+    {
+        crate::capture::overlay::for_each(app, |w| {
+            if crate::platform::is_window_visible(w) {
+                tracing::warn!(label = w.label(), "检测到无会话残留的截图遮罩，已强制收起");
+                let _ = w.set_ignore_cursor_events(false);
+                crate::platform::set_overlay_capturable(w, false);
+                crate::platform::park_overlay(w);
+            }
+        });
     }
 }

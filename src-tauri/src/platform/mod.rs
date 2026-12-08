@@ -498,6 +498,19 @@ pub fn set_bounds(
     sys::effects::set_bounds(window, x, y, width, height)
 }
 
+/// 仅平移窗口位置（物理像素，SWP_NOSIZE），用于 120Hz 窗口飞行与拖拽跟随。
+pub fn move_window(window: &WebviewWindow, x: i32, y: i32) -> AppResult<()> {
+    #[cfg(windows)]
+    {
+        sys::effects::move_window(window, x, y)
+    }
+    #[cfg(not(windows))]
+    {
+        window.set_position(tauri::PhysicalPosition::new(x, y))?;
+        Ok(())
+    }
+}
+
 /// 同上，单位是逻辑像素（和前端 `window.screenX` 同一套坐标）。
 pub fn set_bounds_logical(
     window: &WebviewWindow,
@@ -559,6 +572,18 @@ pub fn set_rect_region(window: &WebviewWindow, rect: Option<(i32, i32, i32, i32)
     sys::effects::set_rect_region(window, rect);
 }
 
+/// 窗口裁剪为多个物理像素矩形的并集（区域外内核级点击穿透，不触碰 WS_EX_LAYERED）。
+pub fn set_rects_region(window: &WebviewWindow, rects: &[(i32, i32, i32, i32)]) {
+    #[cfg(windows)]
+    {
+        sys::effects::set_rects_region(window, rects);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, rects);
+    }
+}
+
 /// 系统圆角（Win11）。
 pub fn set_rounded(window: &WebviewWindow, rounded: bool) {
     sys::effects::set_rounded(window, rounded);
@@ -573,9 +598,29 @@ pub fn draw_cursor(image: &mut image::RgbaImage, origin: (i32, i32)) {
     sys::cursor::draw_cursor(image, origin);
 }
 
-/// 原生隐藏（配合 `show_without_activate` 用）。
+/// 原生隐藏（配合 `show_without_activate` 用；Windows 上同步清除 Win32 WS_VISIBLE 与 tao 缓存）。
 pub fn hide_window(window: &WebviewWindow) {
     sys::effects::hide_window(window);
+}
+
+/// 查询系统层真实的窗口可见状态（不依赖 tao 内部缓存，用于检测和清理残留顶层浮窗）。
+pub fn is_window_visible(window: &WebviewWindow) -> bool {
+    #[cfg(windows)]
+    {
+        sys::effects::is_window_visible(window)
+    }
+    #[cfg(not(windows))]
+    {
+        window.is_visible().unwrap_or(false)
+    }
+}
+
+/// 取消正在进行的面板滑动线程。
+pub fn stop_slide() {
+    #[cfg(windows)]
+    {
+        sys::effects::stop_slide();
+    }
 }
 
 // ───────────────────────── 冻结底图层 ─────────────────────────
@@ -803,3 +848,16 @@ pub fn scan_codes(image: &RgbaImage) -> AppResult<Vec<ScannedCode>> {
 /// 剪贴板卡片的系统原生拖拽（只有 macOS；Windows 还是自己画的影子窗口）
 #[cfg(target_os = "macos")]
 pub use sys::drag as native_drag;
+
+/// 检测某块显示器当前是否被其他程序全屏占满（视频/游戏防打扰）。
+pub fn is_fullscreen_on_monitor(monitor_bounds: PhysicalRect) -> bool {
+    #[cfg(windows)]
+    {
+        sys::window_enum::is_fullscreen_on_monitor(monitor_bounds)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = monitor_bounds;
+        false
+    }
+}

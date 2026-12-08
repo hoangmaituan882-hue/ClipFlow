@@ -29,6 +29,14 @@ pub enum HotkeyAction {
     PinClipboard,
     /// 输入翻译：弹出空的翻译面板，自己打字
     InputTranslate,
+    /// 打开所有笔记管理窗
+    NotesManager,
+    /// 快速新建边缘便签
+    NotesNew,
+    /// 切换显示 / 隐藏边缘便签牌组
+    NotesToggleDeck,
+    /// 打开最近编辑过的那条便签
+    NotesOpenLast,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -53,6 +61,10 @@ impl HotkeyAction {
             "ai" => Self::Ai,
             "pinClipboard" => Self::PinClipboard,
             "inputTranslate" => Self::InputTranslate,
+            "notesManager" => Self::NotesManager,
+            "notesNew" => Self::NotesNew,
+            "notesToggleDeck" => Self::NotesToggleDeck,
+            "notesOpenLast" => Self::NotesOpenLast,
             _ => return None,
         })
     }
@@ -102,6 +114,17 @@ pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
         ),
         HotkeyAction::PinClipboard => pin_clipboard(app),
         HotkeyAction::InputTranslate => translate::selection::show_input(app),
+        HotkeyAction::NotesManager => crate::notes::open_manager(app, None),
+        HotkeyAction::NotesNew => {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                if let Err(err) = crate::notes::quick_create(&app, None, None, None, true, None) {
+                    tracing::warn!("快速新建便签失败：{err}");
+                }
+            });
+        }
+        HotkeyAction::NotesToggleDeck => crate::notes::toggle_deck_enabled(app),
+        HotkeyAction::NotesOpenLast => crate::notes::open_last_note(app),
     }
 }
 
@@ -134,6 +157,10 @@ pub fn register_all(app: &AppHandle) -> Vec<HotkeyStatus> {
         (HotkeyAction::Ai, hk.ai),
         (HotkeyAction::PinClipboard, hk.pin_clipboard),
         (HotkeyAction::InputTranslate, hk.input_translate),
+        (HotkeyAction::NotesManager, hk.notes_manager),
+        (HotkeyAction::NotesNew, hk.notes_new),
+        (HotkeyAction::NotesToggleDeck, hk.notes_toggle_deck),
+        (HotkeyAction::NotesOpenLast, hk.notes_open_last),
     ];
     for (action, accel) in wanted {
         let accel = accel.trim().to_string();

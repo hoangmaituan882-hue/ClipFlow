@@ -116,19 +116,21 @@ export function ImageViewer({
       >
         {src && <img src={src} width={width} height={height} alt="" draggable={false} style={{ imageRendering: view.scale * window.devicePixelRatio > 2 ? 'pixelated' : 'auto' }} />}
         <svg className="viewer__boxes" viewBox={`0 0 ${width} ${height}`} width={width} height={height}>
-          {boxes.map((b, i) => (
-            <rect
-              key={i}
-              x={b.x - 2}
-              y={b.y - 2}
-              width={b.w + 4}
-              height={b.h + 4}
-              rx={3}
-              className={i === highlight ? 'viewer__box viewer__box--active' : 'viewer__box'}
-              style={{ strokeWidth: 1 / view.scale }}
-              onPointerEnter={() => onHover(i)}
-            />
-          ))}
+          {boxes.map((b, i) =>
+            b.w > 0 && b.h > 0 ? (
+              <rect
+                key={i}
+                x={b.x - 2}
+                y={b.y - 2}
+                width={b.w + 4}
+                height={b.h + 4}
+                rx={3}
+                className={i === highlight ? 'viewer__box viewer__box--active' : 'viewer__box'}
+                style={{ strokeWidth: 1 / view.scale }}
+                onPointerEnter={() => onHover(i)}
+              />
+            ) : null,
+          )}
         </svg>
         {children}
       </div>

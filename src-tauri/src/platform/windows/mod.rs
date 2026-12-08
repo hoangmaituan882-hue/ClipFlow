@@ -8,6 +8,7 @@ pub mod codes;
 pub mod cursor;
 pub mod effects;
 pub mod elements;
+mod hdr_capture;
 pub mod hook;
 pub mod input;
 pub mod media;
@@ -41,6 +42,10 @@ pub const DEFAULT_HOTKEYS: DefaultHotkeys = DefaultHotkeys {
     instant: "Shift+F1",
     // Ctrl+Alt+Space 常被输入法占着（注册不上）
     input_translate: "Alt+Q",
+    notes_manager: "Alt+Shift+L",
+    notes_new: "Alt+Shift+N",
+    notes_toggle_deck: "Alt+Shift+D",
+    notes_open_last: "Alt+Shift+O",
 };
 pub const SYSTEM_OCR_NAME: &str = "Windows OCR";
 pub const PADDLE_OCR_SUPPORTED: bool = true;

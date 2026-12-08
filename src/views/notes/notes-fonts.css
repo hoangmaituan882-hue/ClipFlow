@@ -1,0 +1,114 @@
+/* 离线内置便签字体：
+   - 悠哉手写体（Yozai）：源自日本 Y.OzFont，覆盖 CJK 基本区 + 8105 规范汉字 + 原生日语假名
+   - 品如手写体（Pinru Hand）：温润自然手写风
+   - cjkFonts 全濑体（Allseto）：清爽圆润手写体，覆盖超大 CJK 字符集
+   - 杨任东竹石体（YangRenDongZhuShi）：钢笔竹石手写体，内置 200–800 七档实字重（含 Semibold 600）
+   - 霞鹜文楷 Screen（LXGW WenKai Screen）：工整钢笔楷书，中英日全覆盖
+   - Clawd Mono：中英优化等宽手写可变字体（Variable Font wght 100–800） */
+
+@font-face {
+  font-family: 'Yozai';
+  src: url('/fonts/Yozai-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'LXGW WenKai Screen';
+  src: url('/fonts/LXGWWenKaiGBScreen.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Clawd Mono';
+  src: url('/fonts/ClawdMono-VF.woff2') format('woff2');
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Pinru Hand';
+  src: url('/fonts/PinruHand.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'cjkFonts Allseto';
+  src: url('/fonts/Allseto.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'YangRenDongZhuShi';
+  src: url('/fonts/YangRenDongZhuShi-Extralight.woff2') format('woff2');
+  font-weight: 200;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'YangRenDongZhuShi';
+  src: url('/fonts/YangRenDongZhuShi-Light.woff2') format('woff2');
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'YangRenDongZhuShi';
+  src: url('/fonts/YangRenDongZhuShi-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'YangRenDongZhuShi';
+  src: url('/fonts/YangRenDongZhuShi-Medium.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'YangRenDongZhuShi';
+  src: url('/fonts/YangRenDongZhuShi-Semibold.woff2') format('woff2');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'YangRenDongZhuShi';
+  src: url('/fonts/YangRenDongZhuShi-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'YangRenDongZhuShi';
+  src: url('/fonts/YangRenDongZhuShi-Heavy.woff2') format('woff2');
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --hmn-font-title: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+  --hmn-font-yozai: 'Yozai', 'Segoe Print', 'Hiragino Maru Gothic ProN', 'Microsoft YaHei UI', cursive, sans-serif;
+  --hmn-font-wenkai: 'LXGW WenKai Screen', 'Klee One', 'KaiTi', 'Yu Mincho', serif;
+  --hmn-font-clawd-mono: 'Clawd Mono', 'Cascadia Code', 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --hmn-font-pinru: 'Pinru Hand', 'Yozai', 'Microsoft YaHei UI', cursive, sans-serif;
+  --hmn-font-allseto: 'cjkFonts Allseto', 'Yozai', 'Microsoft YaHei UI', cursive, sans-serif;
+  --hmn-font-zhushi: 'YangRenDongZhuShi', 'LXGW WenKai Screen', 'KaiTi', serif;
+  --hmn-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans', 'Microsoft YaHei UI', sans-serif;
+}

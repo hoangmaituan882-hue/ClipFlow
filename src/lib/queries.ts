@@ -1,10 +1,10 @@
 // 数据库数据走 TanStack Query（规格 01 §4.2：服务端状态不放 Zustand）。
 
-import { keepPreviousData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { useEvent } from './events';
-import { clipboard, library, ocr } from './ipc';
-import type { ClipQuery, ShotQuery } from './types';
+import { clipboard, library, notes, ocr } from './ipc';
+import type { ClipQuery, NoteQuery, ShotQuery } from './types';
 
 export function useClipItems(query: Omit<ClipQuery, 'cursor' | 'limit'>, limit = 50) {
   return useInfiniteQuery({
@@ -38,6 +38,21 @@ export function useOcrHistory(keyword: string, limit = 40) {
   });
 }
 
+export function useNotes(query: NoteQuery = {}) {
+  return useQuery({
+    queryKey: ['notes', query],
+    queryFn: () => notes.list(query),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useNoteStats() {
+  return useQuery({
+    queryKey: ['notes-stats'],
+    queryFn: () => notes.stats(),
+  });
+}
+
 /** 数据变化事件 → 让对应查询失效重拉。 */
 export function useLiveInvalidation() {
   const qc = useQueryClient();
@@ -48,4 +63,8 @@ export function useLiveInvalidation() {
   });
   useEvent('library-changed', () => void qc.invalidateQueries({ queryKey: ['shots'] }));
   useEvent('ocr-history-changed', () => void qc.invalidateQueries({ queryKey: ['ocr-history'] }));
+  useEvent('notes-changed', () => {
+    void qc.invalidateQueries({ queryKey: ['notes'] });
+    void qc.invalidateQueries({ queryKey: ['notes-stats'] });
+  });
 }
