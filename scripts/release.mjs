@@ -33,8 +33,7 @@ import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
-const GITHUB = 'https://github.com/Chenfugui69/DATO-OCR/releases/download';
-const GITEE = 'https://gitee.com/Chenfugui69/DATO-OCR/releases/download';
+const GITHUB = 'https://github.com/hoangmaituan882-hue/ClipFlow/releases/download';
 
 function fail(msg) {
   console.error(`\n✗ ${msg}\n`);
@@ -50,8 +49,9 @@ if (!(pkg === conf && conf === cargo)) {
 const version = conf;
 
 const notesPath = join(ROOT, `update/notes/${version}.json`);
-if (!existsSync(notesPath)) fail(`缺少更新简介 ${notesPath}`);
-const notes = JSON.parse(readFileSync(notesPath, 'utf8'));
+const notes = existsSync(notesPath)
+  ? JSON.parse(readFileSync(notesPath, 'utf8'))
+  : { added: [], fixed: [], improved: [`ClipFlow v${version}`] };
 for (const k of ['added', 'fixed', 'improved']) {
   if (notes[k] && !Array.isArray(notes[k])) fail(`${notesPath} 里的 ${k} 应该是一个列表`);
 }
@@ -65,8 +65,15 @@ if (existsSync(cargoBin) && !(process.env.PATH ?? '').split(delimiter).includes(
   process.env.PATH = `${cargoBin}${delimiter}${process.env.PATH ?? ''}`;
 }
 
-const keyPath = process.env.TAURI_SIGNING_PRIVATE_KEY_PATH || join(homedir(), '.tauri', 'dato-cor-updater.key');
-if (!existsSync(keyPath)) fail(`找不到更新签名私钥 ${keyPath}`);
+const keyEnv = process.env.TAURI_SIGNING_PRIVATE_KEY?.trim();
+const keyPath =
+  process.env.TAURI_SIGNING_PRIVATE_KEY_PATH ||
+  (existsSync(join(ROOT, '..', '.keys', 'clipflow-updater.key'))
+    ? join(ROOT, '..', '.keys', 'clipflow-updater.key')
+    : join(homedir(), '.tauri', 'clipflow-updater.key'));
+if (!keyEnv && !existsSync(keyPath)) {
+  fail(`找不到更新签名私钥：请设置 TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PATH，或放到 ${keyPath}`);
+}
 
 // 直接用 node 跑 Tauri CLI：不经过 shell，参数（比如空密码 ""）原样传过去
 const cli = join(ROOT, 'node_modules/@tauri-apps/cli/tauri.js');
@@ -84,9 +91,9 @@ const extraFiles = []; // 也要上传、但不进清单的
 const extraSigned = []; // 也进清单的（Windows 绿色版 zip）：{ key, name }
 if (MAC_PREBUILT) {
   platformKey = 'darwin-aarch64';
-  name = `DATO-OCR_${version}_macos-arm64.app.tar.gz`;
+  name = `ClipFlow_${version}_macos-arm64.app.tar.gz`;
   if (!existsSync(join(outDir, name))) fail(`找不到 ${join(outDir, name)}：先把 Mac 上打好的更新包放过来`);
-  const dmg = `DATO-OCR_${version}_macos-arm64.dmg`;
+  const dmg = `ClipFlow_${version}_macos-arm64.dmg`;
   if (existsSync(join(outDir, dmg))) extraFiles.push(dmg);
   else console.warn(`\n! 没有 ${dmg}：手动下载用的 DMG 也要一起上传，记得从 Mac 拷过来`);
 } else if (MAC) {
@@ -115,7 +122,7 @@ if (MAC_PREBUILT) {
   if (appVersion !== version) fail(`${app} 是 ${appVersion}，不是 ${version}，去掉 --skip-build 重新打包`);
 
   // 自动更新用的包：整个 .app 打成 tar.gz。COPYFILE_DISABLE 不让 tar 带上 ._ 文件，否则解开后签名验不过
-  name = `DATO-OCR_${version}_macos-${arch}.app.tar.gz`;
+  name = `ClipFlow_${version}_macos-${arch}.app.tar.gz`;
   console.log('\n▶ 打更新包和 DMG…');
   execFileSync('/usr/bin/tar', ['-czf', join(outDir, name), '-C', bundleDir, `${productName}.app`], {
     env: { ...process.env, COPYFILE_DISABLE: '1' },
@@ -124,7 +131,7 @@ if (MAC_PREBUILT) {
 
   // 手动下载用的 DMG：.app 加一个指向「应用程序」的快捷方式。
   // 中转目录放在编译产物旁边（APFS），放在 exFAT 的项目盘上会被塞进 ._ 文件
-  const dmg = `DATO-OCR_${version}_macos-${arch}.dmg`;
+  const dmg = `ClipFlow_${version}_macos-${arch}.dmg`;
   const staging = join(meta.target_directory, 'dmg-staging');
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(staging, { recursive: true });
@@ -143,9 +150,9 @@ if (MAC_PREBUILT) {
     console.log(`\n▶ 打包 ${version}…`);
     run(['build']);
   }
-  const built = join(ROOT, `src-tauri/target/release/bundle/nsis/DATO OCR_${version}_x64-setup.exe`);
+  const built = join(ROOT, `src-tauri/target/release/bundle/nsis/ClipFlow_${version}_x64-setup.exe`);
   if (!existsSync(built)) fail(`找不到安装包 ${built}`);
-  name = `DATO-OCR_${version}_x64-setup.exe`;
+  name = `ClipFlow_${version}_x64-setup.exe`;
   copyFileSync(built, join(outDir, name));
 
   // 绿色版：程序 + OCR 引擎 + portable 标记，打成 zip（解压即用，数据放在旁边的 data 里）。
@@ -153,20 +160,20 @@ if (MAC_PREBUILT) {
   const exe = join(ROOT, 'src-tauri/target/release/chenocr.exe');
   const ocr = join(ROOT, 'src-tauri/target/release/ocr');
   if (!existsSync(exe) || !existsSync(ocr)) fail(`找不到 ${exe} 或 ${ocr}`);
-  const portable = `DATO-OCR_${version}_x64-portable.zip`;
+  const portable = `ClipFlow_${version}_x64-portable.zip`;
   const staging = join(ROOT, 'src-tauri/target/portable-staging');
-  const folder = join(staging, 'DATO-OCR');
+  const folder = join(staging, 'ClipFlow');
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(folder, { recursive: true });
-  copyFileSync(exe, join(folder, 'DATO OCR.exe'));
+  copyFileSync(exe, join(folder, 'ClipFlow.exe'));
   cpSync(ocr, join(folder, 'ocr'), { recursive: true });
   writeFileSync(
     join(folder, 'portable'),
-    '有这个文件，DATO OCR 就是绿色版：设置、历史都放在旁边的 data 文件夹里。删掉它就改用 %APPDATA%\\DATO OCR。\r\n',
+    '有这个文件，ClipFlow 就是绿色版：设置、历史都放在旁边的 data 文件夹里。删掉它就改用 %APPDATA%\\ClipFlow。\r\n',
   );
   rmSync(join(outDir, portable), { force: true });
   const tar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
-  execFileSync(tar, ['-a', '-cf', join(outDir, portable), '-C', staging, 'DATO-OCR'], { stdio: 'inherit' });
+  execFileSync(tar, ['-a', '-cf', join(outDir, portable), '-C', staging, 'ClipFlow'], { stdio: 'inherit' });
   rmSync(staging, { recursive: true, force: true });
   extraSigned.push({ key: 'windows-x86_64-portable', name: portable });
 }
@@ -174,7 +181,8 @@ const installer = join(outDir, name);
 
 console.log('\n▶ 签名…');
 function sign(file) {
-  run(['signer', 'sign', '-f', keyPath, '-p', process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '', file]);
+  const keyArgs = keyEnv ? ['-k', keyEnv] : ['-f', keyPath];
+  run(['signer', 'sign', ...keyArgs, '-p', process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '', file]);
   return readFileSync(`${file}.sig`, 'utf8').trim();
 }
 const signature = sign(installer);
@@ -227,9 +235,9 @@ const releaseMd = [
   ...SECTIONS.filter(([k]) => notes[k]?.length).flatMap(([k, label]) => [`### ${label}`, '', ...notes[k].map((x) => `- ${x}`), '']),
   '### 下载',
   '',
-  `- **Windows**：下载 \`DATO-OCR_${version}_x64-setup.exe\` 双击安装`,
-  `- **Windows 绿色版**：下载 \`DATO-OCR_${version}_x64-portable.zip\`，解压后打开 \`DATO OCR.exe\`，设置和历史都放在旁边的 data 文件夹里`,
-  `- **macOS（Apple 芯片）**：下载 \`DATO-OCR_${version}_macos-arm64.dmg\`，把 DATO OCR 拖进「应用程序」`,
+  `- **Windows**：下载 \`ClipFlow_${version}_x64-setup.exe\` 双击安装`,
+  `- **Windows 绿色版**：下载 \`ClipFlow_${version}_x64-portable.zip\`，解压后打开 \`ClipFlow.exe\`，设置和历史都放在旁边的 data 文件夹里`,
+  `- **macOS（Apple 芯片）**：下载 \`ClipFlow_${version}_macos-arm64.dmg\`，把 ClipFlow 拖进「应用程序」`,
   '',
   '已经装了旧版的，打开「设置 → 更新」检查更新就能直接升级。',
   '',
@@ -270,35 +278,16 @@ const writeManifest = (file, base) => {
 writeFileSync(join(outDir, 'RELEASE_NOTES.md'), releaseMd);
 mkdirSync(join(ROOT, 'update'), { recursive: true });
 const platforms = writeManifest(join(ROOT, 'update/latest.json'), GITHUB);
-const githubOnly = process.argv.includes('--github-only');
-if (!githubOnly) {
-  writeManifest(join(ROOT, 'update/latest-cn.json'), GITEE);
-}
 const uploads = [name, ...signedExtras.map((x) => x.name), ...extraFiles].map((f) => `release/${version}/${f}`).join('、');
 const others = ['windows-x86_64', 'darwin-aarch64'].filter((k) => !platforms.includes(k));
 const otherNote = others.length
   ? `\n  清单里还没有 ${others.join('、')}：到那台电脑上也跑一次本脚本（先拉下这次的清单），清单会合并`
   : '';
 
-if (githubOnly) {
-  console.log(`
-✓ ${version} 准备好了（${platformKey}，${(size / 1024 / 1024).toFixed(1)} MB，只生成了国外清单，里面有 ${platforms.join('、')}）
-
-接下来：
-  1. GitHub 发行版（标签 v${version}，没有就新建）上传 ${uploads}；
-     说明可以直接粘贴 release/${version}/RELEASE_NOTES.md
-  2. 提交并推送 update/latest.json —— 推上去之后，开着自动检查的用户就会收到提示
-  Gitee 准备好以后：Gitee 发行版上传同样的文件，再跑一次 node scripts/release.mjs --skip-build 生成两份清单${otherNote}
-`);
-  process.exit(0);
-}
-
 console.log(`
-✓ ${version} 准备好了（${platformKey}，${(size / 1024 / 1024).toFixed(1)} MB，清单里有 ${platforms.join('、')}）
+✓ ClipFlow ${version} 准备好了（${platformKey}，${(size / 1024 / 1024).toFixed(1)} MB，清单包含 ${platforms.join('、')}）
 
 接下来：
-  1. GitHub 发行版（标签 v${version}，没有就新建）上传 ${uploads}
-  2. Gitee 发行版（标签 v${version}）上传同样的文件
-  3. 提交并推送 update/latest.json、update/latest-cn.json（Gitee 仓库同步一下）
-     —— 推上去之后，开着自动检查的用户就会收到提示${otherNote}
+  1. GitHub Releases（标签 v${version}）上传 ${uploads}；说明可直接粘贴 release/${version}/RELEASE_NOTES.md
+  2. 提交并推送 update/latest.json —— 推上去之后，开着自动检查的用户就会收到更新提示${otherNote}
 `);

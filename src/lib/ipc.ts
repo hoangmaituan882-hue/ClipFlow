@@ -215,6 +215,26 @@ export const clipboard = {
   previewClose: () => call<void>('clipboard_preview_close'),
   /** 按住 Shift 的悬浮预览：card 是卡片在面板页面里的位置（CSS 像素） */
   peekShow: (id: number, card: { x: number; y: number; width: number; height: number }) => call<void>('clipboard_peek_show', { id, card }),
+  peekYabShow: (
+    id: number | null,
+    rowTop: number,
+    rowHeight: number,
+    columnIndex: number,
+    visibleColumns: number,
+    showsHints: boolean,
+    command?: import('./events').YabPeekCommand | null,
+  ) =>
+    call<void>('clipboard_peek_yab_show', {
+      id,
+      command: command ?? null,
+      rowTop,
+      rowHeight,
+      columnIndex,
+      visibleColumns,
+      showsHints,
+    }),
+  peekYabCurrent: () =>
+    call<import('./events').YabPeekPayload | null>('clipboard_peek_yab_current'),
   peekHide: () => call<void>('clipboard_peek_hide'),
   peekCurrent: () => call<number | null>('clipboard_peek_current'),
   /** 拖卡片时的影子：开始跟着鼠标（grab 是鼠标按在卡片上的位置，CSS 像素）/ 收起 / 先建好窗口 */
@@ -233,6 +253,17 @@ export const clipboard = {
   stats: () => call<ClipStats>('clipboard_stats'),
   paste: (id: number, plain = false) => call<void>('clipboard_paste', { id, plain }),
   copy: (id: number, plain = false) => call<void>('clipboard_copy', { id, plain }),
+  pasteText: (text: string, touch: number | null = null) => call<void>('clipboard_paste_text', { text, touch }),
+  copyText: (text: string, touch: number | null = null) => call<void>('clipboard_copy_text', { text, touch }),
+  pasteAsFile: (id: number, copyOnly = false) =>
+    call<string>('clipboard_paste_as_file', { id, copyOnly }),
+  convertImage: (id: number, format: 'jpeg' | 'png' | 'half', copyOnly = false, asFile = false) =>
+    call<[number, number]>('clipboard_convert_image', { id, format, copyOnly, asFile }),
+  resizeYabPanel: (columns: number, holdBackdrop = false) =>
+    call<{ oldOffsetX: number; oldWidth: number; newWidth: number }>('clipboard_panel_resize_yab', {
+      columns,
+      holdBackdrop,
+    }),
   remove: (ids: number[]) => call<void>('clipboard_delete', { ids }),
   setPinned: (id: number, value: boolean) => call<void>('clipboard_set_pinned', { id, value }),
   setFavorite: (id: number, value: boolean) => call<void>('clipboard_set_favorite', { id, value }),

@@ -1,0 +1,91 @@
+name: Release ClipFlow
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable Corepack & pnpm
+        shell: pwsh
+        run: corepack enable
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install dependencies
+        shell: pwsh
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Fetch RapidOCR binary
+        shell: pwsh
+        run: corepack pnpm fetch-ocr
+
+      - name: Build, sign, and generate update manifest
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            throw "Missing secret TAURI_SIGNING_PRIVATE_KEY in repository Settings -> Secrets and variables -> Actions"
+          }
+          node scripts/release.mjs --github-only
+
+      - name: Read version
+        id: meta
+        shell: pwsh
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.meta.outputs.version }}
+          name: ClipFlow v${{ steps.meta.outputs.version }}
+          body_path: release/${{ steps.meta.outputs.version }}/RELEASE_NOTES.md
+          files: |
+            release/${{ steps.meta.outputs.version }}/ClipFlow_${{ steps.meta.outputs.version }}_x64-setup.exe
+            release/${{ steps.meta.outputs.version }}/ClipFlow_${{ steps.meta.outputs.version }}_x64-setup.exe.sig
+            release/${{ steps.meta.outputs.version }}/ClipFlow_${{ steps.meta.outputs.version }}_x64-portable.zip
+            release/${{ steps.meta.outputs.version }}/ClipFlow_${{ steps.meta.outputs.version }}_x64-portable.zip.sig
+
+      - name: Commit updated manifest to main
+        shell: pwsh
+        run: |
+          $manifest = Get-Content update/latest.json -Raw
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          Set-Content -Path update/latest.json -Value $manifest -NoNewline -Encoding UTF8
+          git add update/latest.json
+          if (git diff --cached --quiet) {
+            Write-Host "update/latest.json unchanged"
+            exit 0
+          }
+          git commit -m "chore(release): update manifest for v${{ steps.meta.outputs.version }}"
+          git push origin main

@@ -21,6 +21,22 @@ import type {
   VisualCapabilities,
 } from './types';
 
+export interface YabPeekCommand {
+  title: string;
+  extensionName: string;
+  output: string;
+}
+
+export interface YabPeekPayload {
+  id: number | null;
+  command?: YabPeekCommand | null;
+  showsHints: boolean;
+  anchorY: number;
+  laneHeight: number;
+  side: 'right' | 'left' | 'above' | 'below' | 'over';
+  pad: number;
+}
+
 export interface EventMap {
   'settings-changed': Settings;
   'visuals-changed': VisualCapabilities;
@@ -53,11 +69,23 @@ export interface EventMap {
   /** 贴图的鼠标穿透被（托盘菜单）取消了 */
   'pin-click-through': boolean;
   'clipboard-changed': ClipChanged;
-  'clipboard-panel-show': { style: 'bottom' | 'vertical'; reserve: number };
+  'clipboard-panel-show': {
+    style: 'bottom' | 'yabbistir' | 'vertical';
+    reserve: number;
+    opensAbove?: boolean;
+    panelHeight?: number;
+    maxColumns?: number;
+    pad?: number;
+    targetKind?: 'explorer' | 'terminal' | 'browser' | 'editor' | 'other';
+  };
   /** 大预览窗口要显示哪一条 */
   'clip-preview': number;
   /** 按住 Shift 的悬浮预览看哪一条（null = 收起） */
   'clip-peek': number | null;
+  /** yabbistir 光标模式的侧边预览 */
+  'clip-peek-yab': YabPeekPayload | null;
+  /** 鼠标移入 / 离开 400px 侧边预览窗（保持悬停预览不关，支持滚轮与划词复制） */
+  'clip-peek-hover': boolean;
   /** 拖卡片时的影子：拖着的那几条（空 = 收起），grab 是鼠标按在卡片上的位置 */
   'clip-ghost': { items: import('./types').ClipItem[]; grab: [number, number] };
   /** 拖卡片时鼠标下面是不是输入框 */

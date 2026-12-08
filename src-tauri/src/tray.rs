@@ -71,7 +71,7 @@ pub fn build(app: &AppHandle) -> AppResult<()> {
     let sep_pins = PredefinedMenuItem::separator(app)?;
     let show = MenuItem::with_id(app, "show", tr("打开主窗口"), true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", tr("设置…"), true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", tr("退出 DATO OCR"), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", tr("退出 ClipFlow"), true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
@@ -97,7 +97,7 @@ pub fn build(app: &AppHandle) -> AppResult<()> {
         ],
     )?;
 
-    let builder = TrayIconBuilder::with_id("main-tray").tooltip("DATO OCR");
+    let builder = TrayIconBuilder::with_id("main-tray").tooltip("ClipFlow");
     // Windows 右键弹的是自己画的菜单（open_menu），不挂系统菜单
     #[cfg(not(windows))]
     let builder = builder.menu(&menu);
@@ -201,7 +201,7 @@ fn open_menu(app: &AppHandle) {
         item("show", "window", "打开主窗口", ""),
         item("settings", "settings", "设置…", ""),
         sep(),
-        json!({ "kind": "item", "id": "quit", "icon": "quit", "label": tr("退出 DATO OCR"), "danger": true }),
+        json!({ "kind": "item", "id": "quit", "icon": "quit", "label": tr("退出 ClipFlow"), "danger": true }),
     ]);
     if let Err(err) = crate::popmenu::open(app, crate::popmenu::TRAY_OWNER.into(), items) {
         tracing::warn!("托盘菜单弹不出来：{err}");

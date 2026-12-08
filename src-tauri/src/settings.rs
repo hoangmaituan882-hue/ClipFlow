@@ -1363,7 +1363,7 @@ impl Default for PlainDot {
 #[serde(rename_all = "camelCase", default)]
 pub struct ClipboardSettings {
     pub enabled: bool,
-    /// bottom | vertical
+    /// bottom | yabbistir | vertical
     pub panel_style: String,
     /// 面板带玻璃（macOS 26 起是液态玻璃；关掉是不透明的纯色底，给配置低的电脑用）
     pub panel_blur: bool,
@@ -1718,6 +1718,9 @@ impl Settings {
         }
         net.proxy_url = net.proxy_url.trim().to_string();
         let cb = &mut self.clipboard;
+        if !matches!(cb.panel_style.as_str(), "bottom" | "yabbistir" | "vertical") {
+            cb.panel_style = "bottom".into();
+        }
         cb.max_text_mb = cb.max_text_mb.clamp(1, 50);
         cb.max_image_mb = cb.max_image_mb.clamp(1, 200);
         for item in &mut cb.blacklist {

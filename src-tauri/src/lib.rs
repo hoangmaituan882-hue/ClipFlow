@@ -231,7 +231,7 @@ pub fn run() {
             let autostart = autostart.macos_launcher(MacosLauncher::LaunchAgent);
             // 绿色版的自启项换个名字：和安装版同名的话，两边会互相改掉对方的
             if paths::portable_dir().is_some() {
-                autostart.app_name("DATO OCR Portable").build()
+                autostart.app_name("ClipFlow Portable").build()
             } else {
                 autostart.build()
             }
@@ -340,8 +340,15 @@ pub fn run() {
             commands::clipboard::clipboard_preview_close,
             commands::clipboard::clipboard_paste,
             commands::clipboard::clipboard_copy,
+            commands::clipboard::clipboard_paste_text,
+            commands::clipboard::clipboard_copy_text,
+            commands::clipboard::clipboard_paste_as_file,
+            commands::clipboard::clipboard_convert_image,
+            commands::clipboard::clipboard_panel_resize_yab,
             commands::clipboard::clipboard_copy_many,
             commands::clipboard::clipboard_peek_show,
+            commands::clipboard::clipboard_peek_yab_show,
+            commands::clipboard::clipboard_peek_yab_current,
             commands::clipboard::clipboard_peek_hide,
             commands::clipboard::clipboard_ghost_start,
             commands::clipboard::clipboard_ghost_end,

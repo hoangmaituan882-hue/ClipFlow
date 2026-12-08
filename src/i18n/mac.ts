@@ -5,7 +5,7 @@ type Overrides = { [key: string]: string | Overrides };
 export const macZhCN: Overrides = {
   sync: {
     lan: {
-      note: '第一次打开时 macOS 会询问是否允许 DATO OCR 查找本地网络上的设备（开着系统防火墙的还会问是否接受传入连接），都要允许，其他设备才连得进来。',
+      note: '第一次打开时 macOS 会询问是否允许 ClipFlow 查找本地网络上的设备（开着系统防火墙的还会问是否接受传入连接），都要允许，其他设备才连得进来。',
     },
     options: {
       autoWriteDesc: '其他设备刚复制的内容，在本机按 ⌘V 就能粘贴；关掉的话只进历史记录',
@@ -55,8 +55,8 @@ export const macZhCN: Overrides = {
       privacy: '剪贴板历史、截图和识字记录以明文保存在本机数据目录中，不做加密、不上传；翻译密钥加密保存，主密钥放在钥匙串里。',
     },
     record: {
-      deniedDesc: '没有权限：到 系统设置 → 隐私与安全性 里允许 DATO OCR 后再打开',
-      denied: '没有{{name}}权限，到 系统设置 → 隐私与安全性 里允许 DATO OCR 后再打开',
+      deniedDesc: '没有权限：到 系统设置 → 隐私与安全性 里允许 ClipFlow 后再打开',
+      denied: '没有{{name}}权限，到 系统设置 → 隐私与安全性 里允许 ClipFlow 后再打开',
     },
   },
 };
@@ -64,7 +64,7 @@ export const macZhCN: Overrides = {
 export const macEnUS: Overrides = {
   sync: {
     lan: {
-      note: 'The first time, macOS asks whether DATO OCR may find devices on your local network (and, with the firewall on, whether to accept incoming connections). Allow both so other devices can connect.',
+      note: 'The first time, macOS asks whether ClipFlow may find devices on your local network (and, with the firewall on, whether to accept incoming connections). Allow both so other devices can connect.',
     },
     options: {
       autoWriteDesc: 'Paste with ⌘V right after copying on another device. Off = history only',
@@ -114,8 +114,8 @@ export const macEnUS: Overrides = {
       privacy: 'Clipboard history, screenshots and recognition results are stored unencrypted in the local data folder and never uploaded. Translation API keys are encrypted with a key kept in your Keychain.',
     },
     record: {
-      deniedDesc: 'No permission: allow DATO OCR in System Settings → Privacy & Security, then turn it on',
-      denied: 'No {{name}} permission. Allow DATO OCR in System Settings → Privacy & Security, then turn it on',
+      deniedDesc: 'No permission: allow ClipFlow in System Settings → Privacy & Security, then turn it on',
+      denied: 'No {{name}} permission. Allow ClipFlow in System Settings → Privacy & Security, then turn it on',
     },
   },
 };

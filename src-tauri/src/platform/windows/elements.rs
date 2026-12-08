@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use windows::core::Interface;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -25,10 +26,13 @@ use windows::Win32::System::Ole::{
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
     IUIAutomationCondition, IUIAutomationElement, IUIAutomationTextPattern,
-    IUIAutomationTextRange, IUIAutomationValuePattern, TextPatternRangeEndpoint_End,
-    TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Children,
-    UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_TextPatternId,
-    UIA_ValuePatternId,
+    IUIAutomationTextPattern2, IUIAutomationTextRange, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
+    TreeScope_Children, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+    UIA_TextPattern2Id, UIA_TextPatternId, UIA_ValuePatternId,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, GUITHREADINFO,
 };
 
 use crate::error::AppResult;
@@ -453,6 +457,202 @@ pub fn selection_bounds(x: i32, y: i32) -> Option<TextBounds> {
     worker().lock().send(job).ok()?;
     // 等不了太久：按钮要跟着手出来
     rx.recv_timeout(Duration::from_millis(250)).ok().flatten()
+}
+
+/// 当前正在打字的文本插入符号（光标）在屏幕上的矩形（物理像素）。
+/// 先走极快的 Win32 `GetGUIThreadInfo`，拿不到再走 UI Automation（`TextPattern2::GetCaretRange` /
+/// `TextPattern::GetSelection`，并在空选区时参照 yabbistir 退回相邻字符的边界）。
+/// 拿不到（非输入场景或程序不暴露光标）返回 None，由调用方退回鼠标位置。
+pub fn caret_rect() -> Option<PhysicalRect> {
+    if let Some(r) = win32_caret_rect() {
+        return Some(r);
+    }
+    let (tx, rx) = mpsc::channel();
+    let job: Job = Box::new(move |uia| {
+        let _ = tx.send(uia.and_then(|u| u.caret_rect()));
+    });
+    worker().lock().send(job).ok()?;
+    // 严格控制在 ~120ms 内：对方卡住时不能拖慢 Alt+V 弹出
+    rx.recv_timeout(Duration::from_millis(120)).ok().flatten()
+}
+
+fn valid_caret(r: PhysicalRect) -> bool {
+    r.height >= 4 && r.height <= 240 && r.width <= 200
+}
+
+fn win32_caret_rect() -> Option<PhysicalRect> {
+    // SAFETY: 只读 Win32 光标与窗口查询。
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        let tid = GetWindowThreadProcessId(fg, Some(&mut pid));
+        if tid == 0 || pid == std::process::id() {
+            return None;
+        }
+        let mut gti = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(tid, &mut gti).is_err() || gti.hwndCaret.0.is_null() {
+            return None;
+        }
+        let rc = gti.rcCaret;
+        let ch = rc.bottom - rc.top;
+        if ch < 4 || ch > 240 {
+            return None;
+        }
+        let mut tl = POINT { x: rc.left, y: rc.top };
+        let mut br = POINT { x: rc.right, y: rc.bottom };
+        if !ClientToScreen(gti.hwndCaret, &mut tl).as_bool()
+            || !ClientToScreen(gti.hwndCaret, &mut br).as_bool()
+        {
+            return None;
+        }
+        let rect = PhysicalRect::new(tl.x, tl.y, (br.x - tl.x).max(1) as u32, (br.y - tl.y) as u32);
+        if !valid_caret(rect) {
+            return None;
+        }
+        // 校验光标确实落在所在控件的可见区域内（滚动出视口的不算）
+        let mut win_rc = RECT::default();
+        if GetWindowRect(gti.hwndCaret, &mut win_rc).is_ok() {
+            let mid_y = rect.y + (rect.height as i32) / 2;
+            if rect.x < win_rc.left - 8
+                || rect.x > win_rc.right + 8
+                || mid_y < win_rc.top - 8
+                || mid_y > win_rc.bottom + 8
+            {
+                return None;
+            }
+        }
+        Some(rect)
+    }
+}
+
+/// 专门给光标用的边界提取：允许宽度为 0（折叠的插入点），统一成至少 1px 宽。
+fn caret_range_rects(range: &IUIAutomationTextRange) -> Vec<PhysicalRect> {
+    // SAFETY: 跨进程取 SAFEARRAY(double)，读完立即销毁。
+    unsafe {
+        let Ok(psa) = range.GetBoundingRectangles() else {
+            return Vec::new();
+        };
+        if psa.is_null() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if let (Ok(lo), Ok(hi)) = (SafeArrayGetLBound(psa, 1), SafeArrayGetUBound(psa, 1)) {
+            let mut data: *mut std::ffi::c_void = std::ptr::null_mut();
+            if hi >= lo && SafeArrayAccessData(psa, &mut data).is_ok() {
+                let vals = std::slice::from_raw_parts(data as *const f64, (hi - lo + 1) as usize);
+                for q in vals.chunks_exact(4) {
+                    let w = q[2].round() as i32;
+                    let h = q[3].round() as i32;
+                    if h >= 4 && h <= 240 && w >= 0 {
+                        out.push(PhysicalRect::new(
+                            q[0].round() as i32,
+                            q[1].round() as i32,
+                            w.max(1) as u32,
+                            h as u32,
+                        ));
+                    }
+                }
+                let _ = SafeArrayUnaccessData(psa);
+            }
+        }
+        let _ = SafeArrayDestroy(psa);
+        out
+    }
+}
+
+/// 参照 yabbistir `CaretLocator.caretBounds`：折叠范围没返回矩形时，看前一个字的右边或后一个字的左边。
+fn resolve_caret_range(range: &IUIAutomationTextRange) -> Option<PhysicalRect> {
+    if let Some(r) = caret_range_rects(range).last().copied() {
+        return Some(PhysicalRect::new(r.x, r.y, r.width.min(200).max(1), r.height));
+    }
+    // SAFETY: 仅查询克隆出来的范围，不修改目标文档。
+    unsafe {
+        if let Ok(prev) = range.Clone() {
+            let moved = prev
+                .MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1)
+                .unwrap_or(0);
+            if moved != 0 {
+                if let Some(r) = caret_range_rects(&prev).last().copied() {
+                    return Some(PhysicalRect::new(r.right(), r.y, 1, r.height));
+                }
+            }
+        }
+        if let Ok(next) = range.Clone() {
+            let moved = next
+                .MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, 1)
+                .unwrap_or(0);
+            if moved != 0 {
+                if let Some(r) = caret_range_rects(&next).first().copied() {
+                    return Some(PhysicalRect::new(r.x, r.y, 1, r.height));
+                }
+            }
+        }
+    }
+    None
+}
+
+impl Uia {
+    fn caret_rect(&self) -> Option<PhysicalRect> {
+        // SAFETY: UIA 只读查询。
+        unsafe {
+            let focused = self.auto.GetFocusedElement().ok()?;
+            if focused.CurrentProcessId().ok()? as u32 == std::process::id() {
+                return None;
+            }
+            let walker = self.auto.ControlViewWalker().ok()?;
+            let mut cur = focused;
+            for _ in 0..4 {
+                let mut found: Option<PhysicalRect> = None;
+                if let Ok(p2) = cur.GetCurrentPattern(UIA_TextPattern2Id) {
+                    if let Ok(tp2) = p2.cast::<IUIAutomationTextPattern2>() {
+                        let mut active = windows::core::BOOL(0);
+                        if let Ok(range) = tp2.GetCaretRange(&mut active) {
+                            if active.as_bool() {
+                                found = resolve_caret_range(&range);
+                            }
+                        }
+                    }
+                }
+                if found.is_none() {
+                    if let Ok(p) = cur.GetCurrentPattern(UIA_TextPatternId) {
+                        if let Ok(tp) = p.cast::<IUIAutomationTextPattern>() {
+                            if let Ok(sel) = tp.GetSelection() {
+                                if sel.Length().unwrap_or(0) > 0 {
+                                    if let Ok(range) = sel.GetElement(0) {
+                                        found = resolve_caret_range(&range);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(rect) = found.filter(|r| valid_caret(*r)) {
+                    // 校验在元素可见框内（滚动出视口的光标不算）
+                    if let Ok(el_rc) = cur.CurrentBoundingRectangle() {
+                        let mid_y = rect.y + (rect.height as i32) / 2;
+                        if el_rc.right > el_rc.left && el_rc.bottom > el_rc.top {
+                            if rect.x < el_rc.left - 6
+                                || rect.x > el_rc.right + 6
+                                || mid_y < el_rc.top - 6
+                                || mid_y > el_rc.bottom + 6
+                            {
+                                return None;
+                            }
+                        }
+                    }
+                    return Some(rect);
+                }
+                cur = walker.GetParentElement(&cur).ok()?;
+            }
+            None
+        }
+    }
 }
 
 /// 屏幕上这个点下面是不是能打字的地方（输入框、编辑器、网页里的可编辑区域）：拖剪贴板卡片经过时

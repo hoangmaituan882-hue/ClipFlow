@@ -5,22 +5,33 @@ import { useQuery } from '@tanstack/react-query';
 import { File, Globe } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
-import { useEvent } from '@/lib/events';
+import { useEvent, type YabPeekPayload } from '@/lib/events';
 import { clipboard } from '@/lib/ipc';
 import { assetUrl } from '@/lib/platform';
 
 import { isGifItem } from './ClipCard';
 import { OtpBody } from './OtpBody';
+import { YabPreviewView } from './yabbistir/YabPreviewView';
 import './peek.css';
 
 export default function PeekView() {
   const [id, setId] = useState<number | null>(null);
+  const [yab, setYab] = useState<YabPeekPayload | null>(null);
   // 页面加载完之前事件可能已经发过了：先问一次
   useEffect(() => {
     void clipboard.peekCurrent().then((cur) => cur !== null && setId(cur));
+    void clipboard.peekYabCurrent().then((cur) => cur !== null && setYab(cur));
   }, []);
-  useEvent('clip-peek', (next) => setId(next));
-  const q = useQuery({ queryKey: ['clip-peek', id], queryFn: () => clipboard.get(id!), enabled: id !== null, staleTime: 30_000 });
+  useEvent('clip-peek', (next) => {
+    setId(next);
+    if (next !== null) setYab(null);
+  });
+  useEvent('clip-peek-yab', (next) => {
+    setYab(next);
+    if (next !== null) setId(null);
+  });
+  const q = useQuery({ queryKey: ['clip-peek', id], queryFn: () => clipboard.get(id!), enabled: id !== null && yab === null, staleTime: 30_000 });
+  if (yab) return <YabPreviewView state={yab} />;
   const d = id !== null ? q.data : undefined;
   if (!d) return <div className="peek" />;
 

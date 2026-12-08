@@ -50,6 +50,7 @@ import { HScrollbar } from './HScrollbar';
 import { OtpBody } from './OtpBody';
 import { PickBar } from './PickBar';
 import { type OrbColor, ORB_COLORS, WaterOrb } from './WaterOrb';
+import { YabbistirPanel, type YabShowPayload } from './yabbistir/YabbistirPanel';
 import { ZoomImage } from './ZoomImage';
 
 type Filter = 'all' | ClipType | 'pinned' | 'favorite';
@@ -103,11 +104,45 @@ interface Preview {
 }
 
 export default function PanelView() {
+  const settings = useSettings();
+  const [mode, setMode] = useState<'bottom' | 'yabbistir' | 'vertical'>(settings?.clipboard.panelStyle ?? 'bottom');
+  const [classicInit, setClassicInit] = useState<{ style: 'bottom' | 'vertical'; reserve: number } | null>(null);
+  const [yabInit, setYabInit] = useState<YabShowPayload>({
+    opensAbove: false,
+    panelHeight: 476,
+    maxColumns: 1,
+    pad: 0,
+  });
+
+  useEffect(() => {
+    if (settings?.clipboard.panelStyle) setMode(settings.clipboard.panelStyle);
+  }, [settings?.clipboard.panelStyle]);
+
+  useEvent('clipboard-panel-show', (p) => {
+    setMode(p.style);
+    if (p.style === 'yabbistir') {
+      setYabInit({
+        opensAbove: !!p.opensAbove,
+        panelHeight: p.panelHeight ?? 476,
+        maxColumns: p.maxColumns ?? 1,
+        pad: p.pad ?? 0,
+        targetKind: p.targetKind ?? 'other',
+      });
+    } else {
+      setClassicInit({ style: p.style, reserve: p.reserve });
+    }
+  });
+
+  if (mode === 'yabbistir') return <YabbistirPanel initialShow={yabInit} />;
+  return <ClassicPanelView initialShow={classicInit} />;
+}
+
+function ClassicPanelView({ initialShow }: { initialShow: { style: 'bottom' | 'vertical'; reserve: number } | null }) {
   useGlassSnapshot();
   const { t } = useTranslation();
   const qc = useQueryClient();
   useLiveInvalidation();
-  const [style, setStyle] = useState<'bottom' | 'vertical'>('bottom');
+  const [style, setStyle] = useState<'bottom' | 'vertical'>(initialShow?.style ?? 'bottom');
   const settings = useSettings();
   const blur = !!settings?.clipboard.panelBlur;
   const docked = style === 'bottom' && !!settings?.clipboard.panelDocked;
@@ -562,36 +597,48 @@ export default function PanelView() {
     );
   }, []);
 
-  useEvent('clipboard-panel-show', (p) => {
-    showGen.current += 1;
-    setRaised(null);
-    setReserve(p.reserve);
-    hiding.current = false;
-    resetAway();
-    setStyle(p.style);
-    setKeyword('');
-    setDebounced('');
-    setFilter('all');
-    setApp(null);
-    setRange(null);
-    setFilterOpen(false);
-    setSelected(0);
-    setShowSel(false);
-    setPreview(null);
-    setBoard(null);
-    clearPicks();
-    // 拖卡片的影子窗口先建好，第一次拖不用等（macOS 用系统原生拖拽，没有影子窗口）
-    if (!isMac) void clipboard.ghostPrepare().catch(() => undefined);
-    // 先回到起始位置再滑入（Alt+V 再按一次是 Rust 直接藏窗口的，那次没走退出动画）
-    setVisible(false);
-    window.clearInterval(focusWatch.current);
-    window.setTimeout(() => setVisible(true), 16);
-    glowQuiet.current = true;
-    setSmart(null);
-    setGlowFading(false);
-    void qc.invalidateQueries({ queryKey: ['clips'] });
-    scrollRef.current?.scrollTo({ left: 0, top: 0 });
-  });
+  const handleShow = useCallback(
+    (p: { style: 'bottom' | 'yabbistir' | 'vertical'; reserve: number }) => {
+      if (p.style === 'yabbistir') return;
+      showGen.current += 1;
+      setRaised(null);
+      setReserve(p.reserve);
+      hiding.current = false;
+      resetAway();
+      setStyle(p.style);
+      setKeyword('');
+      setDebounced('');
+      setFilter('all');
+      setApp(null);
+      setRange(null);
+      setFilterOpen(false);
+      setSelected(0);
+      setShowSel(false);
+      setPreview(null);
+      setBoard(null);
+      clearPicks();
+      // 拖卡片的影子窗口先建好，第一次拖不用等（macOS 用系统原生拖拽，没有影子窗口）
+      if (!isMac) void clipboard.ghostPrepare().catch(() => undefined);
+      // 先回到起始位置再滑入（Alt+V 再按一次是 Rust 直接藏窗口的，那次没走退出动画）
+      setVisible(false);
+      window.clearInterval(focusWatch.current);
+      window.setTimeout(() => setVisible(true), 16);
+      glowQuiet.current = true;
+      setSmart(null);
+      setGlowFading(false);
+      void qc.invalidateQueries({ queryKey: ['clips'] });
+      scrollRef.current?.scrollTo({ left: 0, top: 0 });
+    },
+    [clearPicks, qc],
+  );
+
+  // 从 yabbistir 模式切换回来挂载时立即完成首次显示
+  useEffect(() => {
+    if (initialShow) handleShow(initialShow);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEvent('clipboard-panel-show', handleShow);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -1137,6 +1184,20 @@ export default function PanelView() {
                   label: t('clip.singleClickPaste'),
                   checked: singleClick,
                   onSelect: () => void useSettingsStore.getState().update((d) => void (d.clipboard.singleClickPaste = !singleClick)).catch(notify.error),
+                },
+                {
+                  label: t('clip.switchToYabbistir'),
+                  icon: Sparkles,
+                  onSelect: () => {
+                    void useSettingsStore
+                      .getState()
+                      .update((d) => void (d.clipboard.panelStyle = 'yabbistir'))
+                      .then(() => {
+                        hide();
+                        notify.info(t('yab.switchedToYabbistir'));
+                      })
+                      .catch(notify.error);
+                  },
                 },
                 { separator: true },
                 {

@@ -60,7 +60,7 @@ export default function MainView() {
             <BrandMark size={16} />
           </span>
           <span className="sidebar__name" data-tauri-drag-region>
-            DATO OCR
+            ClipFlow
           </span>
         </div>
         <div className="sidebar__quick">

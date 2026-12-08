@@ -28,6 +28,8 @@ pub const CLIPBOARD_PANEL_SHOW: &str = "clipboard-panel-show";
 pub const CLIP_PREVIEW: &str = "clip-preview";
 /// 按住 Shift 的悬浮预览：看哪一条（null = 收起）
 pub const CLIP_PEEK: &str = "clip-peek";
+/// yabbistir 光标模式的侧边预览（{ id, showsHints } 或 null）
+pub const CLIP_PEEK_YAB: &str = "clip-peek-yab";
 /// 拖卡片时的影子：拖着的那几条（空数组 = 收起）
 pub const CLIP_GHOST: &str = "clip-ghost";
 /// 拖卡片时鼠标下面是不是输入框（影子缩小表示松手就贴在这儿）

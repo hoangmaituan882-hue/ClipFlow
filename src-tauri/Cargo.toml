@@ -1,8 +1,8 @@
 [package]
 name = "chenocr"
 version = "0.3.5"
-description = "DATO OCR · 截图 · 识字 · 翻译 · 剪贴板 · AI"
-authors = ["DATO OCR"]
+description = "ClipFlow · 键盘优先剪贴板 · 截图 · 识字 · 翻译 · AI"
+authors = ["ClipFlow"]
 license = "GPL-3.0-only"
 edition = "2021"
 rust-version = "1.82"

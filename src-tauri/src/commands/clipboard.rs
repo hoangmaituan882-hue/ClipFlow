@@ -179,6 +179,42 @@ pub async fn clipboard_peek_current() -> AppResult<Option<i64>> {
     Ok(clipboard::peek::current())
 }
 
+/// yabbistir 侧边预览：打开/更新（不抢焦点，支持条目或生成器命令）
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn clipboard_peek_yab_show(
+    app: AppHandle,
+    id: Option<i64>,
+    command: Option<clipboard::peek::YabPeekCommand>,
+    row_top: f64,
+    row_height: f64,
+    column_index: u32,
+    visible_columns: u32,
+    shows_hints: bool,
+) -> AppResult<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let ui = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(clipboard::peek::show_yab(
+            &ui,
+            id,
+            command,
+            row_top,
+            row_height,
+            column_index,
+            visible_columns,
+            shows_hints,
+        ));
+    })?;
+    rx.await.map_err(|e| AppError::msg(e.to_string()))?
+}
+
+/// yabbistir 侧边预览页面加载完时取当前状态
+#[tauri::command]
+pub async fn clipboard_peek_yab_current() -> AppResult<Option<clipboard::peek::YabPeekState>> {
+    Ok(clipboard::peek::current_yab())
+}
+
 #[tauri::command]
 pub async fn clipboard_preview_close(app: AppHandle) -> AppResult<()> {
     let ui = app.clone();
@@ -205,6 +241,59 @@ pub async fn clipboard_paste(app: AppHandle, id: i64, plain: bool) -> AppResult<
 #[tauri::command]
 pub async fn clipboard_copy(app: AppHandle, id: i64, plain: bool) -> AppResult<()> {
     blocking(move || panel::copy(&app, id, plain)).await
+}
+
+/// 把任意文本（转换结果 / 生成器输出）直接粘贴回打开面板前的窗口
+#[tauri::command]
+pub async fn clipboard_paste_text(app: AppHandle, text: String, touch: Option<i64>) -> AppResult<()> {
+    blocking(move || panel::paste_text(&app, text, touch)).await
+}
+
+/// 把任意文本（转换结果 / 生成器输出）只写入剪贴板不粘贴
+#[tauri::command]
+pub async fn clipboard_copy_text(app: AppHandle, text: String, touch: Option<i64>) -> AppResult<()> {
+    blocking(move || panel::copy_text(&app, text, touch)).await
+}
+
+/// 将条目落盘为文件并通过 CF_HDROP 粘贴（或仅复制）到资源管理器
+#[tauri::command]
+pub async fn clipboard_paste_as_file(
+    app: AppHandle,
+    id: i64,
+    copy_only: Option<bool>,
+) -> AppResult<String> {
+    let copy_only = copy_only.unwrap_or(false);
+    blocking(move || panel::paste_as_file(&app, id, copy_only)).await
+}
+
+/// 原生图片格式转换 / 缩放（jpeg / png / half）
+#[tauri::command]
+pub async fn clipboard_convert_image(
+    app: AppHandle,
+    id: i64,
+    format: String,
+    copy_only: Option<bool>,
+    as_file: Option<bool>,
+) -> AppResult<(u32, u32)> {
+    let copy_only = copy_only.unwrap_or(false);
+    let as_file = as_file.unwrap_or(false);
+    blocking(move || panel::convert_image(&app, id, &format, copy_only, as_file)).await
+}
+
+/// yabbistir 模式动态增减分类列时按整列宽度调整面板窗口
+#[tauri::command]
+pub async fn clipboard_panel_resize_yab(
+    app: AppHandle,
+    columns: u32,
+    hold_backdrop: Option<bool>,
+) -> AppResult<panel::YabResizeResult> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let ui = app.clone();
+    let hold = hold_backdrop.unwrap_or(false);
+    app.run_on_main_thread(move || {
+        let _ = tx.send(panel::resize_yabbistir(&ui, columns, hold));
+    })?;
+    rx.await.map_err(|e| AppError::msg(e.to_string()))?
 }
 
 /// 多选复制

@@ -24,13 +24,14 @@ use crate::{events, net, wm};
 
 /// 发版签名的公钥（`tauri signer generate` 生成，minisign 格式再 base64）。
 /// 换钥匙的话，已经装着旧版的用户就验不过新版了，只能手动下载一次——别随便换。
-const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI5QTk0MjAzODkyN0FCM0UKUldRK3F5ZUpBMEtwdVRhYVJjcU01ZnBjQng5ZnlrUFM0dHF6clhoM2xjN1NjVG4zSldQWVdwYUUK";
+const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE2MThGQkVCNjdFMTUwMDQKUldRRVVPRm42L3NZcGxnY01xaURseEh0UWV5UlFVT1JYdGhXRG5uTXUycHVreXBoUUVoWFZFSmkK";
 
-/// 国内渠道：Gitee 仓库里的清单，安装包在 Gitee 的发行版里
-const CN_MANIFEST: &str = "https://gitee.com/Chenfugui69/DATO-OCR/raw/main/update/latest-cn.json";
-/// 国外渠道：GitHub 仓库里的清单，安装包在 GitHub Releases 里
+/// 国内加速渠道：经由 jsDelivr CDN 拉取本 GitHub 仓库的更新清单，连不上自动回退 GitHub Raw
+const CN_MANIFEST: &str =
+    "https://cdn.jsdelivr.net/gh/hoangmaituan882-hue/ClipFlow@main/update/latest.json";
+/// 国际渠道：直接拉取本 GitHub 仓库里的更新清单，安装包托管在 GitHub Releases
 const GLOBAL_MANIFEST: &str =
-    "https://raw.githubusercontent.com/Chenfugui69/DATO-OCR/main/update/latest.json";
+    "https://raw.githubusercontent.com/hoangmaituan882-hue/ClipFlow/main/update/latest.json";
 
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
@@ -326,7 +327,7 @@ fn notify_once(app: &AppHandle, version: &str) {
     wm::toast(
         app,
         "info",
-        format!("DATO OCR 有新版本 {version}，可以在「设置 → 更新」里查看"),
+        format!("ClipFlow 有新版本 {version}，可以在「设置 → 更新」里查看"),
     );
 }
 
@@ -445,14 +446,14 @@ async fn install_inner(app: &AppHandle) -> AppResult<()> {
         s.progress = Some(1.0);
     });
 
-    let dir = std::env::temp_dir().join("DATO-OCR-update");
+    let dir = std::env::temp_dir().join("ClipFlow-update");
     std::fs::create_dir_all(&dir)?;
     let file = dir.join(if cfg!(target_os = "macos") {
-        format!("DATO-OCR_{version}_macos.app.tar.gz")
+        format!("ClipFlow_{version}_macos.app.tar.gz")
     } else if crate::paths::portable_dir().is_some() {
-        format!("DATO-OCR_{version}_portable.zip")
+        format!("ClipFlow_{version}_portable.zip")
     } else {
-        format!("DATO-OCR_{version}_setup.exe")
+        format!("ClipFlow_{version}_setup.exe")
     });
     std::fs::write(&file, &data)?;
     tracing::info!(version, path = %file.display(), "更新包已下载并校验");
@@ -510,7 +511,7 @@ mod portable {
         })?;
         let _ = std::fs::remove_file(probe);
 
-        let work = zip.with_file_name(format!("DATO-OCR_{version}_portable"));
+        let work = zip.with_file_name(format!("ClipFlow_{version}_portable"));
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work)?;
         // Windows 10 起自带的 tar（bsdtar）认得 zip
@@ -581,7 +582,7 @@ mod portable {
 #[cfg(target_os = "macos")]
 fn launch_installer(app: &AppHandle, file: &std::path::Path, version: &str) -> AppResult<()> {
     let target = mac::running_bundle()?;
-    let work = file.with_file_name(format!("DATO-OCR_{version}_unpacked"));
+    let work = file.with_file_name(format!("ClipFlow_{version}_unpacked"));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
     let new_app = mac::extract(file, &work)?;
@@ -630,7 +631,7 @@ mod mac {
         // 没拖进「应用程序」就直接打开的，系统会把它挪到一个只读的临时位置运行（App Translocation）
         if bundle.to_string_lossy().contains("/AppTranslocation/") {
             return Err(AppError::msg(
-                "先把 DATO OCR 拖进「应用程序」文件夹、从那里打开，再检查更新",
+                "先把 ClipFlow 拖进「应用程序」文件夹、从那里打开，再检查更新",
             ));
         }
         Ok(bundle.to_path_buf())
@@ -679,7 +680,7 @@ mod mac {
     /// 解出来的必须是同一个应用、正是要装的版本、签名完整
     pub fn check_bundle(app: &Path, identifier: &str, version: &str) -> AppResult<()> {
         if plist_value(app, "CFBundleIdentifier")? != identifier {
-            return Err(AppError::msg("更新包不是 DATO OCR，已停止更新"));
+            return Err(AppError::msg("更新包不是 ClipFlow，已停止更新"));
         }
         if plist_value(app, "CFBundleShortVersionString")? != version {
             return Err(AppError::msg("更新包和版本号对不上，已停止更新"));
@@ -752,7 +753,7 @@ mod mac {
             .arg(std::process::id().to_string())
             .arg(target)
             .spawn()
-            .map_err(|e| AppError::msg(format!("没能重新打开 DATO OCR：{e}")))?;
+            .map_err(|e| AppError::msg(format!("没能重新打开 ClipFlow：{e}")))?;
         Ok(())
     }
 }
@@ -791,37 +792,36 @@ mod tests {
     #[test]
     fn channel_order_and_fallback() {
         let cn = endpoints("cn");
-        assert!(cn[0].contains("gitee.com"));
-        assert!(cn[1].contains("github"));
+        assert!(cn[0].contains("jsdelivr.net") && cn[0].contains("hoangmaituan882-hue/ClipFlow"));
+        assert!(cn[1].contains("githubusercontent.com") && cn[1].contains("hoangmaituan882-hue/ClipFlow"));
         let global = endpoints("global");
-        assert!(global[0].contains("github"));
-        assert!(global[1].contains("gitee.com"));
+        assert!(global[0].contains("githubusercontent.com") && global[0].contains("hoangmaituan882-hue/ClipFlow"));
+        assert!(global[1].contains("jsdelivr.net") && global[1].contains("hoangmaituan882-hue/ClipFlow"));
     }
 
     #[test]
     fn signed_file_name_must_carry_version() {
         assert!(signed_for_version(
-            "timestamp:1791270708\tfile:DATO-COR_0.3.0_x64-setup.exe",
-            "0.3.0"
+            "timestamp:1791270708\tfile:ClipFlow_0.3.5_x64-setup.exe",
+            "0.3.5"
         ));
         assert!(!signed_for_version(
-            "timestamp:1791270708\tfile:DATO-COR_0.2.0_x64-setup.exe",
-            "0.3.0"
+            "timestamp:1791270708\tfile:ClipFlow_0.3.0_x64-setup.exe",
+            "0.3.5"
         ));
-        assert!(!signed_for_version("timestamp:1791270708", "0.3.0"));
+        assert!(!signed_for_version("timestamp:1791270708", "0.3.5"));
     }
 
-    /// 用发版私钥签过的一个小文件（文件名 `DATO-COR_9.9.9_x64-setup.exe`，品牌改名前签的；
-    /// 内容和文件名都在签名里，不能跟着改名）：
+    /// 用 ClipFlow 发版私钥签过的一个小文件（文件名 `ClipFlow_9.9.9_x64-setup.exe`）：
     /// 证明内置公钥和发版私钥是一对、验签和版本号检查都走得通。
-    const FIXTURE: &[u8] = b"DATO COR updater test fixture\n";
-    const FIXTURE_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRK3F5ZUpBMEtwdVNEaEhyblhwYkRuZkhRUXNDWGhDQUxXTjJqcVVRNXl3aUVIU0NBWndldlZtOEp5S3NrNTVnV0pDZXdSaERNZmFkanZEdkR5OFh2bHNpcS9YWmgvQndzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxMjcwODE1CWZpbGU6REFUTy1DT1JfOS45LjlfeDY0LXNldHVwLmV4ZQpRYUltcmIvU3NXUllqR0EwTEZMY0EwTlJ6NHc3enJlR2pkYW5ObTN0Z2VRZjgwNFI5OUhFLzEzaldNVmhIVTlvZ3BBeUNlcVluaURLdFJmMEU3NHlCQT09Cg==";
+    const FIXTURE: &[u8] = b"ClipFlow updater test fixture\n";
+    const FIXTURE_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcG1vbnFQWVcrOEZTaTArdWl6U3ozZGIrVTBValJ3Q3FNTW4zTXBVeUQ1dWlWLzcwN2UzUlNYTHh2bSt4aGdFemRIZ1UwYzRxVmoyOUlndmdaenFUT1FNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Njk3MDkwCWZpbGU6Q2xpcEZsb3dfOS45LjlfeDY0LXNldHVwLmV4ZQpUUHBJc3kzSFNOcjMrd0JJTnMybkJUdlc2a0RIU2RESHdpNTJyTXBKeDdJYjNtMDBrL3d3TkpzS0FzdnFBbnpuT1MwR3lJSnNTbmRQSGZKYzc0ZTRBZz09Cg==";
 
     #[test]
     fn real_signature_verifies() {
         verify(FIXTURE, FIXTURE_SIG, "9.9.9").unwrap();
         // 内容改一个字节、或者拿它冒充别的版本，都不行
-        assert!(verify(b"DATO COR updater test fixturE\n", FIXTURE_SIG, "9.9.9").is_err());
+        assert!(verify(b"ClipFlow updater test fixturE\n", FIXTURE_SIG, "9.9.9").is_err());
         assert!(verify(FIXTURE, FIXTURE_SIG, "9.9.10").is_err());
     }
 
@@ -832,7 +832,7 @@ mod tests {
             .route("/good.exe", get(|| async { FIXTURE.to_vec() }))
             .route(
                 "/bad.exe",
-                get(|| async { b"DATO COR updater test fixturE\n".to_vec() }),
+                get(|| async { b"ClipFlow updater test fixturE\n".to_vec() }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

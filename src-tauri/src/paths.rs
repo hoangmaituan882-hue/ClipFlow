@@ -23,9 +23,9 @@ use tauri::{AppHandle, Manager};
 use crate::error::{AppError, AppResult};
 
 /// 数据目录名（= 品牌名）
-const DIR_NAME: &str = "DATO OCR";
+const DIR_NAME: &str = "ClipFlow";
 /// 改名前的数据目录名，新的在前
-const LEGACY_DIR_NAMES: &[&str] = &["DATO COR", "CHENOCR"];
+const LEGACY_DIR_NAMES: &[&str] = &["DATO OCR", "DATO COR", "CHENOCR"];
 
 /// 绿色版标记：程序旁边有这个文件，就是解压即用的绿色版（发版脚本打 zip 时放进去）
 pub const PORTABLE_MARKER: &str = "portable";

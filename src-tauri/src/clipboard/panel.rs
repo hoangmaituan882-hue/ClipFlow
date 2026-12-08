@@ -21,10 +21,19 @@ pub const LABEL: &str = "clipboard";
 /// 横向面板窗口高：面板 324（顶栏 60 + 卡片上方 8 + 卡片 232 + 下方 24，同 Paste）+ 上下透明边各 8
 pub const BOTTOM_HEIGHT: f64 = 340.0;
 pub const VERTICAL_SIZE: (f64, f64) = (380.0, 620.0);
+/// yabbistir 光标模式尺寸（严格对齐 Tokens.Metrics / PanelPlacement.swift）
+pub const YAB_COL_WIDTH: f64 = 360.0;
+pub const YAB_PANEL_HEIGHT: f64 = 476.0;
+const YAB_MIN_HEIGHT: f64 = 260.0;
+const YAB_GAP: f64 = 8.0;
+const YAB_LEADING: f64 = 24.0;
+const YAB_MARGIN: f64 = 12.0;
+/// 非毛玻璃时四周留给投影的透明边（逻辑像素）；毛玻璃时背板铺满窗口不留边
+pub const YAB_SHADOW_PAD: f64 = 14.0;
 /// 页面里面板四周留给阴影的透明边（和 panel.css 一致）：底部样式 8，竖版 6
 const BOTTOM_PAD: f64 = 8.0;
 const VERTICAL_PAD: f64 = 6.0;
-/// 悬浮样式的圆角：竖版和 panel.css 的 --cn-radius-2xl 一致，横向那一条大一些（panel.css 里同样是 26，和 Paste 一样）
+/// 悬浮样式的圆角：竖版 / yabbistir 均为 16px，横向为 26px（同 Paste）
 const RADIUS: f64 = 16.0;
 const BOTTOM_RADIUS: f64 = 26.0;
 /// 横向面板顶上预留多高（逻辑像素，和页面 PanelView 的 FILTER_RAISE 一致）：筛选面板弹在面板上方。
@@ -52,12 +61,112 @@ static SHOW_GEN: AtomicU64 = AtomicU64::new(0);
 const SLIDE_IN_MS: u32 = 280;
 const SLIDE_OUT_MS: u32 = 200;
 
+#[derive(Clone, Copy)]
+pub struct YabAnchor {
+    /// 真实光标或鼠标兜底矩形（物理像素）
+    pub caret: PhysicalRect,
+    /// 可见面板本体区域（物理像素，不含透明投影边）
+    pub panel_rect: PhysicalRect,
+    /// 所在显示器工作区（物理像素）
+    pub work_area: PhysicalRect,
+    pub scale: f64,
+    /// 窗口透明投影边（逻辑像素）：毛玻璃 0，非毛玻璃 YAB_SHADOW_PAD
+    pub pad: f64,
+    pub max_columns: u32,
+}
+
+static YAB_ANCHOR: Mutex<Option<YabAnchor>> = Mutex::new(None);
+
+pub fn yab_anchor() -> Option<YabAnchor> {
+    *YAB_ANCHOR.lock()
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PanelShow {
     style: String,
     /// 窗口顶上预留了多高（逻辑像素，见 `FILTER_ROOM`），面板在这下面
     reserve: f64,
+    /// yabbistir 模式：面板是否开在光标上方（决定入场缩放锚点）
+    opens_above: bool,
+    /// yabbistir 模式：可用高度（逻辑像素，默认 476）
+    panel_height: f64,
+    /// yabbistir 模式：当前屏幕最多同时展示几列（1–3）
+    max_columns: u32,
+    /// yabbistir 模式：窗口四周的透明投影边（逻辑像素）
+    pad: f64,
+    /// 打开面板前的前台应用类别（explorer / terminal / browser / editor / other）
+    target_kind: String,
+}
+
+/// 根据前台应用的进程名 / 标题归类目标上下文（用于 yabbistir 转换面板上下文感知，如"发送到资源管理器"）。
+pub fn classify_target_app(info: Option<&platform::AppInfo>) -> &'static str {
+    let Some(info) = info else {
+        return "other";
+    };
+    let stem = info
+        .exe_path
+        .as_deref()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let name = info.name.to_ascii_lowercase();
+    if matches!(
+        stem.as_str(),
+        "explorer" | "files" | "finder" | "totalcmd" | "totalcmd64" | "dopus" | "onecommander"
+    ) || name.contains("file explorer")
+        || info.name.contains("文件资源管理器")
+    {
+        return "explorer";
+    }
+    if matches!(
+        stem.as_str(),
+        "windowsterminal"
+            | "wt"
+            | "powershell"
+            | "pwsh"
+            | "cmd"
+            | "wezterm-gui"
+            | "alacritty"
+            | "kitty"
+            | "iterm2"
+            | "terminal"
+            | "mintty"
+            | "conemu64"
+            | "tabby"
+            | "warp"
+    ) {
+        return "terminal";
+    }
+    if matches!(
+        stem.as_str(),
+        "chrome" | "msedge" | "firefox" | "brave" | "arc" | "opera" | "vivaldi" | "safari" | "zen"
+    ) {
+        return "browser";
+    }
+    if matches!(
+        stem.as_str(),
+        "code"
+            | "cursor"
+            | "windsurf"
+            | "idea64"
+            | "webstorm64"
+            | "pycharm64"
+            | "clion64"
+            | "goland64"
+            | "rider64"
+            | "devenv"
+            | "notepad"
+            | "notepad++"
+            | "sublime_text"
+            | "obsidian"
+            | "zed"
+            | "antigravity"
+    ) {
+        return "editor";
+    }
+    "other"
 }
 
 pub fn prewarm(app: &AppHandle) {
@@ -93,10 +202,10 @@ pub fn apply_material(app: &AppHandle) {
         return;
     };
     let cb = state(app).settings.read().clipboard.clone();
-    let docked = cb.panel_style != "vertical" && cb.panel_docked;
+    let docked = cb.panel_style == "bottom" && cb.panel_docked;
     let radius = match (docked, cb.panel_style.as_str()) {
         (true, _) => 0.0,
-        (false, "vertical") => RADIUS,
+        (false, "vertical" | "yabbistir") => RADIUS,
         _ => BOTTOM_RADIUS,
     };
     wm::set_glass(&window, cb.panel_blur, radius, 0.0);
@@ -131,28 +240,79 @@ fn show(app: &AppHandle) -> AppResult<()> {
         .ok_or_else(|| crate::error::AppError::msg("剪贴板面板不存在"))?;
     // 必须在面板显示之前记，之后前台就是面板自己了
     let own = platform::native_handle(&window).ok();
-    *PREVIOUS.lock() = platform::foreground_window().filter(|h| Some(h.0) != own);
+    let prev = platform::foreground_window().filter(|h| Some(h.0) != own);
+    *PREVIOUS.lock() = prev;
+    let target_kind = classify_target_app(prev.and_then(platform::app_info_of).as_ref()).to_string();
 
     let cb = state(app).settings.read().clipboard.clone();
     let style = cb.panel_style.clone();
     let mut slide = None;
     let mut placed = None;
     let mut reserve = 0.0;
+    let mut opens_above = false;
+    let mut panel_height = YAB_PANEL_HEIGHT;
+    let mut max_columns = 1u32;
+    let mut yab_pad = 0.0;
+    *YAB_ANCHOR.lock() = None;
     // 上一次滑出去时窗口被裁成了一条看不见的缝（Windows 的滑动是边挪边裁），这次不管滑不滑都先放开
     platform::set_rect_region(&window, None);
     // 上一次筛选面板开着时被收起：窗口往上长过、背板只铺在下面一块。这次窗口重新摆，背板也恢复铺满
     platform::set_backdrop_rect(&window, None, 0);
     // 盖在程序坞上面：底边按整块屏算，不按扣掉程序坞的可用区域；窗口层级也要提到程序坞之上
-    let over_dock = style != "vertical" && cb.panel_over_dock;
+    let over_dock = style == "bottom" && cb.panel_over_dock;
     platform::set_above_dock(&window, over_dock);
-    if let Some(mut monitor) = wm::monitor_under_cursor() {
+    let caret_phys = if style == "yabbistir" {
+        platform::caret_rect()
+    } else {
+        None
+    };
+    let monitor_opt = if let Some(c) = caret_phys {
+        wm::monitor_at(c.x + (c.width as i32) / 2, c.y + (c.height as i32) / 2)
+            .or_else(wm::monitor_under_cursor)
+    } else {
+        wm::monitor_under_cursor()
+    };
+    if let Some(mut monitor) = monitor_opt {
         if over_dock {
             let bottom = monitor.bounds.bottom();
             monitor.work_area.height = (bottom - monitor.work_area.y).max(1) as u32;
         }
         // 毛玻璃时窗口就是面板（材质铺满整个窗口），页面里那圈透明边要从窗口尺寸里扣掉
         let blur = cb.panel_blur;
-        if style == "vertical" {
+        if style == "yabbistir" {
+            let s = monitor.scale_factor.max(0.5);
+            let wa = monitor.work_area;
+            let caret = caret_phys.unwrap_or_else(|| {
+                let (cx, cy) = platform::cursor_position().unwrap_or((
+                    wa.x + (wa.width as i32) / 2,
+                    wa.y + (wa.height as i32) / 2,
+                ));
+                PhysicalRect::new(cx, cy, 1, (18.0 * s).round().max(1.0) as u32)
+            });
+            let (sheet, above, log_h) = place_yab_panel(YAB_COL_WIDTH, YAB_PANEL_HEIGHT, caret, wa, s);
+            opens_above = above;
+            panel_height = log_h;
+            let avail_w = (f64::from(wa.width) / s - 2.0 * YAB_MARGIN).max(YAB_COL_WIDTH);
+            max_columns = (avail_w / YAB_COL_WIDTH).floor().clamp(1.0, 3.0) as u32;
+            yab_pad = if blur { 0.0 } else { YAB_SHADOW_PAD };
+            let pad_px = (yab_pad * s).round() as i32;
+            let win = PhysicalRect::new(
+                sheet.x - pad_px,
+                sheet.y - pad_px,
+                (sheet.width as i32 + pad_px * 2).max(1) as u32,
+                (sheet.height as i32 + pad_px * 2).max(1) as u32,
+            );
+            placed = Some(sheet);
+            *YAB_ANCHOR.lock() = Some(YabAnchor {
+                caret,
+                panel_rect: sheet,
+                work_area: wa,
+                scale: s,
+                pad: yab_pad,
+                max_columns,
+            });
+            platform::place_window(&window, win.x, win.y, win.width, win.height)?;
+        } else if style == "vertical" {
             let inset = if blur { VERTICAL_PAD * 2.0 } else { 0.0 };
             wm::place_on_monitor(
                 &window,
@@ -232,7 +392,19 @@ fn show(app: &AppHandle) -> AppResult<()> {
         let s = window.outer_size().ok()?;
         Some(PhysicalRect::new(p.x, p.y, s.width, s.height))
     });
-    let _ = app.emit_to(LABEL, events::CLIPBOARD_PANEL_SHOW, PanelShow { style, reserve });
+    let _ = app.emit_to(
+        LABEL,
+        events::CLIPBOARD_PANEL_SHOW,
+        PanelShow {
+            style,
+            reserve,
+            opens_above,
+            panel_height,
+            max_columns,
+            pad: yab_pad,
+            target_kind,
+        },
+    );
     window.show()?;
     platform::take_focus(&window)?;
     // 面板开着的时候允许被截图（用户就是想截它）；藏起来时再排除 —— 不排除的隐藏窗口会被
@@ -275,10 +447,170 @@ pub fn hide(app: &AppHandle) {
     super::ghost::end(app);
     *SLID.lock() = None;
     *SHOWN_AT.lock() = None;
+    *YAB_ANCHOR.lock() = None;
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = window.hide();
         platform::set_exclude_from_capture(&window, true);
     }
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YabResizeResult {
+    /// 旧卡片相对新窗口左边缘的水平偏移（逻辑像素；贴近屏幕右边缘展开时 > 0）
+    pub old_offset_x: f64,
+    pub old_width: f64,
+    pub new_width: f64,
+}
+
+/// yabbistir 模式动态增减分类列时按整列宽度调整窗口（严格对齐 `PanelPlacement.resized`：
+/// 左边尽量不动、绝不改变垂直位置，保证光标始终不被遮挡）。必须在 UI 线程调用。
+/// `hold_backdrop = true` 时在扩大 HWND 前先将毛玻璃背板锁在旧卡片区域，避免动画前闪整块背景。
+pub fn resize_yabbistir(app: &AppHandle, columns: u32, hold_backdrop: bool) -> AppResult<YabResizeResult> {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return Ok(YabResizeResult {
+            old_offset_x: 0.0,
+            old_width: YAB_COL_WIDTH,
+            new_width: YAB_COL_WIDTH,
+        });
+    };
+    let mut guard = YAB_ANCHOR.lock();
+    let Some(anchor) = guard.as_mut() else {
+        return Ok(YabResizeResult {
+            old_offset_x: 0.0,
+            old_width: YAB_COL_WIDTH,
+            new_width: YAB_COL_WIDTH,
+        });
+    };
+    let s = anchor.scale.max(0.5);
+    let cols = columns.clamp(1, anchor.max_columns);
+    let new_w_log = f64::from(cols) * YAB_COL_WIDTH;
+    let old_sheet = anchor.panel_rect;
+    let next_sheet = resize_yab_panel(old_sheet, new_w_log, anchor.work_area, s);
+    let old_offset_x = (f64::from(old_sheet.x - next_sheet.x) / s).max(0.0);
+    let result = YabResizeResult {
+        old_offset_x,
+        old_width: f64::from(old_sheet.width) / s,
+        new_width: f64::from(next_sheet.width) / s,
+    };
+    let pad_px = (anchor.pad * s).round() as i32;
+    if old_sheet == next_sheet {
+        drop(guard);
+        if !hold_backdrop {
+            platform::set_backdrop_rect(&window, None, 0);
+        }
+        return Ok(result);
+    }
+    anchor.panel_rect = next_sheet;
+    let win = PhysicalRect::new(
+        next_sheet.x - pad_px,
+        next_sheet.y - pad_px,
+        (next_sheet.width as i32 + pad_px * 2).max(1) as u32,
+        (next_sheet.height as i32 + pad_px * 2).max(1) as u32,
+    );
+    drop(guard);
+    *SHOWN_AT.lock() = Some(next_sheet);
+    let blur = state(app).settings.read().clipboard.panel_blur;
+    if blur && hold_backdrop {
+        let bx = (pad_px + (old_sheet.x - next_sheet.x)) as f32;
+        let by = pad_px as f32;
+        platform::set_backdrop_rect(
+            &window,
+            Some((bx, by, old_sheet.width as f32, old_sheet.height as f32)),
+            0,
+        );
+    }
+    platform::place_window(&window, win.x, win.y, win.width, win.height)?;
+    if !hold_backdrop {
+        platform::set_backdrop_rect(&window, None, 0);
+    }
+    Ok(result)
+}
+
+/// 1:1 复刻 yabbistir `PanelPlacement.place`（适配 Windows 向下增长坐标系）。
+/// 规则：优先在光标下方留 8pt 打开；下方放不下则放上方；两边都放不下取更宽敞的一侧并收缩（不低于 260pt）。
+pub fn place_yab_panel(
+    panel_w: f64,
+    panel_h: f64,
+    caret: PhysicalRect,
+    work_area: PhysicalRect,
+    scale: f64,
+) -> (PhysicalRect, bool, f64) {
+    let s = scale.max(0.5);
+    let gap = YAB_GAP * s;
+    let margin = YAB_MARGIN * s;
+    let leading = YAB_LEADING * s;
+    let min_h = YAB_MIN_HEIGHT * s;
+    let want_w = (panel_w * s).round();
+    let want_h = (panel_h * s).round();
+
+    let wa_top = f64::from(work_area.y);
+    let wa_bottom = f64::from(work_area.bottom());
+    let wa_left = f64::from(work_area.x);
+    let wa_right = f64::from(work_area.right());
+
+    let caret_top = f64::from(caret.y);
+    let caret_bottom = f64::from(caret.bottom());
+    let caret_left = f64::from(caret.x);
+
+    let room_below = (wa_bottom - margin) - (caret_bottom + gap);
+    let room_above = (caret_top - gap) - (wa_top + margin);
+
+    let (height_px, opens_above) = if want_h <= room_below {
+        (want_h, false)
+    } else if want_h <= room_above {
+        (want_h, true)
+    } else if room_above > room_below {
+        (room_above.max(min_h), true)
+    } else {
+        (room_below.max(min_h), false)
+    };
+    let max_h = (wa_bottom - wa_top - 2.0 * margin).max(1.0);
+    let height_px = height_px.min(max_h);
+
+    let raw_y = if opens_above {
+        caret_top - gap - height_px
+    } else {
+        caret_bottom + gap
+    };
+    let min_y = wa_top + margin;
+    let max_y = (wa_bottom - margin - height_px).max(min_y);
+    let y = raw_y.clamp(min_y, max_y);
+
+    let width_px = want_w.min((wa_right - wa_left - 2.0 * margin).max(1.0));
+    let min_x = wa_left + margin;
+    let max_x = (wa_right - margin - width_px).max(min_x);
+    let x = (caret_left - leading).clamp(min_x, max_x);
+
+    (
+        PhysicalRect::new(
+            x.round() as i32,
+            y.round() as i32,
+            width_px.round().max(1.0) as u32,
+            height_px.round().max(1.0) as u32,
+        ),
+        opens_above,
+        (height_px / s).round(),
+    )
+}
+
+/// 1:1 复刻 yabbistir `PanelPlacement.resized`：保持左边缘与纵坐标不变，仅在超出屏幕右边时向左回缩。
+pub fn resize_yab_panel(
+    current: PhysicalRect,
+    new_width_log: f64,
+    work_area: PhysicalRect,
+    scale: f64,
+) -> PhysicalRect {
+    let s = scale.max(0.5);
+    let margin = YAB_MARGIN * s;
+    let wa_left = f64::from(work_area.x);
+    let wa_right = f64::from(work_area.right());
+    let max_avail = (wa_right - wa_left - 2.0 * margin).max(1.0);
+    let w = (new_width_log * s).round().min(max_avail);
+    let min_x = wa_left + margin;
+    let max_x = (wa_right - margin - w).max(min_x);
+    let x = f64::from(current.x).clamp(min_x, max_x);
+    PhysicalRect::new(x.round() as i32, current.y, w.round().max(1.0) as u32, current.height)
 }
 
 /// 粘贴到面板打开前的那个窗口。
@@ -447,6 +779,329 @@ pub fn copy(app: &AppHandle, id: i64, plain: bool) -> AppResult<()> {
     super::write_own(app, &payload, Some(id))
 }
 
+/// 把任意变换结果 / 生成器文本直接粘贴回打开面板前的前台窗口（yabbistir 转换与 UUID/Base64/色值转换用）。
+pub fn paste_text(app: &AppHandle, text: String, touch: Option<i64>) -> AppResult<()> {
+    let payload = platform::ClipboardPayload::Text {
+        text,
+        html: None,
+        rtf: None,
+    };
+    super::write_own(app, &payload, touch)?;
+    let target = *PREVIOUS.lock();
+    let ui_app = app.clone();
+    app.run_on_main_thread(move || hide(&ui_app))?;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        if let Some(target) = target {
+            if let Err(err) = platform::focus_window(target) {
+                tracing::debug!("还原焦点失败：{err}");
+            }
+        }
+        std::thread::sleep(Duration::from_millis(70));
+        if let Err(err) = platform::send_paste() {
+            tracing::warn!("模拟粘贴失败：{err}");
+        }
+    });
+    Ok(())
+}
+
+/// 只复制变换结果 / 生成器文本到剪贴板，不触发自动粘贴。
+pub fn copy_text(app: &AppHandle, text: String, touch: Option<i64>) -> AppResult<()> {
+    let payload = platform::ClipboardPayload::Text {
+        text,
+        html: None,
+        rtf: None,
+    };
+    super::write_own(app, &payload, touch)
+}
+
+fn trigger_paste_to_previous(app: &AppHandle) -> AppResult<()> {
+    let target = *PREVIOUS.lock();
+    let ui_app = app.clone();
+    app.run_on_main_thread(move || hide(&ui_app))?;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        if let Some(target) = target {
+            if let Err(err) = platform::focus_window(target) {
+                tracing::debug!("还原焦点失败：{err}");
+            }
+        }
+        std::thread::sleep(Duration::from_millis(70));
+        if let Err(err) = platform::send_paste() {
+            tracing::warn!("模拟粘贴失败：{err}");
+        }
+    });
+    Ok(())
+}
+
+/// 导出文件落盘到应用数据目录（严格跟随配置的数据目录，不写系统盘临时目录）。
+fn yab_export_dir(app: &AppHandle) -> AppResult<std::path::PathBuf> {
+    let dir = state(app).paths.abs("yab-exports");
+    std::fs::create_dir_all(&dir)?;
+    prune_export_dir(&dir, 40);
+    Ok(dir)
+}
+
+fn prune_export_dir(dir: &std::path::Path, max_keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            Some((mtime, e.path()))
+        })
+        .collect();
+    if entries.len() <= max_keep {
+        return;
+    }
+    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in entries.into_iter().skip(max_keep) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn sanitize_filename_stem(raw: &str, fallback: &str) -> String {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut out = String::new();
+    let mut prev_space = false;
+    for ch in first_line.chars() {
+        if out.chars().count() >= 28 {
+            break;
+        }
+        if ch.is_control()
+            || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        {
+            if !prev_space && !out.is_empty() {
+                out.push('-');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        out.push(ch);
+        prev_space = false;
+    }
+    let cleaned = out.trim_matches(|c: char| c == ' ' || c == '.' || c == '-');
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+fn detect_text_ext(text: &str) -> &'static str {
+    let trimmed = text.trim();
+    if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+    {
+        if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
+            return "json";
+        }
+    }
+    let lower_head: String = trimmed.chars().take(16).collect::<String>().to_ascii_lowercase();
+    if lower_head.starts_with("<svg") {
+        return "svg";
+    }
+    if lower_head.starts_with("<!doctype html") || lower_head.starts_with("<html") {
+        return "html";
+    }
+    "txt"
+}
+
+/// 将任意剪贴板条目落盘为干净文件并通过 CF_HDROP 写入剪贴板（资源管理器直接粘贴成文件）。
+pub fn paste_as_file(app: &AppHandle, id: i64, copy_only: bool) -> AppResult<String> {
+    let st = state(app);
+    let detail = st.db.with(|c| super::repo::get_detail(c, id))?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+
+    let (files, display_name): (Vec<std::path::PathBuf>, String) = match detail.item.kind.as_str() {
+        "files" => {
+            let existing: Vec<std::path::PathBuf> = detail
+                .item
+                .files
+                .iter()
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.exists())
+                .collect();
+            if existing.is_empty() {
+                return Err(crate::error::AppError::msg("原文件已不存在"));
+            }
+            let first = existing[0]
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file")
+                .to_string();
+            (existing, first)
+        }
+        "image" => {
+            let rel = detail
+                .item
+                .file_path
+                .as_deref()
+                .ok_or_else(|| crate::error::AppError::msg("图片文件不存在"))?;
+            let src = st.paths.abs(rel);
+            let ext = src
+                .extension()
+                .and_then(|e| e.to_str())
+                .filter(|e| !e.is_empty())
+                .unwrap_or("png")
+                .to_ascii_lowercase();
+            let dir = yab_export_dir(app)?;
+            let name = format!("image-{stamp}.{ext}");
+            let dest = dir.join(&name);
+            std::fs::copy(&src, &dest)?;
+            (vec![dest], name)
+        }
+        "link" => {
+            let url = detail.content_text.unwrap_or_default().trim().to_string();
+            let stem_src = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"))
+                .unwrap_or(&url);
+            let stem = sanitize_filename_stem(stem_src, "link");
+            let dir = yab_export_dir(app)?;
+            let name = format!("{stem}-{stamp}.url");
+            let dest = dir.join(&name);
+            std::fs::write(&dest, format!("[InternetShortcut]\r\nURL={url}\r\n"))?;
+            (vec![dest], name)
+        }
+        _ => {
+            let text = detail.content_text.unwrap_or_default();
+            let ext = detect_text_ext(&text);
+            let stem = sanitize_filename_stem(&text, "clip");
+            let dir = yab_export_dir(app)?;
+            let name = format!("{stem}-{stamp}.{ext}");
+            let dest = dir.join(&name);
+            std::fs::write(&dest, text.as_bytes())?;
+            (vec![dest], name)
+        }
+    };
+
+    let payload = platform::ClipboardPayload::Files(files);
+    super::write_own(app, &payload, Some(id))?;
+    if !copy_only {
+        trigger_paste_to_previous(app)?;
+    }
+    Ok(display_name)
+}
+
+/// 原生图片格式转换 / 缩放：`format` 支持 `"jpeg"` | `"png"` | `"half"`。
+/// 当 `as_file = true`（目标应用是资源管理器）时写入导出文件并走 `Files` 剪贴板格式。
+pub fn convert_image(
+    app: &AppHandle,
+    id: i64,
+    format: &str,
+    copy_only: bool,
+    as_file: bool,
+) -> AppResult<(u32, u32)> {
+    let st = state(app);
+    let detail = st.db.with(|c| super::repo::get_detail(c, id))?;
+    if detail.item.kind != "image" {
+        return Err(crate::error::AppError::msg("仅支持图片条目"));
+    }
+    let rel = detail
+        .item
+        .file_path
+        .as_deref()
+        .ok_or_else(|| crate::error::AppError::msg("图片文件不存在"))?;
+    let src = st.paths.abs(rel);
+    let rgba = crate::imaging::load(&src)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+
+    let (payload, out_dims): (platform::ClipboardPayload, (u32, u32)) = match format {
+        "jpeg" => {
+            let mut flat = rgba.clone();
+            for px in flat.pixels_mut() {
+                let a = u16::from(px[3]);
+                if a < 255 {
+                    let inv = 255 - a;
+                    px[0] = ((u16::from(px[0]) * a + 255 * inv) / 255) as u8;
+                    px[1] = ((u16::from(px[1]) * a + 255 * inv) / 255) as u8;
+                    px[2] = ((u16::from(px[2]) * a + 255 * inv) / 255) as u8;
+                    px[3] = 255;
+                }
+            }
+            let dims = flat.dimensions();
+            let jpg = crate::imaging::encode_jpeg(&flat, 90)?;
+            let dir = yab_export_dir(app)?;
+            let dest = dir.join(format!("image-{stamp}.jpg"));
+            std::fs::write(&dest, &jpg)?;
+            let payload = if as_file {
+                platform::ClipboardPayload::Files(vec![dest])
+            } else {
+                platform::ClipboardPayload::Image {
+                    image: flat,
+                    png: None,
+                }
+            };
+            (payload, dims)
+        }
+        "png" => {
+            let dims = rgba.dimensions();
+            let png = crate::imaging::encode_png(&rgba)?;
+            let payload = if as_file {
+                let dir = yab_export_dir(app)?;
+                let dest = dir.join(format!("image-{stamp}.png"));
+                std::fs::write(&dest, &png)?;
+                platform::ClipboardPayload::Files(vec![dest])
+            } else {
+                platform::ClipboardPayload::Image {
+                    image: rgba,
+                    png: Some(png),
+                }
+            };
+            (payload, dims)
+        }
+        "half" => {
+            let nw = (rgba.width() / 2).max(1);
+            let nh = (rgba.height() / 2).max(1);
+            let resized =
+                image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Lanczos3);
+            let dims = resized.dimensions();
+            let png = crate::imaging::encode_png(&resized)?;
+            let payload = if as_file {
+                let dir = yab_export_dir(app)?;
+                let dest = dir.join(format!("image-{stamp}-50pct.png"));
+                std::fs::write(&dest, &png)?;
+                platform::ClipboardPayload::Files(vec![dest])
+            } else {
+                platform::ClipboardPayload::Image {
+                    image: resized,
+                    png: Some(png),
+                }
+            };
+            (payload, dims)
+        }
+        other => {
+            return Err(crate::error::AppError::msg(format!(
+                "不支持的图片转换格式：{other}"
+            )));
+        }
+    };
+
+    super::write_own(app, &payload, Some(id))?;
+    if !copy_only {
+        trigger_paste_to_previous(app)?;
+    }
+    Ok(out_dims)
+}
+
 /// 拖卡片结束（系统原生拖拽，macOS）：`accepted` 有程序收下了，`inside` 松手时还在面板里
 #[cfg(target_os = "macos")]
 #[derive(Clone, serde::Serialize)]
@@ -555,4 +1210,77 @@ fn drag_copy(src: &std::path::Path, index: usize) -> Option<std::path::PathBuf> 
     let dest = dir.join(name);
     std::fs::copy(src, &dest).ok()?;
     Some(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yab_panel_opens_below_caret_when_room_fits() {
+        let wa = PhysicalRect::new(0, 0, 1920, 1040);
+        let caret = PhysicalRect::new(400, 200, 2, 20);
+        let (rect, above, log_h) = place_yab_panel(YAB_COL_WIDTH, YAB_PANEL_HEIGHT, caret, wa, 1.0);
+        assert!(!above);
+        assert_eq!(rect.x, 400 - 24);
+        assert_eq!(rect.y, 220 + 8);
+        assert_eq!(rect.width, 360);
+        assert_eq!(rect.height, 476);
+        assert_eq!(log_h, 476.0);
+    }
+
+    #[test]
+    fn yab_panel_flips_above_caret_near_bottom() {
+        let wa = PhysicalRect::new(0, 0, 1920, 1040);
+        let caret = PhysicalRect::new(500, 800, 2, 20);
+        let (rect, above, _) = place_yab_panel(YAB_COL_WIDTH, YAB_PANEL_HEIGHT, caret, wa, 1.0);
+        assert!(above);
+        assert_eq!(rect.bottom(), 800 - 8);
+        assert_eq!(rect.height, 476);
+    }
+
+    #[test]
+    fn yab_panel_resize_keeps_y_and_clamps_right_edge() {
+        let wa = PhysicalRect::new(0, 0, 1440, 900);
+        let cur = PhysicalRect::new(1000, 200, 360, 476);
+        let resized = resize_yab_panel(cur, 720.0, wa, 1.0);
+        assert_eq!(resized.y, 200);
+        assert_eq!(resized.height, 476);
+        assert_eq!(resized.width, 720);
+        assert_eq!(resized.right(), 1440 - 12);
+    }
+
+    #[test]
+    fn target_app_classification_covers_explorer_and_editors() {
+        let mk = |name: &str, exe: &str| platform::AppInfo {
+            name: name.into(),
+            exe_path: Some(std::path::PathBuf::from(exe)),
+        };
+        assert_eq!(
+            classify_target_app(Some(&mk("File Explorer", r"C:\Windows\explorer.exe"))),
+            "explorer"
+        );
+        assert_eq!(
+            classify_target_app(Some(&mk("Windows Terminal", r"C:\Apps\WindowsTerminal.exe"))),
+            "terminal"
+        );
+        assert_eq!(
+            classify_target_app(Some(&mk("Chrome", r"C:\Apps\chrome.exe"))),
+            "browser"
+        );
+        assert_eq!(
+            classify_target_app(Some(&mk("VS Code", r"C:\Apps\Code.exe"))),
+            "editor"
+        );
+        assert_eq!(classify_target_app(None), "other");
+    }
+
+    #[test]
+    fn filename_stem_and_ext_detection_are_safe() {
+        assert_eq!(sanitize_filename_stem("hello: world? /foo*", "clip"), "hello-world-foo");
+        assert_eq!(sanitize_filename_stem("   \n  ", "clip"), "clip");
+        assert_eq!(detect_text_ext(r#"{"a": 1}"#), "json");
+        assert_eq!(detect_text_ext("<html><body>hi</body></html>"), "html");
+        assert_eq!(detect_text_ext("plain text"), "txt");
+    }
 }

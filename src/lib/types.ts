@@ -108,7 +108,7 @@ export interface Settings {
   ai: AiSettings;
   clipboard: {
     enabled: boolean;
-    panelStyle: 'bottom' | 'vertical';
+    panelStyle: 'bottom' | 'yabbistir' | 'vertical';
     /** 面板毛玻璃 */
     panelBlur: boolean;
     /** 底部样式贴边：直角、紧贴屏幕底部 */

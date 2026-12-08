@@ -74,7 +74,7 @@ pub fn open(app: &AppHandle, tmp: PathBuf, format: RecordFormat, stats: Stats) {
         let window = match ui.get_webview_window(WINDOW) {
             Some(w) => w,
             None => match wm::framed_builder(&ui, WINDOW)
-                .title(crate::i18n::localize("剪辑录制 - DATO OCR"))
+                .title(crate::i18n::localize("剪辑录制 - ClipFlow"))
                 .resizable(true)
                 .transparent(true)
                 .shadow(true)

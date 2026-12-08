@@ -1,18 +1,17 @@
 <p align="center">
-  <img src="docs/readme/hero.png" alt="DATO OCR —— 截图、识字、翻译、剪贴板，一个小工具，一气呵成" width="100%">
+  <img src="docs/readme/hero.png" alt="ClipFlow —— 键盘优先剪贴板、截图、识字、翻译，一气呵成" width="100%">
 </p>
 
 <p align="center">
-  <b>简体中文</b> · <a href="README.en.md">English</a>
+  <b>ClipFlow</b> · <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Chenfugui69/DATO-OCR/releases/latest"><b>下载最新版</b></a>
-  &nbsp;·&nbsp; Windows 10 / 11 &nbsp;·&nbsp; macOS 13+（Apple 芯片）&nbsp;·&nbsp; 免费
+  <a href="https://github.com/hoangmaituan882-hue/ClipFlow/releases/latest"><b>下载最新版</b></a>
+  &nbsp;·&nbsp; Windows 10 / 11 &nbsp;·&nbsp; macOS 13+（Apple 芯片）&nbsp;·&nbsp; GPL-3.0 开源
 </p>
 
-看到一段想留下的内容，通常要走四步：截下来、把字认出来、翻译一下、再贴到别处。
-DATO OCR 把这四步做成了一个工具：按一个键开始，结果直接在剪贴板里。
+**ClipFlow** 是基于 [DATO-OCR](https://github.com/Chenfugui69/DATO-OCR) 深度定制并融合 [yabbistir](https://github.com/berkaygkc/yabbistir) 键盘优先剪贴板体验的桌面效率工具：集成 **光标下方多列剪贴板（含 Apple Fluid Interfaces 可打断物理弹簧动效）**、截图、离线 OCR 识字、划词与原位翻译及本地 AI 助手。
 
 ---
 

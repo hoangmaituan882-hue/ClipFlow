@@ -167,6 +167,18 @@ pub fn editable_at(x: i32, y: i32) -> Option<bool> {
     }
 }
 
+/// 当前正在打字的文本插入符号（光标）在屏幕上的矩形（物理像素）。拿不到返回 None
+pub fn caret_rect() -> Option<PhysicalRect> {
+    #[cfg(windows)]
+    {
+        sys::elements::caret_rect()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// 现在选中的字在屏幕上的位置（划词按钮"跟着文段"用）。macOS 的划词监听自己就带着它，这里只有 Windows 要问
 pub fn selection_text_bounds(x: i32, y: i32) -> Option<TextBounds> {
     #[cfg(windows)]

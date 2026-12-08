@@ -160,9 +160,9 @@ export function SettingsPage({ section }: { section: string | null }) {
   const changeDataDir = async (toDefault: boolean) => {
     const dir = toDefault ? null : await system.pickDirectory().catch(() => null);
     if (!toDefault && !dir) return;
-    const shown = toDefault ? (info.data?.defaultDataDir ?? '') : `${dir!.replace(/[\\/]+$/, '')}${isMac ? '/' : '\\'}DATO OCR`;
+    const shown = toDefault ? (info.data?.defaultDataDir ?? '') : `${dir!.replace(/[\\/]+$/, '')}${isMac ? '/' : '\\'}ClipFlow`;
     const ok = await confirmDialog({
-      title: t('settings.storage.moveTitle', { path: /[\\/]DATO OCR$/.test(dir ?? '') ? dir : shown }),
+      title: t('settings.storage.moveTitle', { path: /[\\/]ClipFlow$/.test(dir ?? '') ? dir : shown }),
       body: t('settings.storage.moveBody'),
       confirmLabel: t('settings.storage.moveConfirm'),
     });
@@ -639,6 +639,7 @@ export function SettingsPage({ section }: { section: string | null }) {
                 value={cb.panelStyle}
                 options={[
                   { value: 'bottom', label: t('settings.clipboard.bottom') },
+                  { value: 'yabbistir', label: t('settings.clipboard.yabbistir') },
                   { value: 'vertical', label: t('settings.clipboard.vertical') },
                 ]}
                 onChange={(v) => set((d) => void (d.clipboard.panelStyle = v))}
@@ -660,13 +661,15 @@ export function SettingsPage({ section }: { section: string | null }) {
             <Row title={t('settings.clipboard.animation')} desc={t('settings.clipboard.animationDesc')}>
               <Switch checked={cb.panelAnimation} onChange={(v) => set((d) => void (d.clipboard.panelAnimation = v))} />
             </Row>
-            <Row title={t('settings.clipboard.peekSize')} desc={t('settings.clipboard.peekSizeDesc')}>
-              <Segmented
-                value={cb.peekSize ?? 'medium'}
-                options={(['small', 'medium', 'large'] as const).map((v) => ({ value: v, label: t(`settings.clipboard.size.${v}`) }))}
-                onChange={(v) => set((d) => void (d.clipboard.peekSize = v))}
-              />
-            </Row>
+            {cb.panelStyle !== 'yabbistir' && (
+              <Row title={t('settings.clipboard.peekSize')} desc={t('settings.clipboard.peekSizeDesc')}>
+                <Segmented
+                  value={cb.peekSize ?? 'medium'}
+                  options={(['small', 'medium', 'large'] as const).map((v) => ({ value: v, label: t(`settings.clipboard.size.${v}`) }))}
+                  onChange={(v) => set((d) => void (d.clipboard.peekSize = v))}
+                />
+              </Row>
+            )}
             {cb.panelStyle === 'bottom' && (
               <Row title={t('settings.clipboard.scrollFeel')} desc={t('settings.clipboard.scrollFeelDesc')}>
                 <Segmented
@@ -979,7 +982,7 @@ export function SettingsPage({ section }: { section: string | null }) {
               />
             </Row>
             <Row title={t('update.github')} desc={t('update.githubDesc')}>
-              <Button size="sm" onClick={() => void system.openUrl('https://github.com/Chenfugui69/DATO-OCR').catch(notify.error)}>
+              <Button size="sm" onClick={() => void system.openUrl('https://github.com/hoangmaituan882-hue/ClipFlow').catch(notify.error)}>
                 <ExternalLink size={14} strokeWidth={1.75} />
                 {t('update.githubOpen')}
               </Button>
@@ -992,7 +995,7 @@ export function SettingsPage({ section }: { section: string | null }) {
                 <BrandMark size={38} />
               </span>
               <div>
-                <div style={{ font: 'var(--cn-text-title-2)' }}>DATO OCR</div>
+                <div style={{ font: 'var(--cn-text-title-2)' }}>ClipFlow</div>
                 <div className="set-row__desc">
                   {t('settings.about.version', { version: info.data?.version ?? '' })} · {t('settings.about.tagline')}
                 </div>
