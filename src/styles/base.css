@@ -64,6 +64,48 @@ button {
   border: none;
   background: none;
   padding: 0;
+  white-space: nowrap;
+}
+
+/* ── 全局排印开关（规则 1–10，渐进增强） ── */
+/* 规则 1：标题均衡折行，不落单字 */
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+/* 规则 2：正文段落与列表项减少行尾孤字 */
+p,
+li,
+dd,
+blockquote,
+figcaption {
+  text-wrap: pretty;
+}
+
+/* 规则 7 & 8：代码、输入框与等宽区域跳过中英自动留空与标点挤压 */
+code,
+pre,
+kbd,
+samp,
+var,
+input,
+textarea,
+select,
+[contenteditable='true'],
+[contenteditable=''],
+.cn-mono,
+.cn-kbd {
+  text-autospace: no-autospace;
+  text-spacing-trim: space-all;
+}
+
+/* 规则 9：仅对已由 BudouX 插入 <wbr> 词边界断点的中文标题启用 keep-all 平衡断行 */
+[data-zh-breaks='true']:lang(zh) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 input,
@@ -90,25 +132,59 @@ img {
   outline-offset: 1px;
 }
 
-/* ── 滚动条：细、圆、悬停才明显 ── */
+/* ── 滚动条：macOS 悬浮胶囊风格（隐藏 Windows 箭头按钮，浅/深色与便签纸面自适应） ── */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: var(--cn-scrollbar-track);
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--cn-fill-secondary);
-  border: 3px solid transparent;
+  background-color: var(--cn-scrollbar-thumb);
+  border: 2px solid transparent;
   background-clip: content-box;
-  border-radius: 10px;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:vertical {
+  min-height: 28px;
+}
+::-webkit-scrollbar-thumb:horizontal {
+  min-width: 28px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background-color: var(--cn-fill);
+  background-color: var(--cn-scrollbar-thumb-hover);
+  border-width: 1px;
+}
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--cn-scrollbar-thumb-active);
+  border-width: 1px;
 }
 ::-webkit-scrollbar-corner {
   background: transparent;
+}
+
+/* 仅在 Firefox 中启用标准滚动条属性，防止 Chromium/WebView2 因 scrollbar-width 回退到 Windows 经典带箭头样式 */
+@-moz-document url-prefix() {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--cn-scrollbar-thumb) var(--cn-scrollbar-track);
+  }
+}
+
+@media (prefers-contrast: more) {
+  ::-webkit-scrollbar {
+    width: 11px;
+    height: 11px;
+  }
+  ::-webkit-scrollbar-thumb {
+    border-width: 1.5px;
+  }
 }
 
 /* ── 玻璃材质（规格 06 §3.2）：同屏最多 3 个，禁止对 blur 做动画 ── */
@@ -177,6 +253,12 @@ img {
   font-variant-numeric: tabular-nums;
 }
 
+/* 规则 3：动态变化数字与表列数字保持等宽；正文保持比例数字 */
+td,
+th,
+time,
+output,
+meter,
 .cn-numeric {
   font-variant-numeric: tabular-nums;
 }
@@ -186,14 +268,86 @@ img {
   cursor: text;
 }
 
+/* 规则 5：弹性子项允许收缩 + 单行省略 */
 .cn-truncate {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+:root {
+  interpolate-size: allow-keywords;
+}
+
+/* ── 背景退场（原理 1d）：弹窗/预览/抽屉打开时背后内容退入自身底色，不露透明空洞、绝不回弹 ── */
+html[data-receded='true'][data-view='main'] body,
+html[data-receded='true'][data-view='ocr'] body,
+html[data-receded='true'][data-view='ai'] body,
+html[data-receded='true'][data-view='editor'] body,
+html[data-receded='true'][data-view='recedit'] body,
+html[data-receded='true'][data-view='notes-manager'] body {
+  background: var(--cn-bg-window);
+}
+.cn-recede-root {
+  transition:
+    transform var(--cn-m-recede-dur) var(--cn-m-ease-recede),
+    filter var(--cn-m-recede-dur) var(--cn-m-ease-recede);
+  transform-origin: center center;
+}
+html[data-receded='true'] .cn-recede-root {
+  transform: scale(var(--cn-m-recede-scale));
+  filter: blur(var(--cn-m-recede-blur));
+}
+/* 独立便签透明浮窗仅退场纸张卡片本身，避免透明外框裁切或露黑边 */
+html[data-view='notes-editor'][data-receded='true'] .cn-recede-root {
+  transform: none;
+  filter: none;
+}
+html[data-view='notes-editor'][data-receded='true'] .hmn-editor-card {
+  transform: scale(var(--cn-m-recede-scale));
+  filter: blur(var(--cn-m-recede-blur));
+  transition:
+    transform var(--cn-m-recede-dur) var(--cn-m-ease-recede),
+    filter var(--cn-m-recede-dur) var(--cn-m-ease-recede);
+}
+
+/* ── 通用展开折叠容器（2g：height / grid-template-rows 平滑联动下方元素） ── */
+.cn-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--cn-m-accordion-close-dur) var(--cn-m-ease-out);
+}
+.cn-collapse[data-open='true'] {
+  grid-template-rows: 1fr;
+  transition-duration: var(--cn-m-accordion-dur);
+}
+.cn-collapse__inner {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(calc(var(--cn-m-accordion-offset) * -1));
+  transition:
+    opacity 110ms var(--cn-m-ease-exit) 0ms,
+    transform var(--cn-m-accordion-close-dur) var(--cn-m-ease-out) 0ms;
+}
+.cn-collapse[data-open='true'] > .cn-collapse__inner {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity calc(var(--cn-m-accordion-dur) * 0.65) var(--cn-m-ease-out) var(--cn-m-accordion-lag),
+    transform var(--cn-m-accordion-dur) var(--cn-m-ease-out) var(--cn-m-accordion-lag);
+}
+
+/* ── 通用入场关键帧 ── */
 @keyframes cn-fade-in {
   from {
+    opacity: 0;
+  }
+}
+
+@keyframes cn-fade-out {
+  to {
     opacity: 0;
   }
 }
@@ -201,7 +355,13 @@ img {
 @keyframes cn-rise-in {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(var(--cn-m-list-offset));
+  }
+}
+
+@keyframes cn-rise-transform {
+  from {
+    transform: translateY(var(--cn-m-list-offset));
   }
 }
 
@@ -228,18 +388,173 @@ img {
   }
 }
 
-/* 尊重"减少动画"（规格 06 §2.6 第 7 条）。系统设置和用户设置都会落到 data-reduced-motion */
+/* 尊重"减少动画"（原则 3）：关闭一切挤压、位移、错峰与弹簧回弹；只保留轻柔透明度过渡，布局变化瞬时完成 */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
+  :root {
+    --cn-ease-spring: ease-out !important;
+    --cn-m-menu-squash-x: 1 !important;
+    --cn-m-menu-squash-y: 1 !important;
+    --cn-m-menu-offset: 0px !important;
+    --cn-m-menu-curve: ease-out !important;
+    --cn-m-menu-dur: 120ms !important;
+    --cn-m-menu-op-dur: 120ms !important;
+    --cn-m-menu-content-lag: 0ms !important;
+
+    --cn-m-submenu-squash-x: 1 !important;
+    --cn-m-submenu-squash-y: 1 !important;
+    --cn-m-submenu-offset: 0px !important;
+    --cn-m-submenu-curve: ease-out !important;
+    --cn-m-submenu-dur: 120ms !important;
+    --cn-m-submenu-op-dur: 120ms !important;
+
+    --cn-m-panel-scale: 1 !important;
+    --cn-m-panel-offset: 0px !important;
+    --cn-m-panel-curve: ease-out !important;
+    --cn-m-panel-dur: 120ms !important;
+    --cn-m-panel-op-dur: 120ms !important;
+
+    --cn-m-preview-scale: 1 !important;
+    --cn-m-preview-curve: ease-out !important;
+    --cn-m-preview-dur: 120ms !important;
+    --cn-m-preview-op-dur: 120ms !important;
+    --cn-m-preview-btn-lag: 0ms !important;
+    --cn-m-preview-btn-dur: 120ms !important;
+    --cn-m-preview-btn-curve: ease-out !important;
+
+    --cn-m-toolbar-slide: 0px !important;
+    --cn-m-toolbar-content-lag: 0ms !important;
+    --cn-m-toolbar-btn-lag: 0ms !important;
+    --cn-m-toolbar-settle-dur: 120ms !important;
+    --cn-m-toolbar-widen-dur: 0.01ms !important;
+    --cn-m-toolbar-content-dur: 120ms !important;
+    --cn-m-toolbar-btn-dur: 120ms !important;
+
+    --cn-m-tooltip-offset: 0px !important;
+    --cn-m-tooltip-scale: 1 !important;
+    --cn-m-tooltip-dur: 100ms !important;
+    --cn-m-tooltip-op-dur: 100ms !important;
+
+    --cn-m-accordion-dur: 0.01ms !important;
+    --cn-m-accordion-close-dur: 0.01ms !important;
+    --cn-m-accordion-offset: 0px !important;
+    --cn-m-accordion-lag: 0ms !important;
+
+    --cn-m-list-offset: 0px !important;
+    --cn-m-list-stagger: 0ms !important;
+    --cn-m-list-dur: 120ms !important;
+    --cn-m-list-op-dur: 120ms !important;
+
+    --cn-m-toast-offset: 0px !important;
+    --cn-m-toast-stagger: 0ms !important;
+    --cn-m-toast-curve: ease-out !important;
+    --cn-m-toast-dur: 120ms !important;
+    --cn-m-toast-op-dur: 120ms !important;
+
+    --cn-m-tab-offset: 0px !important;
+    --cn-m-tab-lag: 0ms !important;
+    --cn-m-tab-dur: 120ms !important;
+    --cn-m-tab-op-dur: 120ms !important;
+    --cn-m-tab-out-dur: 100ms !important;
+    --cn-m-sheet-dur: 120ms !important;
+
+    --cn-m-recede-scale: 1 !important;
+    --cn-m-recede-blur: 0px !important;
+    --cn-m-recede-dur: 0.01ms !important;
+  }
+  .cn-collapse {
     transition-duration: 0.01ms !important;
   }
+  .cn-collapse__inner {
+    transform: none !important;
+    transition: opacity 100ms ease-out !important;
+  }
+  html[data-receded='true'] .cn-recede-root,
+  html[data-view='notes-editor'][data-receded='true'] .hmn-editor-card {
+    transform: none !important;
+    filter: none !important;
+  }
 }
-[data-reduced-motion='true'] *,
-[data-reduced-motion='true'] *::before,
-[data-reduced-motion='true'] *::after {
-  animation-duration: 0.01ms !important;
+
+[data-reduced-motion='true'] {
+  --cn-ease-spring: ease-out !important;
+  --cn-m-menu-squash-x: 1 !important;
+  --cn-m-menu-squash-y: 1 !important;
+  --cn-m-menu-offset: 0px !important;
+  --cn-m-menu-curve: ease-out !important;
+  --cn-m-menu-dur: 120ms !important;
+  --cn-m-menu-op-dur: 120ms !important;
+  --cn-m-menu-content-lag: 0ms !important;
+
+  --cn-m-submenu-squash-x: 1 !important;
+  --cn-m-submenu-squash-y: 1 !important;
+  --cn-m-submenu-offset: 0px !important;
+  --cn-m-submenu-curve: ease-out !important;
+  --cn-m-submenu-dur: 120ms !important;
+  --cn-m-submenu-op-dur: 120ms !important;
+
+  --cn-m-panel-scale: 1 !important;
+  --cn-m-panel-offset: 0px !important;
+  --cn-m-panel-curve: ease-out !important;
+  --cn-m-panel-dur: 120ms !important;
+  --cn-m-panel-op-dur: 120ms !important;
+
+  --cn-m-preview-scale: 1 !important;
+  --cn-m-preview-curve: ease-out !important;
+  --cn-m-preview-dur: 120ms !important;
+  --cn-m-preview-op-dur: 120ms !important;
+  --cn-m-preview-btn-lag: 0ms !important;
+  --cn-m-preview-btn-dur: 120ms !important;
+  --cn-m-preview-btn-curve: ease-out !important;
+
+  --cn-m-toolbar-slide: 0px !important;
+  --cn-m-toolbar-content-lag: 0ms !important;
+  --cn-m-toolbar-btn-lag: 0ms !important;
+  --cn-m-toolbar-settle-dur: 120ms !important;
+  --cn-m-toolbar-widen-dur: 0.01ms !important;
+  --cn-m-toolbar-content-dur: 120ms !important;
+  --cn-m-toolbar-btn-dur: 120ms !important;
+
+  --cn-m-tooltip-offset: 0px !important;
+  --cn-m-tooltip-scale: 1 !important;
+  --cn-m-tooltip-dur: 100ms !important;
+  --cn-m-tooltip-op-dur: 100ms !important;
+
+  --cn-m-accordion-dur: 0.01ms !important;
+  --cn-m-accordion-close-dur: 0.01ms !important;
+  --cn-m-accordion-offset: 0px !important;
+  --cn-m-accordion-lag: 0ms !important;
+
+  --cn-m-list-offset: 0px !important;
+  --cn-m-list-stagger: 0ms !important;
+  --cn-m-list-dur: 120ms !important;
+  --cn-m-list-op-dur: 120ms !important;
+
+  --cn-m-toast-offset: 0px !important;
+  --cn-m-toast-stagger: 0ms !important;
+  --cn-m-toast-curve: ease-out !important;
+  --cn-m-toast-dur: 120ms !important;
+  --cn-m-toast-op-dur: 120ms !important;
+
+  --cn-m-tab-offset: 0px !important;
+  --cn-m-tab-lag: 0ms !important;
+  --cn-m-tab-dur: 120ms !important;
+  --cn-m-tab-op-dur: 120ms !important;
+  --cn-m-tab-out-dur: 100ms !important;
+  --cn-m-sheet-dur: 120ms !important;
+
+  --cn-m-recede-scale: 1 !important;
+  --cn-m-recede-blur: 0px !important;
+  --cn-m-recede-dur: 0.01ms !important;
+}
+[data-reduced-motion='true'] .cn-collapse {
   transition-duration: 0.01ms !important;
+}
+[data-reduced-motion='true'] .cn-collapse__inner {
+  transform: none !important;
+  transition: opacity 100ms ease-out !important;
+}
+[data-reduced-motion='true'][data-receded='true'] .cn-recede-root,
+[data-reduced-motion='true'][data-view='notes-editor'][data-receded='true'] .hmn-editor-card {
+  transform: none !important;
+  filter: none !important;
 }

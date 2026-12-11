@@ -3,6 +3,8 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ZhHeading } from '@/lib/typography';
+
 /** 设置页现在显示哪个分类（左边栏选的）；null = 全部显示 */
 export const SettingsSectionContext = createContext<string | null>(null);
 
@@ -24,7 +26,7 @@ export function Group({ id, title, children, note }: { id: string; title: string
   const shown = !current && sectionName !== title ? `${sectionName} · ${title}` : title;
   return (
     <section className="set-group" id={`set-${id}`} data-section={section} data-search={`${sectionName} ${title}`}>
-      {showTitle && <h2 className="set-group__title">{shown}</h2>}
+      {showTitle && <ZhHeading as="h2" className="set-group__title">{shown}</ZhHeading>}
       <div className="set-card">{children}</div>
       {note && <p className="set-note">{note}</p>}
     </section>

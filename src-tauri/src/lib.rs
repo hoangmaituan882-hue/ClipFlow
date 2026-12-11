@@ -26,6 +26,8 @@ mod i18n_en;
 mod i18n_tw;
 mod image_store;
 mod imaging;
+mod input_stats;
+mod island;
 mod library;
 mod lifecycle;
 mod logging;
@@ -404,6 +406,7 @@ pub fn run() {
             commands::library::ocr_rerun,
             commands::library::ocr_save_text,
             commands::library::ocr_status,
+            commands::library::ocr_siliconflow_probe,
             commands::library::ocr_paddle_install,
             commands::library::ocr_paddle_remove,
             commands::library::ocr_latex_install,
@@ -414,6 +417,7 @@ pub fn run() {
             commands::library::ocr_from_clip,
             commands::tools::translate_text,
             commands::tools::translate_providers,
+            commands::tools::translate_probe,
             commands::tools::translate_detect,
             commands::tools::translate_popup_text,
             commands::tools::translate_popup_input,
@@ -500,6 +504,63 @@ pub fn run() {
             commands::notes::notes_deck_set_dock_y,
             commands::notes::notes_export,
             commands::notes::notes_import,
+            commands::notes::notes_triggers_list,
+            commands::notes::notes_triggers_sync,
+            commands::notes::notes_trigger_action,
+            commands::notes::notes_known_apps,
+            commands::notes::notes_save_image_files,
+            commands::notes::notes_save_image_bytes,
+            commands::notes::notes_pick_images,
+            commands::notes::notes_delete_image,
+            commands::notes::notes_copy_image,
+            commands::notes::notes_drop_paste_image,
+            commands::notes::notes_save_audio_bytes,
+            commands::notes::notes_delete_audio,
+            commands::notes::notes_transcribe_audio,
+            commands::notes::notes_polish_transcript,
+            commands::input_stats::input_stats_report,
+            commands::input_stats::input_stats_today,
+            commands::input_stats::input_stats_clear,
+            commands::input_stats::input_stats_known_apps,
+            commands::input_stats::input_stats_export,
+            commands::input_stats::input_stats_hardware,
+            commands::island::island_set_region,
+            commands::island::island_media_get,
+            commands::island::island_media_art,
+            commands::island::island_media_control,
+            commands::island::island_audio_levels_watch,
+            commands::island::island_system_get,
+            commands::island::island_system_watch,
+            commands::island::island_volume_set,
+            commands::island::island_set_focusable,
+            commands::island::island_set_idle_memory,
+            commands::island::island_lyrics_get,
+            commands::island::island_copy_files,
+            commands::island::island_mic_mute_set,
+            commands::island::island_keep_awake_set,
+            commands::island::island_zip_files,
+            commands::island::island_reveal_file,
+            commands::island::island_pin_file,
+            commands::island::island_ocr_file,
+            commands::island::island_weather_get,
+            commands::island::island_weather_search_city,
+            commands::island::island_controls_get,
+            commands::island::island_wifi_set,
+            commands::island::island_wifi_list,
+            commands::island::island_wifi_scan,
+            commands::island::island_wifi_connect,
+            commands::island::island_wifi_disconnect,
+            commands::island::island_wifi_forget,
+            commands::island::island_bluetooth_set,
+            commands::island::island_bluetooth_list,
+            commands::island::island_bluetooth_connect,
+            commands::island::island_dnd_set,
+            commands::island::island_brightness_set,
+            commands::island::island_open_system_page,
+            commands::island::island_mixer_list,
+            commands::island::island_mixer_set,
+            commands::island::island_mixer_reset,
+            commands::island::island_mixer_watch,
         ]);
 
     // 这是 windows_subsystem = "windows" 的 GUI 进程，没有控制台，panic 信息进虚空。
@@ -611,6 +672,9 @@ fn on_ready(app: &AppHandle) {
     lifecycle::start(app);
     translate::selection::reconfigure(app);
     notes::reconfigure(app);
+    notes::triggers::start(app);
+    island::reconfigure(app);
+    input_stats::start(app);
     clipboard::start(app);
     sync::start(app);
     otp::start(app);
@@ -678,10 +742,13 @@ fn on_system_event(event: SystemEvent) {
                 tracing::info!("系统从睡眠中唤醒");
                 // 睡了一觉，邮箱那条连接多半已经断了：关掉让它马上重连，别等到超时
                 otp::mail::kick();
+                // 清理休眠前遗留的键盘按住态，避免唤醒后出现假修饰键组合
+                input_stats::on_system_resume();
             }
             if event == SystemEvent::DisplayChanged {
                 schedule_overlay_prewarm(app);
                 notes::reposition_deck(app);
+                island::reposition(app);
             }
         }
         SystemEvent::ThemeChanged => {
@@ -770,6 +837,9 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         if label.starts_with(pin::LABEL_PREFIX) {
             pin::close(window.app_handle(), label);
         }
+        if label.starts_with(notes::EDITOR_PREFIX) {
+            notes::on_editor_destroyed(window.app_handle(), label);
+        }
     }
 }
 
@@ -783,6 +853,9 @@ fn shutdown(app: &AppHandle) {
     if DONE.swap(true, Ordering::SeqCst) {
         return;
     }
+    input_stats::shutdown(app);
+    island::mixer::pause_watch();
+    island::osd_suppress::stop();
     if let Some(st) = app.try_state::<AppState>() {
         // 退出时必须杀掉识字子进程，防止残留
         st.ocr.shutdown();

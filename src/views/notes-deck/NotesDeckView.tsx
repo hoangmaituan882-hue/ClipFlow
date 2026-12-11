@@ -1,6 +1,10 @@
-// Hold My Notes 1:1 多边吸附便签牌组视图（支持右侧 / 左侧 / 底部三边吸附 + 待办进度 + 一键完成 + 撕离桌面小组件）。
+// Hold My Notes 1:1 真实物理弹簧多边吸附便签牌组视图
+// - State 01: 12pt 全圆角悬浮细药丸（或 Stack 叠层便签栈）
+// - State 02: 鼠标触边后 45ms 级联扇开「放大形态选项卡」（~38–42px 露出虚线撕纸边 + 放射状手叠倾角 + 底部卡片居上）；鼠标静止不误触展开正文
+// - State 03: 移动滑过任意选项卡时，该卡片立刻置顶并基于胡克定律真实弹簧滑出，其余选项卡同步向边缘收缩为 25px 窄标签让出视觉焦点
 
 import '../notes/notes-fonts.css';
+import '../notes/note-voice.css';
 import './notes-deck.css';
 
 import {
@@ -8,6 +12,7 @@ import {
   ArrowLeftToLine,
   ArrowRightToLine,
   Check,
+  Image as ImageIcon,
   Plus,
 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -18,29 +23,78 @@ import { notes } from '@/lib/ipc';
 import { useSettingsStore } from '@/lib/settings';
 import type {
   DeckDockHoverPayload,
+  KnownAppEntry,
   LogicalRect,
   NoteColor,
   NoteDockEdge,
   NoteDockStyle,
   NoteItem,
+  NoteTrigger,
 } from '@/lib/types';
 
-import { formatCompactPreview, parseTodoStats } from '../notes/noteMarkdown';
+import { NoteLivingPreview } from '../notes/NoteLivingPreview';
+import { formatAudioDuration, splitNoteBodyAndAudio } from '../notes/noteAudio';
+import { extractNoteImages } from '../notes/noteImages';
+import { parseTodoStats, toggleTodoLine } from '../notes/noteMarkdown';
+import { playNoteReminderChime } from '../notes/noteSound';
 import { formatTabLabel, noteBodySizePx, noteBodyWeight, paletteOf, resolveNoteFont } from '../notes/noteTheme';
+import {
+  extractNoteTriggerSpecs,
+  formatCountdownDigits,
+  formatOverdueElapsed,
+} from '../notes/noteTriggers';
 
 const DECK_WIDTH = 300;
 const DECK_BOTTOM_HEIGHT = 276;
-const CARD_WIDTH = 248;
-const CARD_HEIGHT = 192;
-const TAB_EXPOSED = 40;
+const CARD_WIDTH = 240;
+const CARD_HEIGHT = 148;
 const BOTTOM_CARD_WIDTH = 212;
-const BOTTOM_CARD_HEIGHT = 214;
-const BOTTOM_TAB_EXPOSED = 38;
+const BOTTOM_CARD_HEIGHT = 158;
+/** State 02 默认放大选项卡基础露边宽度（完整展示 30px 标签条 + 虚线撕纸边 + 约 8–12px 纸面） */
+const TAB_EXPANDED_BASE = 37;
+/** State 03 某张便签展开时，其余非活跃选项卡向边缘收缩后的精简露边宽度 */
+const TAB_CONTRACTED = 25;
+/** 未处理提醒 7 秒后退回的安静书签半探头宽度（不发光、不闪烁，像抽出半截的书签） */
+const TAB_BOOKMARK_NUDGE = 46;
+/** 展开态 SetWindowRgn 边缘交互条宽度（包住 42px 放大标签 + 倾角余量 + 投影） */
+const EDGE_STRIP_HIT = 58;
 const MAX_VISIBLE_CARDS = 8;
 /** macOS 桌面惯性滑行减速率（r = 0.996 / ms） */
 const MAC_DECEL = 0.996;
+/** 触边扇开后的初始停稳保护窗（ms）：过滤鼠标停靠边缘时的收尾惯性 */
+const FAN_ARRIVAL_GRACE_MS = 130;
+/** 触发从 State 02 放大选项卡进入 State 03 便签展开所需的有效光标位移（px） */
+const FAN_UNLOCK_MOVE_PX = 7;
+const EMPTY_TRIGGERS: NoteTrigger[] = [];
 
 type DeckPhase = 'resting' | 'fanned' | 'peeking';
+
+interface CardSpring {
+  /** 当前从屏幕边缘探出的逻辑像素（-10 隐藏，25 收缩标签，37–42 放大标签，240/158 完整展开） */
+  x: number;
+  vx: number;
+  /** 当前纸张倾角（deg） */
+  rot: number;
+  vrot: number;
+  /** 当前不透明度（0..1） */
+  opacity: number;
+  /** 级联触发时间戳（ms），未到时间前保持原位 */
+  startAt: number;
+  /** 本次目标态对应的弹簧刚度与阻尼 */
+  k: number;
+  c: number;
+}
+
+interface CardTarget {
+  id: string;
+  x: number;
+  rot: number;
+  opacity: number;
+  k: number;
+  c: number;
+  delayMs: number;
+  launching: boolean;
+}
 
 export default function NotesDeckView() {
   const { t } = useTranslation();
@@ -55,27 +109,64 @@ export default function NotesDeckView() {
   const [phase, setPhase] = useState<DeckPhase>('resting');
   const [collapsing, setCollapsing] = useState(false);
   const [peekId, setPeekId] = useState<string | null>(null);
-  const [retreatId, setRetreatId] = useState<string | null>(null);
+  /** 物理位置仍探出超过边缘条（>50px）的卡片集合，用于精确维护 SetWindowRgn 与回收层级 */
+  const [extendedIds, setExtendedIds] = useState<string[]>([]);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
-  const [dragPull, setDragPull] = useState<{ id: string; delta: number } | null>(null);
+  const [dragPull, setDragPull] = useState<{ id: string; outward: number } | null>(null);
   const [dockHover, setDockHover] = useState<DeckDockHoverPayload | null>(null);
   const [pulseColor, setPulseColor] = useState<NoteColor | null>(null);
+  const [triggers, setTriggers] = useState<NoteTrigger[]>([]);
+  const [knownApps, setKnownApps] = useState<KnownAppEntry[]>([]);
+  const [nudge, setNudge] = useState<{ trigger: NoteTrigger; stage: 'full' | 'bookmark' } | null>(null);
+  const [tickerNow, setTickerNow] = useState(() => Date.now());
+  const nudgeTimerRef = useRef<number | null>(null);
+  const nudgeRef = useRef<{ trigger: NoteTrigger; stage: 'full' | 'bookmark' } | null>(null);
+  nudgeRef.current = nudge;
   const [viewport, setViewport] = useState(() => ({
-    w: document.documentElement.clientWidth || window.innerWidth || 300,
+    w: document.documentElement.clientWidth || window.innerWidth || DECK_WIDTH,
     h: document.documentElement.clientHeight || window.innerHeight || 900,
   }));
   const [dockRatio, setDockRatio] = useState<number>(() => settings?.notes?.dockYRatio ?? 0.5);
   const [dragging, setDragging] = useState(false);
 
-  const fannedAtRef = useRef(0);
-  const peekTimerRef = useRef<number | null>(null);
+  const deckStackRef = useRef<HTMLDivElement>(null);
+  const itemsRef = useRef<NoteItem[]>(items);
+  itemsRef.current = items;
+  const cardElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const contentElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const springsRef = useRef<Map<string, CardSpring>>(new Map());
+  const targetsRef = useRef<CardTarget[]>([]);
+  const rafRef = useRef<number | null>(null);
+  const lastFrameRef = useRef(0);
+  const extendedSetRef = useRef<Set<string>>(new Set());
+  const retreatOrderRef = useRef<Map<string, number>>(new Map());
+  const retreatSeqRef = useRef(0);
+  const cascadeEpochRef = useRef(0);
+  const lastAppliedEpochRef = useRef(0);
+  const lastPhaseForDelayRef = useRef<DeckPhase>('resting');
+
+  const fanGateRef = useRef<{
+    openedAt: number;
+    anchorX: number;
+    anchorY: number;
+    hasAnchor: boolean;
+    unlocked: boolean;
+  }>({ openedAt: 0, anchorX: 0, anchorY: 0, hasAnchor: false, unlocked: false });
+
   const collapseTimerRef = useRef<number | null>(null);
   const shrinkRegionTimerRef = useRef<number | null>(null);
-  const retreatTimerRef = useRef<number | null>(null);
   const launchTimerRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const glideRafRef = useRef<number | null>(null);
+  const pillDragRafRef = useRef<number | null>(null);
+  const pendingDockRatioRef = useRef<number | null>(null);
   const lastRectsSigRef = useRef('');
+  const peekIdRef = useRef<string | null>(null);
+  peekIdRef.current = peekId;
+  const phaseRef = useRef<DeckPhase>('resting');
+  phaseRef.current = phase;
+  const edgeRef = useRef<NoteDockEdge>(edge);
+  edgeRef.current = edge;
   const dockRatioRef = useRef(dockRatio);
   dockRatioRef.current = dockRatio;
 
@@ -96,9 +187,6 @@ export default function NotesDeckView() {
     tornOff: boolean;
   } | null>(null);
 
-  const phaseRef = useRef<DeckPhase>('resting');
-  phaseRef.current = phase;
-
   const bodySize = Math.max(13, Math.min(18, noteBodySizePx(settings?.notes?.fontSize) - 2));
   const bodyWeight = noteBodyWeight(settings?.notes?.fontWeight);
 
@@ -108,14 +196,33 @@ export default function NotesDeckView() {
     }
   }, [settings?.notes?.dockYRatio, dragging]);
 
-  // 切换吸附边缘时重置收起态，避免旧边坐标闪一下
+  const stopSpringLoop = useCallback(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    deckStackRef.current?.classList.remove('is-animating');
+  }, []);
+
+  // 切换吸附边缘时彻底重置物理弹簧状态与窗口裁剪签名，杜绝旧朝向残留
   useEffect(() => {
+    stopSpringLoop();
+    springsRef.current.clear();
+    extendedSetRef.current.clear();
+    retreatOrderRef.current.clear();
+    fanGateRef.current = { openedAt: 0, anchorX: 0, anchorY: 0, hasAnchor: false, unlocked: false };
     setPeekId(null);
-    setRetreatId(null);
+    setExtendedIds([]);
     setPhase('resting');
     setCollapsing(false);
     setDockHover(null);
-  }, [edge]);
+    lastRectsSigRef.current = '';
+    const w = document.documentElement.clientWidth || window.innerWidth;
+    const h = document.documentElement.clientHeight || window.innerHeight;
+    if (w > 40 && h > 40) {
+      setViewport({ w, h });
+    }
+  }, [edge, stopSpringLoop]);
 
   const loadActive = useCallback(() => {
     void notes
@@ -126,11 +233,189 @@ export default function NotesDeckView() {
 
   useEffect(() => {
     loadActive();
+    void notes
+      .knownApps(false)
+      .then((list) => setKnownApps(list))
+      .catch(() => undefined);
   }, [loadActive]);
 
   useEvent('notes-changed', () => {
     loadActive();
   });
+
+  const loadTriggers = useCallback(() => {
+    void notes
+      .listTriggers()
+      .then((list) => {
+        setTriggers(list);
+        setNudge((prev) => {
+          if (!prev) return null;
+          const match = list.find((tr) => tr.id === prev.trigger.id);
+          if (!match || match.status !== 'fired') return null;
+          return { ...prev, trigger: match };
+        });
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    loadTriggers();
+  }, [loadTriggers]);
+
+  useEvent('notes-triggers-changed', () => {
+    loadTriggers();
+  });
+
+  const clearNudgeTimer = useCallback(() => {
+    if (nudgeTimerRef.current !== null) {
+      window.clearTimeout(nudgeTimerRef.current);
+      nudgeTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleNudgeBookmark = useCallback(() => {
+    clearNudgeTimer();
+    nudgeTimerRef.current = window.setTimeout(() => {
+      nudgeTimerRef.current = null;
+      setNudge((prev) => (prev ? { ...prev, stage: 'bookmark' } : null));
+    }, 7000);
+  }, [clearNudgeTimer]);
+
+  useEvent('notes-trigger-fired', (payload) => {
+    loadTriggers();
+    if (payload.target !== 'deck') return;
+    if (payload.playSound) {
+      playNoteReminderChime();
+    }
+    setNudge({ trigger: payload.trigger, stage: 'full' });
+    scheduleNudgeBookmark();
+  });
+
+  useEffect(() => clearNudgeTimer, [clearNudgeTimer]);
+
+  // 分级时钟调度：
+  // - 静息且无轻弹时：无活跃倒计时/番茄则 0 定时器唤醒；有倒计时/番茄仅每 3s 刷新 14px 药丸微进度条
+  // - 展开或提醒轻弹时：立即对齐当前时刻，有活跃计时/临期/逾期提醒时每秒驱动活字流动
+  const hasSecondCountdown = useMemo(
+    () =>
+      triggers.some(
+        (tr) =>
+          (tr.kind === 'countdown' || tr.kind === 'pomodoro') &&
+          (tr.status === 'armed' || tr.status === 'snoozed') &&
+          !tr.paused &&
+          tr.fireAtMs !== null,
+      ),
+    [triggers],
+  );
+  const hasAnyLiveTimer = useMemo(
+    () =>
+      hasSecondCountdown ||
+      triggers.some(
+        (tr) =>
+          (tr.kind === 'countdown' || tr.kind === 'pomodoro' || tr.kind === 'clock') &&
+          (tr.status === 'armed' || tr.status === 'snoozed' || tr.status === 'fired') &&
+          !tr.paused &&
+          (tr.fireAtMs !== null || tr.firedAtMs !== null),
+      ),
+    [hasSecondCountdown, triggers],
+  );
+  const isDeckVisuallyActive = phase !== 'resting' || Boolean(nudge);
+
+  useEffect(() => {
+    if (!hasAnyLiveTimer) return;
+    if (!isDeckVisuallyActive) {
+      if (!hasSecondCountdown) return;
+      const id = window.setInterval(() => setTickerNow(Date.now()), 3000);
+      return () => window.clearInterval(id);
+    }
+    setTickerNow(Date.now());
+    const id = window.setInterval(() => setTickerNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasAnyLiveTimer, hasSecondCountdown, isDeckVisuallyActive]);
+
+  const countdownByNoteId = useMemo(() => {
+    const map = new Map<string, { trigger: NoteTrigger; remainingMs: number; progress: number }>();
+    for (const tr of triggers) {
+      if (
+        (tr.kind !== 'countdown' && tr.kind !== 'pomodoro') ||
+        (tr.status !== 'armed' && tr.status !== 'snoozed') ||
+        tr.paused ||
+        tr.fireAtMs === null
+      ) {
+        continue;
+      }
+      const rem = Math.max(0, tr.fireAtMs - tickerNow);
+      const total = Math.max(1_000, tr.durationMs ?? rem);
+      const prog = Math.max(0.08, Math.min(1, rem / total));
+      const existing = map.get(tr.noteId);
+      if (!existing || rem < existing.remainingMs) {
+        map.set(tr.noteId, { trigger: tr, remainingMs: rem, progress: prog });
+      }
+    }
+    return map;
+  }, [tickerNow, triggers]);
+
+  const triggersByNoteId = useMemo(() => {
+    const map = new Map<string, NoteTrigger[]>();
+    for (const tr of triggers) {
+      const list = map.get(tr.noteId);
+      if (list) list.push(tr);
+      else map.set(tr.noteId, [tr]);
+    }
+    return map;
+  }, [triggers]);
+
+  const overdueNoteIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const tr of triggers) {
+      if (tr.status === 'fired') set.add(tr.noteId);
+    }
+    return set;
+  }, [triggers]);
+
+  const handleToggleTodoById = useCallback(
+    (origLineIndex: number, inlineIndex?: number, noteId?: string) => {
+      if (!noteId) return;
+      const note = itemsRef.current.find((it) => it.id === noteId);
+      if (!note) return;
+      const nextBody = toggleTodoLine(note.body, origLineIndex, inlineIndex);
+      if (nextBody === note.body) return;
+      setItems((prev) =>
+        prev.map((it) => (it.id === note.id ? { ...it, body: nextBody } : it)),
+      );
+      const specs = nextBody.includes('@') ? extractNoteTriggerSpecs(nextBody, knownApps) : [];
+      void notes
+        .update({ id: note.id, body: nextBody })
+        .then(() => notes.syncTriggers(note.id, specs))
+        .then(() => loadTriggers())
+        .catch(() => undefined);
+    },
+    [knownApps, loadTriggers],
+  );
+
+  const handleNudgeAction = useCallback(
+    (
+      triggerId: string,
+      action: 'complete' | 'snooze' | 'rearm' | 'dismiss',
+      e: React.MouseEvent,
+      deltaMs?: number,
+    ) => {
+      e.preventDefault();
+      e.stopPropagation();
+      clearNudgeTimer();
+      setNudge(null);
+      // 「收起」仅收起本次边缘轻弹，不把未勾选完成的定时事项强行标为已忽略，保留纸面「已过 X分」活字提示直到打勾完成
+      if (action === 'dismiss') return;
+      void notes
+        .triggerAction(triggerId, action, deltaMs)
+        .then(() => {
+          loadTriggers();
+          if (action === 'complete') loadActive();
+        })
+        .catch(() => undefined);
+    },
+    [clearNudgeTimer, loadActive, loadTriggers],
+  );
 
   useEffect(() => {
     const sync = () => {
@@ -151,10 +436,6 @@ export default function NotesDeckView() {
   }, []);
 
   const clearTimers = useCallback(() => {
-    if (peekTimerRef.current !== null) {
-      window.clearTimeout(peekTimerRef.current);
-      peekTimerRef.current = null;
-    }
     if (collapseTimerRef.current !== null) {
       window.clearTimeout(collapseTimerRef.current);
       collapseTimerRef.current = null;
@@ -168,25 +449,55 @@ export default function NotesDeckView() {
   useEffect(
     () => () => {
       clearTimers();
-      if (retreatTimerRef.current !== null) window.clearTimeout(retreatTimerRef.current);
+      stopSpringLoop();
       if (launchTimerRef.current !== null) window.clearTimeout(launchTimerRef.current);
       if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
       if (glideRafRef.current !== null) window.cancelAnimationFrame(glideRafRef.current);
+      if (pillDragRafRef.current !== null) window.cancelAnimationFrame(pillDragRafRef.current);
     },
-    [clearTimers],
+    [clearTimers, stopSpringLoop],
   );
 
   const visibleCards = useMemo(() => items.slice(0, MAX_VISIBLE_CARDS), [items]);
   const pillDashes = useMemo(() => items.slice(0, 10), [items]);
 
-  // 按当前吸附边缘（右 / 左 / 底）与停靠样式（dots / stack）精确计算静息把手、叠压卡片与 "+" 按钮位置
+  const cardMetaById = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        pal: ReturnType<typeof paletteOf>;
+        tab: ReturnType<typeof formatTabLabel>;
+        todo: ReturnType<typeof parseTodoStats>;
+        cardImages: ReturnType<typeof extractNoteImages>;
+        cardAudios: ReturnType<typeof splitNoteBodyAndAudio>['audios'];
+        fontFamily: string;
+      }
+    >();
+    for (const note of visibleCards) {
+      map.set(note.id, {
+        pal: paletteOf(note.color),
+        tab: formatTabLabel(note.title, note.body),
+        todo: parseTodoStats(note.body),
+        cardImages: extractNoteImages(note.body),
+        cardAudios: splitNoteBodyAndAudio(note.body).audios,
+        fontFamily: resolveNoteFont(
+          note.font,
+          settings?.notes?.fontStyle,
+          settings?.notes?.customFont,
+        ),
+      });
+    }
+    return map;
+  }, [visibleCards, settings?.notes?.fontStyle, settings?.notes?.customFont]);
+
+  // 精确计算静息把手、固定叠压牌组与 "+" 按钮位置（State 02 ↔ State 03 全程零纵向/横向跳动）
   const layout = useMemo(() => {
     const dashCount = Math.max(1, pillDashes.length);
     const pillLen = isStack
       ? 48
       : dashCount === 1 && pillDashes.length === 0
-        ? 38
-        : dashCount * 15 + (dashCount - 1) * 4 + 14;
+        ? 34
+        : dashCount * 14 + (dashCount - 1) * 4 + 10;
     const axisSpan = isBottom ? viewport.w : viewport.h;
     const pillOffset = Math.round(
       Math.max(18, Math.min(axisSpan - pillLen - 18, axisSpan * dockRatio - pillLen / 2)),
@@ -198,45 +509,366 @@ export default function NotesDeckView() {
         n <= 1
           ? 0
           : Math.max(
-              76,
-              Math.min(118, Math.floor((viewport.w - BOTTOM_CARD_WIDTH - 108) / Math.max(1, n - 1))),
+              72,
+              Math.min(112, Math.floor((viewport.w - BOTTOM_CARD_WIDTH - 108) / Math.max(1, n - 1))),
             );
       const stackSpan = n === 0 ? 0 : BOTTOM_CARD_WIDTH + (n - 1) * tabStep;
-      const totalSpan = stackSpan + 42;
+      const totalSpan = stackSpan + 38;
       const deckOffset = Math.round(
         Math.max(16, Math.min(viewport.w - totalSpan - 16, viewport.w * dockRatio - totalSpan / 2)),
       );
       const addBtnOffset =
-        n === 0 ? Math.round(pillOffset + pillLen / 2 - 14) : deckOffset + stackSpan + 12;
+        n === 0 ? Math.round(pillOffset + pillLen / 2 - 12) : deckOffset + stackSpan + 10;
       return { pillLen, pillOffset, tabStep, stackSpan, deckOffset, addBtnOffset };
     }
 
     const tabStep =
       n <= 1
         ? 0
-        : Math.max(46, Math.min(68, Math.floor((viewport.h - CARD_HEIGHT - 96) / Math.max(1, n - 1))));
+        : Math.max(46, Math.min(58, Math.floor((viewport.h - CARD_HEIGHT - 96) / Math.max(1, n - 1))));
     const stackSpan = n === 0 ? 0 : CARD_HEIGHT + (n - 1) * tabStep;
-    const totalSpan = stackSpan + 42;
+    const totalSpan = stackSpan + 38;
     const deckOffset = Math.round(
       Math.max(16, Math.min(viewport.h - totalSpan - 16, viewport.h * dockRatio - totalSpan / 2)),
     );
     const addBtnOffset =
-      n === 0 ? Math.round(pillOffset + pillLen / 2 - 14) : deckOffset + stackSpan + 12;
+      n === 0 ? Math.round(pillOffset + pillLen / 2 - 12) : deckOffset + stackSpan + 10;
     return { pillLen, pillOffset, tabStep, stackSpan, deckOffset, addBtnOffset };
   }, [dockRatio, isBottom, isStack, pillDashes.length, viewport.h, viewport.w, visibleCards.length]);
 
+  const applyCardStyle = useCallback((id: string, s: CardSpring, curEdge: NoteDockEdge, launching: boolean) => {
+    const el = cardElsRef.current.get(id);
+    if (!el) return;
+    if (curEdge === 'bottom') {
+      const ty = BOTTOM_CARD_HEIGHT - s.x;
+      el.style.transform = `translate3d(0, ${ty.toFixed(2)}px, 0) rotate(${s.rot.toFixed(3)}deg)`;
+    } else if (curEdge === 'left') {
+      const tx = -(CARD_WIDTH - s.x);
+      el.style.transform = `translate3d(${tx.toFixed(2)}px, 0, 0) rotate(${s.rot.toFixed(3)}deg)`;
+    } else {
+      const tx = CARD_WIDTH - s.x;
+      el.style.transform = `translate3d(${tx.toFixed(2)}px, 0, 0) rotate(${s.rot.toFixed(3)}deg)`;
+    }
+    el.style.opacity = launching ? '0' : s.opacity.toFixed(3);
+
+    const contentEl = contentElsRef.current.get(id);
+    if (contentEl) {
+      const revealStart = curEdge === 'bottom' ? 54 : 62;
+      const revealSpan = curEdge === 'bottom' ? 68 : 96;
+      const reveal = Math.max(0, Math.min(1, (s.x - revealStart) / revealSpan));
+      contentEl.style.opacity = reveal.toFixed(3);
+      contentEl.style.visibility = reveal > 0.002 ? 'visible' : 'hidden';
+      const slidePx = (1 - reveal) * 6;
+      if (curEdge === 'bottom') {
+        contentEl.style.transform = `translate3d(0, ${slidePx.toFixed(2)}px, 0)`;
+      } else if (curEdge === 'left') {
+        contentEl.style.transform = `translate3d(${(-slidePx).toFixed(2)}px, 0, 0)`;
+      } else {
+        contentEl.style.transform = `translate3d(${slidePx.toFixed(2)}px, 0, 0)`;
+      }
+    }
+  }, []);
+
+  const syncExtendedFromSprings = useCallback(() => {
+    const next = new Set<string>();
+    for (const target of targetsRef.current) {
+      const sp = springsRef.current.get(target.id);
+      if (sp && sp.x > 50) {
+        next.add(target.id);
+      }
+    }
+    // 已完全收回 50px 以内的卡片清理其回退层级记录，无缝归回自然层叠序
+    for (const id of Array.from(retreatOrderRef.current.keys())) {
+      if (!next.has(id) && peekIdRef.current !== id) {
+        retreatOrderRef.current.delete(id);
+      }
+    }
+    const prev = extendedSetRef.current;
+    let changed = next.size !== prev.size;
+    if (!changed) {
+      for (const id of next) {
+        if (!prev.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) {
+      extendedSetRef.current = next;
+      setExtendedIds(Array.from(next));
+    }
+  }, []);
+
+  const ensureSpringLoop = useCallback(() => {
+    if (rafRef.current !== null) return;
+    deckStackRef.current?.classList.add('is-animating');
+    lastFrameRef.current = performance.now();
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
+    const tick = (now: number) => {
+      const rawDt = Math.min(0.032, Math.max(0.001, (now - lastFrameRef.current) / 1000));
+      lastFrameRef.current = now;
+      const curEdge = edgeRef.current;
+      let anyActive = false;
+
+      for (const target of targetsRef.current) {
+        let s = springsRef.current.get(target.id);
+        if (!s) {
+          s = {
+            x: -10,
+            vx: 0,
+            rot: 0,
+            vrot: 0,
+            opacity: 0,
+            startAt: now + target.delayMs,
+            k: target.k,
+            c: target.c,
+          };
+          springsRef.current.set(target.id, s);
+        }
+
+        if (reduceMotion) {
+          s.x = target.x;
+          s.vx = 0;
+          s.rot = target.rot;
+          s.vrot = 0;
+          s.opacity = target.opacity;
+          applyCardStyle(target.id, s, curEdge, target.launching);
+          continue;
+        }
+
+        if (now < s.startAt) {
+          anyActive = true;
+          applyCardStyle(target.id, s, curEdge, target.launching);
+          continue;
+        }
+
+        // 8ms 子步长半隐式欧拉积分：保证 60/120/144Hz 与偶发掉帧下弹簧完全稳定、动量连续
+        const steps = Math.max(1, Math.ceil(rawDt / 0.008));
+        const h = rawDt / steps;
+        const rotK = 240;
+        const rotC = 23.5;
+
+        for (let i = 0; i < steps; i++) {
+          const ax = -target.k * (s.x - target.x) - target.c * s.vx;
+          s.vx += ax * h;
+          s.x += s.vx * h;
+
+          const arot = -rotK * (s.rot - target.rot) - rotC * s.vrot;
+          s.vrot += arot * h;
+          s.rot += s.vrot * h;
+        }
+
+        // 展开时迅速显形；退场时保持实体随卡片按顺序滑出屏幕边缘，仅在最后 14px 贴边隐去
+        if (target.opacity === 0) {
+          s.opacity = Math.max(0, Math.min(1, (s.x + 6) / 14));
+        } else {
+          s.opacity += (target.opacity - s.opacity) * Math.min(1, rawDt * 26);
+          if (Math.abs(target.opacity - s.opacity) < 0.008) {
+            s.opacity = target.opacity;
+          }
+        }
+
+        const settled =
+          Math.abs(s.x - target.x) < 0.14 &&
+          Math.abs(s.vx) < 1.2 &&
+          Math.abs(s.rot - target.rot) < 0.015 &&
+          Math.abs(s.vrot) < 0.25 &&
+          Math.abs(s.opacity - target.opacity) < 0.01;
+
+        if (settled) {
+          s.x = target.x;
+          s.vx = 0;
+          s.rot = target.rot;
+          s.vrot = 0;
+          s.opacity = target.opacity;
+        } else {
+          anyActive = true;
+        }
+
+        applyCardStyle(target.id, s, curEdge, target.launching);
+      }
+
+      syncExtendedFromSprings();
+
+      if (anyActive) {
+        rafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        rafRef.current = null;
+        deckStackRef.current?.classList.remove('is-animating');
+        if (phaseRef.current === 'resting') {
+          if (shrinkRegionTimerRef.current !== null) {
+            window.clearTimeout(shrinkRegionTimerRef.current);
+            shrinkRegionTimerRef.current = null;
+          }
+          setCollapsing(false);
+        }
+      }
+    };
+
+    rafRef.current = window.requestAnimationFrame(tick);
+  }, [applyCardStyle, syncExtendedFromSprings]);
+
+  // 每次状态 / 悬停 / 拖拽目标变化时更新弹簧目标并唤醒物理求解器
+  useLayoutEffect(() => {
+    const n = visibleCards.length;
+    const now = performance.now();
+    const prevPhase = lastPhaseForDelayRef.current;
+    const phaseChanged = prevPhase !== phase;
+    const isFreshFan = prevPhase === 'resting' && phase !== 'resting';
+    const isFreshCollapse = prevPhase !== 'resting' && phase === 'resting';
+    if (isFreshFan || isFreshCollapse) {
+      cascadeEpochRef.current += 1;
+    }
+    lastPhaseForDelayRef.current = phase;
+    const applyStagger = cascadeEpochRef.current !== lastAppliedEpochRef.current;
+    lastAppliedEpochRef.current = cascadeEpochRef.current;
+    const collapseStep = n <= 1 ? 0 : Math.min(42, Math.floor(240 / (n - 1)));
+
+    const fullSpan = isBottom ? BOTTOM_CARD_HEIGHT : CARD_WIDTH;
+    const nextTargets: CardTarget[] = visibleCards.map((note, idx) => {
+      const u = n <= 1 ? 0 : (idx / (n - 1)) * 2 - 1;
+      const baseFanRot = isBottom ? u * 1.35 : isLeft ? -u * 1.55 : u * 1.55;
+      const activePeekRot = isBottom ? u * 0.65 - 0.85 : isLeft ? 1.45 : -1.45;
+      const launching = launchingId === note.id;
+
+      if (phase === 'resting') {
+        if (nudge && nudge.trigger.noteId === note.id) {
+          if (nudge.stage === 'full') {
+            return {
+              id: note.id,
+              x: fullSpan,
+              rot: activePeekRot * 0.85,
+              opacity: 1,
+              k: 245,
+              c: 21.5,
+              delayMs: 0,
+              launching,
+            };
+          }
+          return {
+            id: note.id,
+            x: TAB_BOOKMARK_NUDGE,
+            rot: isBottom ? -0.6 : isLeft ? 0.9 : -0.9,
+            opacity: 1,
+            k: 260,
+            c: 26,
+            delayMs: 0,
+            launching,
+          };
+        }
+        return {
+          id: note.id,
+          x: -10,
+          rot: 0,
+          opacity: 0,
+          k: 340,
+          c: 31,
+          // 自下而上（底部吸附自右向左）按顺序级联退场，与入场 45ms 自上而下精准镜像
+          delayMs: applyStagger && isFreshCollapse ? (n - 1 - idx) * collapseStep : 0,
+          launching,
+        };
+      }
+
+      if (phase === 'peeking' && peekId) {
+        if (note.id === peekId) {
+          const pull = dragPull?.id === note.id ? dragPull.outward : 0;
+          return {
+            id: note.id,
+            x: fullSpan + pull,
+            rot: activePeekRot,
+            opacity: 1,
+            k: pull > 0 ? 900 : 275,
+            c: pull > 0 ? 56 : 24.5,
+            delayMs: 0,
+            launching,
+          };
+        }
+        // State 03：某张便签展开后，其余选项卡自然向边缘收缩为 25px 窄标签
+        return {
+          id: note.id,
+          x: TAB_CONTRACTED,
+          rot: baseFanRot * 0.72,
+          opacity: 1,
+          k: 330,
+          c: 30,
+          delayMs: 0,
+          launching,
+        };
+      }
+
+      // State 02：默认放大形态的选项卡（~37–42px，露出虚线撕纸边与放射状手叠倾角）
+      const pull = dragPull?.id === note.id ? dragPull.outward : 0;
+      const expandedTab = TAB_EXPANDED_BASE + Math.min(5, idx * 1.35);
+      return {
+        id: note.id,
+        x: expandedTab + pull,
+        rot: baseFanRot,
+        opacity: 1,
+        k: pull > 0 ? 900 : 310,
+        c: pull > 0 ? 56 : 26,
+        delayMs: applyStagger && isFreshFan ? idx * 45 : 0,
+        launching,
+      };
+    });
+
+    targetsRef.current = nextTargets;
+
+    // 清理已移除卡片的旧弹簧，给新出现/需要级联的卡片写入延迟时间戳
+    const aliveIds = new Set(nextTargets.map((t) => t.id));
+    for (const id of Array.from(springsRef.current.keys())) {
+      if (!aliveIds.has(id)) {
+        springsRef.current.delete(id);
+      }
+    }
+    for (const target of nextTargets) {
+      let s = springsRef.current.get(target.id);
+      if (!s) {
+        s = {
+          x: -10,
+          vx: 0,
+          rot: 0,
+          vrot: 0,
+          opacity: 0,
+          startAt: now + target.delayMs,
+          k: target.k,
+          c: target.c,
+        };
+        springsRef.current.set(target.id, s);
+        applyCardStyle(target.id, s, edge, target.launching);
+      } else {
+        s.k = target.k;
+        s.c = target.c;
+        // 仅在阶段真正切换时更新级联延迟，避免中途 extendedIds 等重渲染意外抹掉在途退场/入场队列
+        if (phaseChanged) {
+          if (applyStagger && (isFreshFan || isFreshCollapse)) {
+            s.startAt = now + target.delayMs;
+          } else if (now < s.startAt) {
+            s.startAt = now;
+          }
+        }
+      }
+    }
+
+    ensureSpringLoop();
+  }, [applyCardStyle, dragPull, edge, ensureSpringLoop, isBottom, isLeft, launchingId, nudge, peekId, phase, visibleCards]);
+
   const startCollapseNow = useCallback(() => {
+    fanGateRef.current = { openedAt: 0, anchorX: 0, anchorY: 0, hasAnchor: false, unlocked: false };
     setPeekId(null);
     setPhase('resting');
     setCollapsing(true);
+    const n = targetsRef.current.length;
+    const step = n <= 1 ? 0 : Math.min(42, Math.floor(240 / (n - 1)));
+    const maxHoldMs = Math.max(300, Math.max(0, n - 1) * step + 280);
     if (shrinkRegionTimerRef.current !== null) window.clearTimeout(shrinkRegionTimerRef.current);
     shrinkRegionTimerRef.current = window.setTimeout(() => {
       shrinkRegionTimerRef.current = null;
       setCollapsing(false);
-    }, 220);
+    }, maxHoldMs);
   }, []);
 
-  const openFan = useCallback(() => {
+  const openFan = useCallback((cursorX?: number, cursorY?: number) => {
     if (collapseTimerRef.current !== null) {
       window.clearTimeout(collapseTimerRef.current);
       collapseTimerRef.current = null;
@@ -247,22 +879,25 @@ export default function NotesDeckView() {
     }
     setCollapsing(false);
     if (phaseRef.current === 'resting') {
-      fannedAtRef.current = performance.now();
+      fanGateRef.current = {
+        openedAt: performance.now(),
+        anchorX: cursorX ?? 0,
+        anchorY: cursorY ?? 0,
+        hasAnchor: typeof cursorX === 'number' && typeof cursorY === 'number',
+        unlocked: false,
+      };
+      setPeekId(null);
       setPhase('fanned');
     }
   }, []);
 
   const scheduleCollapse = useCallback(() => {
     if (dragRef.current?.moved || cardGestureRef.current) return;
-    if (peekTimerRef.current !== null) {
-      window.clearTimeout(peekTimerRef.current);
-      peekTimerRef.current = null;
-    }
+    const wasPeeking = phaseRef.current === 'peeking' || peekIdRef.current !== null;
     setPeekId((cur) => {
       if (cur) {
-        setRetreatId(cur);
-        if (retreatTimerRef.current !== null) window.clearTimeout(retreatTimerRef.current);
-        retreatTimerRef.current = window.setTimeout(() => setRetreatId(null), 240);
+        retreatSeqRef.current += 1;
+        retreatOrderRef.current.set(cur, retreatSeqRef.current);
       }
       return null;
     });
@@ -270,16 +905,19 @@ export default function NotesDeckView() {
       setPhase('fanned');
     }
     if (collapseTimerRef.current !== null) window.clearTimeout(collapseTimerRef.current);
-    collapseTimerRef.current = window.setTimeout(() => {
-      collapseTimerRef.current = null;
-      startCollapseNow();
-    }, 140);
+    collapseTimerRef.current = window.setTimeout(
+      () => {
+        collapseTimerRef.current = null;
+        startCollapseNow();
+      },
+      wasPeeking ? 120 : 50,
+    );
   }, [startCollapseNow]);
 
   useEvent('notes-deck-hover', (payload) => {
     if (dragRef.current?.moved || cardGestureRef.current) return;
     if (payload.inside) {
-      openFan();
+      openFan(payload.x, payload.y);
     } else {
       scheduleCollapse();
     }
@@ -288,6 +926,7 @@ export default function NotesDeckView() {
   useEvent('notes-deck-dock-hover', (payload) => {
     if (payload.active) {
       clearTimers();
+      fanGateRef.current = { openedAt: 0, anchorX: 0, anchorY: 0, hasAnchor: false, unlocked: false };
       setPeekId(null);
       setPhase('resting');
       setCollapsing(false);
@@ -306,13 +945,30 @@ export default function NotesDeckView() {
     }, 420);
   });
 
-  // 同步精确多矩形 SetWindowRgn（左 / 底 / 右三边独立计算，区域外 100% 内核级点击穿透）
+  const isExpanded = phase !== 'resting';
+  const peekIdx = phase === 'peeking' && peekId ? visibleCards.findIndex((c) => c.id === peekId) : -1;
+
+  // 同步精确多矩形 SetWindowRgn：
+  // - 静息态仅开放 22/28px 药丸区域（其余 100% 内核级点击穿透）
+  // - 展开态开放 58px 边缘标签条（包住 State 02 放大标签与 '+'）+ 当前展开卡片与所有物理上尚未完全收回的卡片
+  // - 切边窗口尚未完成原生 resize 前跳过上报，彻底杜绝旧朝向坐标把底部/左侧牌组裁空
   useLayoutEffect(() => {
+    const viewportMatchesEdge = isBottom
+      ? viewport.w > 380 && viewport.h <= 380
+      : viewport.w <= 380 && viewport.h > 380;
+    if (!viewportMatchesEdge) return;
+
     const rects: LogicalRect[] = [];
-    const restingThickness = isStack ? 30 : 24;
+    const restingThickness = isStack ? 28 : 22;
+    const activeSet = new Set<string>();
+    if (peekId) activeSet.add(peekId);
+    if (nudge && nudge.stage === 'full') activeSet.add(nudge.trigger.noteId);
+    for (const eid of extendedIds) activeSet.add(eid);
+    const hasBookmarkNudge = Boolean(nudge && nudge.stage === 'bookmark');
+
     if (isBottom) {
       const h = viewport.h || DECK_BOTTOM_HEIGHT;
-      if (phase === 'resting' && !collapsing) {
+      if (phase === 'resting' && !collapsing && activeSet.size === 0 && !hasBookmarkNudge) {
         rects.push({
           x: Math.max(0, layout.pillOffset - 12),
           y: Math.max(0, h - restingThickness),
@@ -323,74 +979,38 @@ export default function NotesDeckView() {
         const left = Math.max(
           0,
           Math.min(
-            layout.pillOffset - 10,
-            visibleCards.length > 0 ? layout.deckOffset - 14 : layout.addBtnOffset - 12,
+            layout.pillOffset - 12,
+            visibleCards.length > 0 ? layout.deckOffset - 18 : layout.addBtnOffset - 14,
           ),
         );
-        const right = Math.max(layout.pillOffset + layout.pillLen + 10, layout.addBtnOffset + 44);
+        const right = Math.min(
+          viewport.w,
+          Math.max(layout.pillOffset + layout.pillLen + 12, layout.addBtnOffset + 44),
+        );
         rects.push({
           x: left,
-          y: Math.max(0, h - BOTTOM_TAB_EXPOSED - 18),
-          width: Math.max(56, right - left),
-          height: BOTTOM_TAB_EXPOSED + 18,
+          y: Math.max(0, h - EDGE_STRIP_HIT),
+          width: Math.max(58, right - left),
+          height: EDGE_STRIP_HIT,
         });
-
-        const activeCardIds = [peekId, retreatId].filter((x): x is string => Boolean(x));
-        for (const cid of activeCardIds) {
+        for (const cid of activeSet) {
           const idx = visibleCards.findIndex((c) => c.id === cid);
           if (idx >= 0) {
-            const x = Math.max(0, layout.deckOffset + idx * layout.tabStep - 16);
+            const x = Math.max(0, layout.deckOffset + idx * layout.tabStep - 22);
             rects.push({
               x,
-              y: Math.max(0, h - BOTTOM_CARD_HEIGHT - 32),
-              width: BOTTOM_CARD_WIDTH + 32,
-              height: BOTTOM_CARD_HEIGHT + 32,
-            });
-          }
-        }
-      }
-    } else if (isLeft) {
-      if (phase === 'resting' && !collapsing) {
-        rects.push({
-          x: 0,
-          y: Math.max(0, layout.pillOffset - 12),
-          width: restingThickness,
-          height: layout.pillLen + 24,
-        });
-      } else {
-        const top = Math.max(
-          0,
-          Math.min(
-            layout.pillOffset - 10,
-            visibleCards.length > 0 ? layout.deckOffset - 14 : layout.addBtnOffset - 12,
-          ),
-        );
-        const bottom = Math.max(layout.pillOffset + layout.pillLen + 10, layout.addBtnOffset + 44);
-        rects.push({
-          x: 0,
-          y: top,
-          width: TAB_EXPOSED + 18,
-          height: Math.max(56, bottom - top),
-        });
-
-        const activeCardIds = [peekId, retreatId].filter((x): x is string => Boolean(x));
-        for (const cid of activeCardIds) {
-          const idx = visibleCards.findIndex((c) => c.id === cid);
-          if (idx >= 0) {
-            const y = Math.max(0, layout.deckOffset + idx * layout.tabStep - 16);
-            rects.push({
-              x: 0,
-              y,
-              width: CARD_WIDTH + 32,
-              height: CARD_HEIGHT + 40,
+              y: Math.max(0, h - BOTTOM_CARD_HEIGHT - 36),
+              width: BOTTOM_CARD_WIDTH + 44,
+              height: BOTTOM_CARD_HEIGHT + 36,
             });
           }
         }
       }
     } else {
-      if (phase === 'resting' && !collapsing) {
+      const w = viewport.w || DECK_WIDTH;
+      if (phase === 'resting' && !collapsing && activeSet.size === 0 && !hasBookmarkNudge) {
         rects.push({
-          x: DECK_WIDTH - restingThickness,
+          x: isLeft ? 0 : w - restingThickness,
           y: Math.max(0, layout.pillOffset - 12),
           width: restingThickness,
           height: layout.pillLen + 24,
@@ -399,40 +1019,42 @@ export default function NotesDeckView() {
         const top = Math.max(
           0,
           Math.min(
-            layout.pillOffset - 10,
-            visibleCards.length > 0 ? layout.deckOffset - 14 : layout.addBtnOffset - 12,
+            layout.pillOffset - 12,
+            visibleCards.length > 0 ? layout.deckOffset - 18 : layout.addBtnOffset - 14,
           ),
         );
-        const bottom = Math.max(layout.pillOffset + layout.pillLen + 10, layout.addBtnOffset + 44);
+        const bottom = Math.min(
+          viewport.h,
+          Math.max(layout.pillOffset + layout.pillLen + 12, layout.addBtnOffset + 44),
+        );
         rects.push({
-          x: DECK_WIDTH - TAB_EXPOSED - 18,
+          x: isLeft ? 0 : w - EDGE_STRIP_HIT,
           y: top,
-          width: TAB_EXPOSED + 18,
-          height: Math.max(56, bottom - top),
+          width: EDGE_STRIP_HIT,
+          height: Math.max(58, bottom - top),
         });
-
-        const activeCardIds = [peekId, retreatId].filter((x): x is string => Boolean(x));
-        for (const cid of activeCardIds) {
+        for (const cid of activeSet) {
           const idx = visibleCards.findIndex((c) => c.id === cid);
           if (idx >= 0) {
-            const y = Math.max(0, layout.deckOffset + idx * layout.tabStep - 16);
+            const y = Math.max(0, layout.deckOffset + idx * layout.tabStep - 22);
             rects.push({
-              x: Math.max(0, DECK_WIDTH - CARD_WIDTH - 32),
+              x: isLeft ? 0 : Math.max(0, w - CARD_WIDTH - 38),
               y,
-              width: CARD_WIDTH + 32,
-              height: CARD_HEIGHT + 40,
+              width: CARD_WIDTH + 38,
+              height: CARD_HEIGHT + 44,
             });
           }
         }
       }
     }
-    const sig = `${edge}|${rects
+
+    const sig = `${edge}|${viewport.w}x${viewport.h}|${rects
       .map((r) => `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`)
       .join(';')}`;
     if (sig === lastRectsSigRef.current) return;
     lastRectsSigRef.current = sig;
     void notes.setDeckRects(rects).catch(() => undefined);
-  }, [collapsing, edge, isBottom, isLeft, isStack, layout, peekId, phase, retreatId, viewport.h, visibleCards]);
+  }, [collapsing, edge, extendedIds, isBottom, isLeft, isStack, layout, nudge, peekId, phase, viewport.h, viewport.w, visibleCards]);
 
   const markLaunching = useCallback((id: string) => {
     setLaunchingId(id);
@@ -443,8 +1065,7 @@ export default function NotesDeckView() {
     }, 280);
   }, []);
 
-  const handleCardEnter = useCallback((id: string) => {
-    if (cardGestureRef.current) return;
+  const activatePeek = useCallback((id: string) => {
     if (collapseTimerRef.current !== null) {
       window.clearTimeout(collapseTimerRef.current);
       collapseTimerRef.current = null;
@@ -454,27 +1075,57 @@ export default function NotesDeckView() {
       shrinkRegionTimerRef.current = null;
     }
     setCollapsing(false);
-    if (peekTimerRef.current !== null) {
-      window.clearTimeout(peekTimerRef.current);
-      peekTimerRef.current = null;
+    if (peekIdRef.current === id && phaseRef.current === 'peeking') {
+      return;
     }
-    const elapsed = performance.now() - fannedAtRef.current;
-    const delay = elapsed < 220 ? Math.max(24, 120 - elapsed) : 16;
-    peekTimerRef.current = window.setTimeout(() => {
-      peekTimerRef.current = null;
-      setPeekId((prev) => {
-        if (prev && prev !== id) {
-          setRetreatId(prev);
-          if (retreatTimerRef.current !== null) window.clearTimeout(retreatTimerRef.current);
-          retreatTimerRef.current = window.setTimeout(() => setRetreatId(null), 240);
-        }
-        return id;
-      });
-      setPhase('peeking');
-    }, delay);
+    setPeekId((prev) => {
+      if (prev && prev !== id) {
+        retreatSeqRef.current += 1;
+        retreatOrderRef.current.set(prev, retreatSeqRef.current);
+      }
+      retreatOrderRef.current.delete(id);
+      return id;
+    });
+    setPhase('peeking');
   }, []);
 
-  // 窗口意外失焦（如 Alt+Tab / UAC）时立即清空手势锁，避免卡片卡在展开态
+  const tryUnlockAndPeek = useCallback(
+    (id: string, clientX: number, clientY: number) => {
+      if (cardGestureRef.current || phaseRef.current === 'resting') return;
+      if (collapseTimerRef.current !== null) {
+        window.clearTimeout(collapseTimerRef.current);
+        collapseTimerRef.current = null;
+      }
+      if (shrinkRegionTimerRef.current !== null) {
+        window.clearTimeout(shrinkRegionTimerRef.current);
+        shrinkRegionTimerRef.current = null;
+      }
+      setCollapsing(false);
+
+      const gate = fanGateRef.current;
+      if (gate.unlocked) {
+        activatePeek(id);
+        return;
+      }
+      const now = performance.now();
+      const elapsed = now - gate.openedAt;
+      if (!gate.hasAnchor || elapsed < FAN_ARRIVAL_GRACE_MS) {
+        gate.anchorX = clientX;
+        gate.anchorY = clientY;
+        gate.hasAnchor = true;
+        return;
+      }
+      // 鼠标触边后真正移动（>=7px）才从「放大形态选项卡」进入「展开便签预览」
+      const moved = Math.hypot(clientX - gate.anchorX, clientY - gate.anchorY);
+      if (moved >= FAN_UNLOCK_MOVE_PX) {
+        gate.unlocked = true;
+        activatePeek(id);
+      }
+    },
+    [activatePeek],
+  );
+
+  // 窗口意外失焦（如 Alt+Tab / UAC）时立即清空手势锁，避免卡片卡在拖拽态
   useEffect(() => {
     const onBlur = () => {
       if (cardGestureRef.current) {
@@ -483,6 +1134,11 @@ export default function NotesDeckView() {
       }
       if (dragRef.current) {
         dragRef.current = null;
+        if (pillDragRafRef.current !== null) {
+          window.cancelAnimationFrame(pillDragRafRef.current);
+          pillDragRafRef.current = null;
+        }
+        pendingDockRatioRef.current = null;
         setDragging(false);
         void notes.setDeckDragging(false).catch(() => undefined);
       }
@@ -509,7 +1165,11 @@ export default function NotesDeckView() {
   const handleCardPointerMove = useCallback(
     (id: string, e: React.PointerEvent<HTMLDivElement>) => {
       const g = cardGestureRef.current;
-      if (!g || g.id !== id || g.tornOff) return;
+      if (!g) {
+        tryUnlockAndPeek(id, e.clientX, e.clientY);
+        return;
+      }
+      if (g.id !== id || g.tornOff) return;
       if ((e.buttons & 1) === 0) {
         cardGestureRef.current = null;
         setDragPull(null);
@@ -519,11 +1179,10 @@ export default function NotesDeckView() {
       const dy = e.clientY - g.startY;
       const dist = Math.hypot(dx, dy);
 
-      // 离边拖拽分量（右边缘向左为负，左边缘向右为正，底边缘向上为负）
+      // 离边拖拽分量（右边缘向左为正，左边缘向右为正，底边缘向上为正）
       const outward = isBottom ? -dy : isLeft ? dx : -dx;
       if (outward > 3) {
-        const signed = isLeft ? Math.min(24, outward * 0.5) : -Math.min(24, outward * 0.5);
-        setDragPull({ id, delta: signed });
+        setDragPull({ id, outward: Math.min(22, outward * 0.48) });
       } else {
         setDragPull(null);
       }
@@ -546,7 +1205,7 @@ export default function NotesDeckView() {
         void notes.tearOff(id, grabX, grabY).catch(() => undefined);
       }
     },
-    [clearTimers, isBottom, isLeft, markLaunching, startCollapseNow],
+    [clearTimers, isBottom, isLeft, markLaunching, startCollapseNow, tryUnlockAndPeek],
   );
 
   const handleCardPointerUp = useCallback(
@@ -671,7 +1330,16 @@ export default function NotesDeckView() {
       }
       if (d.moved) {
         const next = Math.max(0.12, Math.min(0.88, d.startRatio + delta / Math.max(200, axisSpan)));
-        setDockRatio(next);
+        dockRatioRef.current = next;
+        pendingDockRatioRef.current = next;
+        if (pillDragRafRef.current === null) {
+          pillDragRafRef.current = window.requestAnimationFrame(() => {
+            pillDragRafRef.current = null;
+            if (pendingDockRatioRef.current !== null) {
+              setDockRatio(pendingDockRatioRef.current);
+            }
+          });
+        }
       }
     },
     [clearTimers, isBottom, viewport.h, viewport.w],
@@ -683,6 +1351,14 @@ export default function NotesDeckView() {
       if (!d) return;
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      if (pillDragRafRef.current !== null) {
+        window.cancelAnimationFrame(pillDragRafRef.current);
+        pillDragRafRef.current = null;
+      }
+      if (pendingDockRatioRef.current !== null) {
+        setDockRatio(pendingDockRatioRef.current);
+        pendingDockRatioRef.current = null;
       }
       dragRef.current = null;
       if (!d.moved) return;
@@ -725,7 +1401,6 @@ export default function NotesDeckView() {
     [isBottom, viewport.h, viewport.w],
   );
 
-  const isExpanded = phase !== 'resting';
   const dockSlotPos = dockHover
     ? Math.round(
         Math.max(24, Math.min((isBottom ? viewport.w : viewport.h) - 136, dockHover.y - 56)),
@@ -733,15 +1408,14 @@ export default function NotesDeckView() {
     : layout.pillOffset;
   const dockAccent = dockHover ? paletteOf(dockHover.color).bg : undefined;
   const pulseAccent = pulseColor ? paletteOf(pulseColor).bg : undefined;
-
   const DockArrow = isBottom ? ArrowDownToLine : isLeft ? ArrowLeftToLine : ArrowRightToLine;
 
   return (
     <div className="hmn-deck-root" data-edge={edge}>
-      {/* State 01: 静息把手（Dots 细药丸 / Stack 叠层便签栈） */}
+      {/* State 01: 静息把手（Dots 细药丸 / Stack 叠层便签栈；等退场级联完全收完后再顺滑显现） */}
       {isStack ? (
         <div
-          className={`hmn-stack-dock${isExpanded || dockHover?.active ? ' is-hidden' : ''}${
+          className={`hmn-stack-dock${isExpanded || collapsing || dockHover?.active || nudge ? ' is-hidden' : ''}${
             dragging ? ' is-dragging' : ''
           }${pulseColor ? ' is-pulsing' : ''}`}
           style={
@@ -751,7 +1425,7 @@ export default function NotesDeckView() {
               '--pulse-color': pulseAccent,
             } as React.CSSProperties
           }
-          title={t('notes.deckTooltip')}
+          aria-label={t('notes.deckTooltip')}
           onPointerDown={handlePillPointerDown}
           onPointerMove={handlePillPointerMove}
           onPointerUp={handlePillPointerUp}
@@ -772,7 +1446,7 @@ export default function NotesDeckView() {
         </div>
       ) : (
         <div
-          className={`hmn-pill${isExpanded || dockHover?.active ? ' is-hidden' : ''}${
+          className={`hmn-pill${isExpanded || collapsing || dockHover?.active || nudge ? ' is-hidden' : ''}${
             dragging ? ' is-dragging' : ''
           }${pulseColor ? ' is-pulsing' : ''}`}
           style={
@@ -782,7 +1456,7 @@ export default function NotesDeckView() {
               '--pulse-color': pulseAccent,
             } as React.CSSProperties
           }
-          title={t('notes.deckTooltip')}
+          aria-label={t('notes.deckTooltip')}
           onPointerDown={handlePillPointerDown}
           onPointerMove={handlePillPointerMove}
           onPointerUp={handlePillPointerUp}
@@ -791,13 +1465,24 @@ export default function NotesDeckView() {
           {pillDashes.length === 0 ? (
             <span className="hmn-pill__dash hmn-pill__dash--empty" />
           ) : (
-            pillDashes.map((note) => (
-              <span
-                key={note.id}
-                className={`hmn-pill__dash${note.pinned ? ' is-pinned' : ''}`}
-                style={{ backgroundColor: paletteOf(note.color).bg }}
-              />
-            ))
+            pillDashes.map((note) => {
+              const liveCd = countdownByNoteId.get(note.id);
+              const isOverdue = overdueNoteIds.has(note.id);
+              return (
+                <span
+                  key={note.id}
+                  className={`hmn-pill__dash${note.pinned ? ' is-pinned' : ''}${
+                    liveCd ? ' has-timer' : ''
+                  }${isOverdue ? ' has-overdue' : ''}`}
+                  style={
+                    {
+                      backgroundColor: paletteOf(note.color).bg,
+                      '--dash-prog': liveCd ? liveCd.progress.toFixed(3) : undefined,
+                    } as React.CSSProperties
+                  }
+                />
+              );
+            })
           )}
         </div>
       )}
@@ -820,43 +1505,84 @@ export default function NotesDeckView() {
         </div>
       </div>
 
-      {/* State 02 & 03: 45ms 级联扇开叠压标签 & 原地滑出卡片 */}
-      <div className="hmn-deck-stack">
+      {/* State 02 & 03: 胡克定律弹簧驱动的放射状叠压选项卡 & 置顶滑出卡片 */}
+      <div
+        ref={deckStackRef}
+        className={`hmn-deck-stack${
+          phase === 'resting' && !collapsing && !nudge && extendedIds.length === 0
+            ? ' is-resting-idle'
+            : ''
+        }`}
+      >
         {visibleCards.map((note, idx) => {
-          const pal = paletteOf(note.color);
-          const tab = formatTabLabel(note.title, note.body);
-          const todo = parseTodoStats(note.body);
-          const previewText = formatCompactPreview(note.body);
-          const isPeeked = isExpanded && peekId === note.id;
-          const isRetreating = isExpanded && retreatId === note.id && !isPeeked;
-          const isLaunching = launchingId === note.id;
-          const pullDelta = dragPull?.id === note.id ? dragPull.delta : 0;
-          const zIndex = isPeeked ? 60 : isRetreating ? 40 : 10 + idx;
+          const meta = cardMetaById.get(note.id);
+          const pal = meta?.pal ?? paletteOf(note.color);
+          const tab = meta?.tab ?? formatTabLabel(note.title, note.body);
+          const todo = meta?.todo ?? parseTodoStats(note.body);
+          const cardImages = meta?.cardImages ?? [];
+          const cardAudios = meta?.cardAudios ?? [];
+          const cardFontFamily =
+            meta?.fontFamily ??
+            resolveNoteFont(note.font, settings?.notes?.fontStyle, settings?.notes?.customFont);
+          const noteTriggers = triggersByNoteId.get(note.id) ?? EMPTY_TRIGGERS;
+          const isNudged = nudge?.trigger.noteId === note.id;
+          const isPeeked = (phase === 'peeking' && peekId === note.id) || (isNudged && nudge.stage === 'full');
+          const liveCd = countdownByNoteId.get(note.id);
+          const retreatRank = retreatOrderRef.current.get(note.id);
+          // 1:1 复刻真实手叠牌组层级：
+          // - State 02 默认态：最下方（底部模式最右侧）卡片在最上层（10 + idx）
+          // - State 03 展开态：当前展开卡片置顶（60），其余卡片按距展开卡的距离双向递减（50 - |idx - peekIdx|），
+          //   展开卡上方的露出顶边、下方的露出底边，保证中间任意卡片绝不会被上下两张夹没消失；
+          // - 刚刚收回中的旧卡片在未回到 50px 内前暂留 52..58 层，在新展开卡下方顺滑归位
+          const zIndex = isPeeked || isNudged
+            ? 60
+            : retreatRank !== undefined && extendedIds.includes(note.id)
+              ? 52 + (retreatRank % 7)
+              : peekIdx >= 0
+                ? 50 - Math.abs(idx - peekIdx)
+                : 10 + idx;
           const pos = layout.deckOffset + idx * layout.tabStep;
-          const fanDelay = `${idx * 45}ms`;
-          const collapseDelay = `${(visibleCards.length - 1 - idx) * 16}ms`;
 
           return (
             <div
               key={note.id}
+              ref={(el) => {
+                if (el) {
+                  cardElsRef.current.set(note.id, el);
+                  const sp = springsRef.current.get(note.id);
+                  if (sp) applyCardStyle(note.id, sp, edge, launchingId === note.id);
+                } else {
+                  cardElsRef.current.delete(note.id);
+                }
+              }}
               role="button"
               tabIndex={-1}
-              className={`hmn-card${isExpanded ? ' is-fanned' : ''}${isPeeked ? ' is-peeked' : ''}${
-                isRetreating ? ' is-retreating' : ''
-              }${isLaunching ? ' is-launching' : ''}${pullDelta !== 0 ? ' is-pulling' : ''}`}
-              style={
-                {
-                  top: isBottom ? undefined : pos,
-                  left: isBottom ? pos : undefined,
-                  zIndex,
-                  backgroundColor: pal.bg,
-                  color: pal.ink,
-                  '--fan-delay': fanDelay,
-                  '--collapse-delay': collapseDelay,
-                  '--pull-delta': `${pullDelta}px`,
-                } as React.CSSProperties
-              }
-              onPointerEnter={() => handleCardEnter(note.id)}
+              className={`hmn-card${isExpanded || isNudged ? ' is-interactive' : ''}${
+                isPeeked ? ' is-peeked' : ''
+              }${isNudged ? ' is-nudged' : ''}${launchingId === note.id ? ' is-launching' : ''}`}
+              style={{
+                top: isBottom ? undefined : pos,
+                left: isBottom ? pos : undefined,
+                zIndex,
+                backgroundColor: pal.bg,
+                color: pal.ink,
+              }}
+              onPointerEnter={(e) => {
+                if (isNudged) {
+                  clearNudgeTimer();
+                  if (nudge?.stage === 'bookmark') {
+                    setNudge((prev) => (prev ? { ...prev, stage: 'full' } : null));
+                  }
+                }
+                if (phaseRef.current !== 'resting') {
+                  tryUnlockAndPeek(note.id, e.clientX, e.clientY);
+                }
+              }}
+              onPointerLeave={() => {
+                if (isNudged && phaseRef.current === 'resting') {
+                  scheduleNudgeBookmark();
+                }
+              }}
               onPointerDown={(e) => handleCardPointerDown(note.id, e)}
               onPointerMove={(e) => handleCardPointerMove(note.id, e)}
               onPointerUp={(e) => handleCardPointerUp(note.id, e)}
@@ -872,21 +1598,45 @@ export default function NotesDeckView() {
                 </span>
                 {note.pinned && <span className="hmn-card__pin-dot" />}
               </div>
-              <div className="hmn-card__content">
+              <div
+                ref={(el) => {
+                  if (el) {
+                    contentElsRef.current.set(note.id, el);
+                  } else {
+                    contentElsRef.current.delete(note.id);
+                  }
+                }}
+                className="hmn-card__content"
+              >
                 <div className="hmn-card__head">
                   <div className="hmn-card__title" style={{ color: pal.ink }}>
                     {note.title.trim() || t('notes.untitled')}
                   </div>
                   <div className="hmn-card__head-right">
+                    {liveCd && (
+                      <span className="hmn-card__live-ink" style={{ color: pal.tabInk }}>
+                        {formatCountdownDigits(liveCd.remainingMs)}
+                      </span>
+                    )}
                     {todo.total > 0 && (
                       <span className="hmn-card__todo-badge" style={{ color: pal.tabInk }}>
                         {todo.done}/{todo.total}
                       </span>
                     )}
+                    {cardImages.length > 0 && (
+                      <span
+                        className="hmn-card__photo-badge"
+                        style={{ color: pal.tabInk }}
+                        aria-label={`含 ${cardImages.length} 张图片`}
+                      >
+                        <ImageIcon size={10} strokeWidth={2.2} aria-hidden="true" />
+                        {cardImages.length > 1 && <span>{cardImages.length}</span>}
+                      </span>
+                    )}
                     <button
                       type="button"
                       className="hmn-card__done-btn"
-                      title={t('notes.markComplete')}
+                      data-tip={t('notes.markComplete')}
                       aria-label={t('notes.markComplete')}
                       onClick={(e) => handleQuickComplete(note.id, e)}
                     >
@@ -897,40 +1647,119 @@ export default function NotesDeckView() {
                 <div
                   className="hmn-card__body"
                   style={{
-                    fontFamily: resolveNoteFont(
-                      note.font,
-                      settings?.notes?.fontStyle,
-                      settings?.notes?.customFont,
-                    ),
+                    fontFamily: cardFontFamily,
                     fontSize: bodySize,
                     fontWeight: bodyWeight,
                     color: pal.ink,
                   }}
                 >
-                  {previewText.trim() ? (
-                    previewText
+                  {isNudged && nudge ? (
+                    <div className="hmn-card__nudge-line">
+                      <span>{nudge.trigger.linePreview || nudge.trigger.rawToken}</span>
+                      <span className="hmn-card__nudge-tag" style={{ color: pal.tabInk }}>
+                        {nudge.trigger.kind === 'app'
+                          ? `${nudge.trigger.appLabel ?? ''} · 已打开`
+                          : formatOverdueElapsed(
+                              nudge.trigger.firedAtMs ?? nudge.trigger.fireAtMs ?? tickerNow,
+                              tickerNow,
+                            )}
+                      </span>
+                    </div>
                   ) : (
-                    <span className="hmn-card__empty" style={{ color: pal.mutedInk }}>
-                      {t('notes.emptyBody')}
-                    </span>
+                    <div className="hmn-card__body-text">
+                      <NoteLivingPreview
+                        noteId={note.id}
+                        body={note.body}
+                        triggers={noteTriggers}
+                        knownApps={knownApps}
+                        nowMs={noteTriggers.length > 0 ? tickerNow : 0}
+                        emptyPlaceholder={
+                          cardAudios.length > 0
+                            ? undefined
+                            : cardImages.length > 0
+                              ? `含 ${cardImages.length} 张图片 · 点开查看`
+                              : t('notes.emptyBody')
+                        }
+                        emptyColor={pal.mutedInk}
+                        onToggleTodo={handleToggleTodoById}
+                      />
+                      {cardAudios.length > 0 && (
+                        <>
+                          <div className="hmn-deck-voice-chip" aria-label="语音记录">
+                            <span className="hmn-deck-voice-chip__bars" aria-hidden="true">
+                              {cardAudios[0]!.peaks.slice(0, 7).map((p, bi) => (
+                                <span key={bi} style={{ height: `${Math.max(24, p)}%` }} />
+                              ))}
+                            </span>
+                            <span>
+                              {formatAudioDuration(cardAudios[0]!.durationSec)}
+                              {cardAudios.length > 1 ? ` ×${cardAudios.length}` : ''}
+                            </span>
+                          </div>
+                          {cardAudios[0]!.transcript.trim().length > 0 && (
+                            <p className="hmn-deck-voice-snippet">{cardAudios[0]!.transcript}</p>
+                          )}
+                        </>
+                      )}
+                    </div>
                   )}
                 </div>
+                {isNudged && nudge && (
+                  <div
+                    className="hmn-card__nudge-ops"
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      className="hmn-card__nudge-btn is-primary"
+                      onClick={(e) => handleNudgeAction(nudge.trigger.id, 'complete', e)}
+                    >
+                      完成
+                    </button>
+                    <span className="hmn-card__nudge-sep" aria-hidden="true">·</span>
+                    {nudge.trigger.kind === 'app' ? (
+                      <button
+                        type="button"
+                        className="hmn-card__nudge-btn"
+                        onClick={(e) => handleNudgeAction(nudge.trigger.id, 'rearm', e)}
+                      >
+                        下次再说
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="hmn-card__nudge-btn"
+                        onClick={(e) => handleNudgeAction(nudge.trigger.id, 'snooze', e, 5 * 60 * 1000)}
+                      >
+                        +5m
+                      </button>
+                    )}
+                    <span className="hmn-card__nudge-sep" aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      className="hmn-card__nudge-btn"
+                      onClick={(e) => handleNudgeAction(nudge.trigger.id, 'dismiss', e)}
+                    >
+                      收起
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           );
         })}
 
-        {/* 28px 磨砂白圆形 "+" 新建按钮（右键直达「所有笔记」） */}
+        {/* 24×24px 磨砂白圆形 "+" 新建按钮（全程坐标稳定零跳动，悬停平滑收起展开卡片并恢复放大选项卡） */}
         <button
           type="button"
           className={`hmn-add-btn${isExpanded ? ' is-visible' : ''}`}
           style={{
-            ...(isBottom ? { left: layout.addBtnOffset } : { top: layout.addBtnOffset }),
+            top: isBottom ? undefined : layout.addBtnOffset,
+            left: isBottom ? layout.addBtnOffset : undefined,
             zIndex: 70,
           }}
-          title={t('notes.addHint')}
           aria-label={t('notes.newNote')}
-          onPointerEnter={() => {
+          onPointerEnter={(e) => {
             if (collapseTimerRef.current !== null) {
               window.clearTimeout(collapseTimerRef.current);
               collapseTimerRef.current = null;
@@ -940,16 +1769,19 @@ export default function NotesDeckView() {
               shrinkRegionTimerRef.current = null;
             }
             setCollapsing(false);
-            if (peekTimerRef.current !== null) {
-              window.clearTimeout(peekTimerRef.current);
-              peekTimerRef.current = null;
-            }
-            if (peekId) {
-              setRetreatId(peekId);
-              if (retreatTimerRef.current !== null) window.clearTimeout(retreatTimerRef.current);
-              retreatTimerRef.current = window.setTimeout(() => setRetreatId(null), 240);
+            if (peekIdRef.current) {
+              retreatSeqRef.current += 1;
+              retreatOrderRef.current.set(peekIdRef.current, retreatSeqRef.current);
               setPeekId(null);
               setPhase('fanned');
+              // 重新以当前位置作为锚点，滑回选项卡前保持 State 02 放大选项卡态
+              fanGateRef.current = {
+                openedAt: 0,
+                anchorX: e.clientX,
+                anchorY: e.clientY,
+                hasAnchor: true,
+                unlocked: false,
+              };
             }
           }}
           onClick={handleAddClick}

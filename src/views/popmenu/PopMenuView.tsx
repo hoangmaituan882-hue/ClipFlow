@@ -51,9 +51,11 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { useEvent } from '@/lib/events';
-import { SHEET_ICONS } from '@/views/capture/sheetMenu';
 import { popmenu } from '@/lib/ipc';
+import { useMotionStore } from '@/lib/motion';
 import type { PopItem } from '@/lib/types';
+import { Collapsible } from '@/ui/controls';
+import { SHEET_ICONS } from '@/views/capture/sheetMenu';
 
 const ICONS: Record<string, LucideIcon> = {
   copy: Copy,
@@ -115,25 +117,66 @@ type Row = { it: PopItem; depth: number };
 export default function PopMenuView() {
   const [items, setItems] = useState<PopItem[]>([]);
   const [active, setActive] = useState(-1);
+  const [gen, setGen] = useState(0);
   // 展开着的子菜单（"移动到分组"这种）：就地在下面展开，不另开一层
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    void popmenu.items().then((p) => p && setItems(p.items));
+    void popmenu.items().then((p) => {
+      if (!p) return;
+      setItems(p.items);
+      setGen((g) => g + 1);
+    });
   }, []);
   useEvent('popmenu-items', (p) => {
     setItems(p.items);
     setActive(-1);
     setOpen(new Set());
+    setGen((g) => g + 1);
   });
 
-  // 量好大小再让 Rust 摆到鼠标那里显示（子菜单展开 / 收起后重新量）
+  // 量好最终展开高度再让 Rust 摆到鼠标那里显示（展开时立即预留高度防裁切；收起时待 2g 折叠动画结束后再回缩窗口）
+  const shrinkTimerRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el || !items.length) return;
-    const r = el.getBoundingClientRect();
-    void popmenu.place(r.width + MARGIN * 2, r.height + MARGIN * 2, MARGIN);
+    if (shrinkTimerRef.current !== null) {
+      window.clearTimeout(shrinkTimerRef.current);
+      shrinkTimerRef.current = null;
+    }
+    let targetH = 12; // padding 6*2
+    const calcHeight = (list: PopItem[], depth: number) => {
+      for (const it of list) {
+        if (it.kind === 'separator') targetH += 11;
+        else if (it.kind === 'row') targetH += 32;
+        else {
+          targetH += depth > 0 ? 30 : 32;
+          if (it.submenu && open.has(it.id)) calcHeight(it.submenu, depth + 1);
+        }
+      }
+    };
+    calcHeight(items, 0);
+    const w = el.offsetWidth;
+    const curH = el.offsetHeight;
+    if (targetH >= curH) {
+      void popmenu.place(w + MARGIN * 2, targetH + MARGIN * 2, MARGIN);
+    } else {
+      const { config, playbackRate } = useMotionStore.getState();
+      const waitMs = Math.round(((config.accordionDuration * 200) / 280 * config.accordionSpeed) / playbackRate) + 24;
+      shrinkTimerRef.current = window.setTimeout(() => {
+        shrinkTimerRef.current = null;
+        if (box.current) {
+          void popmenu.place(box.current.offsetWidth + MARGIN * 2, targetH + MARGIN * 2, MARGIN);
+        }
+      }, waitMs);
+    }
+    return () => {
+      if (shrinkTimerRef.current !== null) {
+        window.clearTimeout(shrinkTimerRef.current);
+        shrinkTimerRef.current = null;
+      }
+    };
   }, [items, open]);
 
   // 点别处：窗口失焦就收起
@@ -185,63 +228,73 @@ export default function PopMenuView() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  const renderTree = (list: PopItem[], depth: number): React.ReactNode =>
+    list.map((it, idx) => {
+      if (it.kind === 'separator') return <div key={`sep-${depth}-${idx}`} className="pm-sep" role="separator" />;
+      if (it.kind === 'row') {
+        return (
+          <div key={`row-${depth}-${idx}`} className="pm-row" role="group" aria-label={it.label}>
+            <span className="pm-row__label">{it.label}</span>
+            {it.items.map((b) => {
+              const I = (b.icon && ICONS[b.icon]) || Copy;
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  className={clsx('pm-icon', b.text && 'pm-icon--text', b.on && 'is-on')}
+                  title={b.label}
+                  aria-label={b.label}
+                  aria-pressed={b.on}
+                  onClick={() => void popmenu.pick(b.id)}
+                >
+                  {b.text ?? <I size={16} strokeWidth={1.6} />}
+                </button>
+              );
+            })}
+          </div>
+        );
+      }
+      const flatIdx = rows.findIndex((r) => r.it === it);
+      const I = it.icon ? ICONS[it.icon] : undefined;
+      const expanded = !!it.submenu && open.has(it.id);
+      return (
+        <div key={it.id} className="pm-node">
+          <button
+            type="button"
+            role={it.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+            aria-checked={it.checked}
+            aria-expanded={it.submenu ? expanded : undefined}
+            className={clsx('pm-item', flatIdx === active && 'is-active', it.danger && 'pm-item--danger', depth > 0 && 'pm-item--sub', it.checked && 'is-checked')}
+            disabled={it.disabled}
+            onPointerEnter={() => flatIdx >= 0 && setActive(flatIdx)}
+            onClick={() => choose(it)}
+          >
+            {/* 有图标的：图标照画，勾上的末尾打勾；没图标的勾画在图标的位置 */}
+            <span className="pm-item__icon">{I ? <I size={15} strokeWidth={1.6} /> : it.checked ? <Check size={15} strokeWidth={2} /> : null}</span>
+            <span className="pm-item__label">{it.label}</span>
+            {it.shortcut && (
+              <span className="pm-item__key">
+                {it.shortcut.split('+').map((k, n) => (
+                  <kbd key={n}>{k}</kbd>
+                ))}
+              </span>
+            )}
+            {I && it.checked && <Check className="pm-item__tick" size={14} strokeWidth={2.2} />}
+            {it.submenu && <ChevronDown className={clsx('pm-item__chev', expanded && 'is-open')} size={14} strokeWidth={2} />}
+          </button>
+          {it.submenu && (
+            <Collapsible open={expanded} innerClassName="pm-sub-inner">
+              {renderTree(it.submenu, depth + 1)}
+            </Collapsible>
+          )}
+        </div>
+      );
+    });
+
   return (
     <div className="pm-root" style={{ padding: MARGIN }} onContextMenu={(e) => e.preventDefault()}>
-      <div ref={box} className="pm-menu" role="menu">
-        {rows.map(({ it, depth }, i) => {
-          if (it.kind === 'separator') return <div key={i} className="pm-sep" role="separator" />;
-          if (it.kind === 'row') {
-            return (
-              <div key={i} className="pm-row" role="group" aria-label={it.label}>
-                <span className="pm-row__label">{it.label}</span>
-                {it.items.map((b) => {
-                  const I = (b.icon && ICONS[b.icon]) || Copy;
-                  return (
-                    <button
-                      key={b.id}
-                      type="button"
-                      className={clsx('pm-icon', b.text && 'pm-icon--text', b.on && 'is-on')}
-                      title={b.label}
-                      aria-label={b.label}
-                      aria-pressed={b.on}
-                      onClick={() => void popmenu.pick(b.id)}
-                    >
-                      {b.text ?? <I size={16} strokeWidth={1.6} />}
-                    </button>
-                  );
-                })}
-              </div>
-            );
-          }
-          const I = it.icon ? ICONS[it.icon] : undefined;
-          const expanded = !!it.submenu && open.has(it.id);
-          return (
-            <button
-              key={it.id}
-              type="button"
-              role={it.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
-              aria-checked={it.checked}
-              aria-expanded={it.submenu ? expanded : undefined}
-              className={clsx('pm-item', i === active && 'is-active', it.danger && 'pm-item--danger', depth > 0 && 'pm-item--sub', it.checked && 'is-checked')}
-              disabled={it.disabled}
-              onPointerEnter={() => setActive(i)}
-              onClick={() => choose(it)}
-            >
-              {/* 有图标的：图标照画，勾上的末尾打勾；没图标的勾画在图标的位置 */}
-              <span className="pm-item__icon">{I ? <I size={15} strokeWidth={1.6} /> : it.checked ? <Check size={15} strokeWidth={2} /> : null}</span>
-              <span className="pm-item__label">{it.label}</span>
-              {it.shortcut && (
-                <span className="pm-item__key">
-                  {it.shortcut.split('+').map((k, n) => (
-                    <kbd key={n}>{k}</kbd>
-                  ))}
-                </span>
-              )}
-              {I && it.checked && <Check className="pm-item__tick" size={14} strokeWidth={2.2} />}
-              {it.submenu && <ChevronDown className={clsx('pm-item__chev', expanded && 'is-open')} size={14} strokeWidth={2} />}
-            </button>
-          );
-        })}
+      <div key={gen} ref={box} className="pm-menu" role="menu">
+        <div className="pm-menu__content">{renderTree(items, 0)}</div>
       </div>
       <style>{`
         html[data-view='popmenu'], html[data-view='popmenu'] body { background: transparent !important; overflow: hidden; }
@@ -251,11 +304,26 @@ export default function PopMenuView() {
           border-radius: 12px; background: var(--cn-bg-elevated, var(--cn-bg));
           box-shadow: 0 0 0 0.5px var(--cn-separator), 0 2px 6px rgba(0,0,0,0.12), 0 10px 22px -6px rgba(0,0,0,0.3);
           font: 400 13px/1 var(--cn-font-sans); color: var(--cn-label);
-          animation: pm-in 140ms cubic-bezier(0.2, 0.9, 0.3, 1.1);
           transform-origin: var(--pm-origin, top left);
           user-select: none;
+          animation:
+            pm-in-tf var(--cn-m-menu-dur) var(--cn-m-menu-curve) backwards,
+            cn-fade-in var(--cn-m-menu-op-dur) ease backwards;
         }
-        @keyframes pm-in { from { opacity: 0; transform: scale(0.96); } }
+        @keyframes pm-in-tf {
+          from {
+            transform: translate3d(0, calc(var(--cn-m-menu-offset) * -1), 0) scale(var(--cn-m-menu-squash-x), var(--cn-m-menu-squash-y));
+          }
+        }
+        .pm-menu__content {
+          display: flex; flex-direction: column;
+          animation: pm-content-in var(--cn-m-menu-dur) var(--cn-m-ease-out) var(--cn-m-menu-content-lag) backwards;
+        }
+        @keyframes pm-content-in {
+          from { opacity: 0.72; transform: translate3d(0, calc(var(--cn-m-menu-offset) * -0.5), 0); }
+        }
+        .pm-node { display: flex; flex-direction: column; }
+        .pm-sub-inner { display: flex; flex-direction: column; }
         .pm-item {
           display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px 0 9px;
           border: 0; border-radius: 7px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: default;
@@ -282,7 +350,7 @@ export default function PopMenuView() {
         .pm-item.is-checked { color: var(--cn-accent); }
         .pm-item.is-checked .pm-item__icon { color: var(--cn-accent); }
         .pm-item__tick { margin-left: 14px; color: var(--cn-accent); flex: none; }
-        .pm-item__chev { margin-left: 14px; flex: none; opacity: 0.55; transition: transform 160ms ease; }
+        .pm-item__chev { margin-left: 14px; flex: none; opacity: 0.55; transition: transform var(--cn-m-accordion-dur) var(--cn-m-ease-out); }
         .pm-item__chev.is-open { transform: rotate(180deg); }
         .pm-row { display: flex; align-items: center; gap: 2px; height: 32px; padding: 0 4px 0 34px; }
         .pm-row__label { flex: 1; white-space: nowrap; color: var(--cn-label-secondary); }
@@ -293,6 +361,12 @@ export default function PopMenuView() {
         .pm-icon:hover { background: var(--cn-bg-hover); color: var(--cn-label); }
         .pm-icon--text { width: auto; min-width: 34px; padding: 0 5px; font: 500 11.5px/1 var(--cn-font-sans); font-variant-numeric: tabular-nums; }
         .pm-icon.is-on { background: var(--cn-accent); color: var(--cn-label-on-accent, #fff); }
+        @media (prefers-reduced-motion: reduce) {
+          .pm-menu { animation: cn-fade-in 120ms ease-out both; }
+          .pm-menu__content { animation: none; }
+        }
+        [data-reduced-motion='true'] .pm-menu { animation: cn-fade-in 120ms ease-out both; }
+        [data-reduced-motion='true'] .pm-menu__content { animation: none; }
       `}</style>
     </div>
   );

@@ -256,6 +256,9 @@ pub fn foreground_window() -> Option<WindowHandle> {
     sys::window_enum::foreground_window()
 }
 
+/// 按需挂载的前台窗口切换监听（仅当存在待触发 `@软件` 便签提醒时启动，drop 即卸载）。
+pub use sys::foreground_watch::{watch_foreground_changes, ForegroundWatchGuard};
+
 /// 诊断用：窗口所属的应用现在键盘焦点在哪（macOS；其他平台 None）
 pub fn focused_element(window: WindowHandle) -> Option<String> {
     #[cfg(target_os = "macos")]
@@ -305,6 +308,19 @@ pub fn window_at(x: i32, y: i32) -> Option<WindowHandle> {
 
 pub fn app_info_of(window: WindowHandle) -> Option<AppInfo> {
     sys::window_enum::app_info_of(window)
+}
+
+/// 按进程 PID 解析应用显示名与可执行文件路径（Windows 走 PE FileDescription 缓存，其他平台返回 None）。
+pub fn app_info_of_pid(pid: u32) -> Option<AppInfo> {
+    #[cfg(windows)]
+    {
+        sys::window_enum::app_info_of_pid(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
+    }
 }
 
 /// 把焦点还给指定窗口（绕过前台锁）。
@@ -859,5 +875,63 @@ pub fn is_fullscreen_on_monitor(monitor_bounds: PhysicalRect) -> bool {
     {
         let _ = monitor_bounds;
         false
+    }
+}
+
+/// 自动放行指定窗口的 WebView 麦克风权限请求（Windows WebView2 需显式授权，macOS 走系统权限）。
+pub fn allow_webview_microphone(window: &WebviewWindow) {
+    #[cfg(windows)]
+    {
+        sys::webview_idle::allow_microphone(window);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+    }
+}
+
+/// 调整指定可见窗口的 WebView 内存目标（低内存模式可在不隐藏窗口的情况下压缩 V8 堆与渲染缓存）。
+pub fn set_webview_memory_low(window: &WebviewWindow, low: bool) {
+    #[cfg(windows)]
+    {
+        sys::webview_idle::set_memory_low(window, low);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, low);
+    }
+}
+
+/// 键盘记录与鼠标硬件里程后台遥测守卫（drop 即释放 Raw Input 监听与前台窗口钩子）。
+pub struct InputTelemetryGuard {
+    #[cfg(windows)]
+    _inner: sys::input_telemetry::InputTelemetryGuard,
+}
+
+/// 启动系统级键鼠只读旁路遥测（Windows 基于 Raw Input + RIDEV_INPUTSINK，零输入延迟，暂停时零系统调用）。
+pub fn start_input_telemetry(
+    enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    callback: std::sync::Arc<dyn Fn(RawTelemetryEvent) + Send + Sync>,
+) -> Option<InputTelemetryGuard> {
+    #[cfg(windows)]
+    {
+        sys::input_telemetry::start(enabled, callback).map(|_inner| InputTelemetryGuard { _inner })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (enabled, callback);
+        None
+    }
+}
+
+/// 枚举本机物理键盘与鼠标（自动过滤虚拟驱动、结合 BLE 注册表友好名与实时 WM_INPUT 活跃设备与回报率）。
+pub fn detect_input_hardware() -> InputHardwareSnapshot {
+    #[cfg(windows)]
+    {
+        sys::input_telemetry::detect_hardware()
+    }
+    #[cfg(not(windows))]
+    {
+        InputHardwareSnapshot::default()
     }
 }

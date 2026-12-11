@@ -6,12 +6,14 @@ import * as RadixDropdown from '@radix-ui/react-dropdown-menu';
 import * as RadixTooltip from '@radix-ui/react-tooltip';
 import clsx from 'clsx';
 import { Check, CheckCircle2, Info, XCircle, type LucideIcon } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { create } from 'zustand';
 
+import { captureFlipRects, getCurveForKind, playFlipRects, useMotionStore, useRecedeBackdrop } from '@/lib/motion';
 import { shortcutLabel } from '@/lib/platform';
 import { toastStay } from '@/lib/toast';
+import { renderChineseBreaks, zhHeadingProps } from '@/lib/typography';
 
 import { Button, Icon, TextField } from './controls';
 
@@ -79,8 +81,8 @@ function renderItems(P: Primitive, items: MenuItemSpec[]): ReactNode {
             <span className="cn-menu__shortcut">›</span>
           </P.SubTrigger>
           <P.Portal>
-            <P.SubContent className="cn-menu" sideOffset={4}>
-              {renderItems(P, item.submenu)}
+            <P.SubContent className="cn-menu cn-menu--submenu" sideOffset={4}>
+              <div className="cn-menu__content">{renderItems(P, item.submenu)}</div>
             </P.SubContent>
           </P.Portal>
         </P.Sub>
@@ -139,7 +141,7 @@ export function ContextMenu({
               : undefined
           }
         >
-          {renderItems(RadixContext, items)}
+          <div className="cn-menu__content">{renderItems(RadixContext, items)}</div>
         </RadixContext.Content>
       </RadixContext.Portal>
     </RadixContext.Root>
@@ -165,7 +167,7 @@ export function DropdownMenu({
       <RadixDropdown.Trigger asChild>{children}</RadixDropdown.Trigger>
       <RadixDropdown.Portal>
         <RadixDropdown.Content className={clsx('cn-menu', className)} align={align} sideOffset={4} collisionPadding={8} onCloseAutoFocus={onCloseAutoFocus}>
-          {renderItems(RadixDropdown, items)}
+          <div className="cn-menu__content">{renderItems(RadixDropdown, items)}</div>
         </RadixDropdown.Content>
       </RadixDropdown.Portal>
     </RadixDropdown.Root>
@@ -208,6 +210,11 @@ export function DialogHost() {
   const request = useDialogStore((s) => s.request);
   const [text, setText] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const lastReqRef = useRef<DialogRequest | null>(null);
+  if (request) lastReqRef.current = request;
+  const shown = request ?? lastReqRef.current;
+
+  useRecedeBackdrop(!!request);
 
   useEffect(() => {
     if (request?.kind === 'prompt') setText(request.initial ?? '');
@@ -231,27 +238,31 @@ export function DialogHost() {
             }
           }}
         >
-          <RadixDialog.Title className="cn-dialog__title">{request?.title}</RadixDialog.Title>
-          {request?.body && <RadixDialog.Description className="cn-dialog__body">{request.body}</RadixDialog.Description>}
-          {request?.kind === 'prompt' && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                close(text);
-              }}
-              style={{ marginBottom: 'var(--cn-space-5)' }}
-            >
-              <TextField ref={inputRef} value={text} placeholder={request.placeholder} onChange={(e) => setText(e.target.value)} />
-            </form>
-          )}
-          <div className="cn-dialog__actions">
-            <Button onClick={() => close(null)}>{t('common.cancel')}</Button>
-            <Button
-              variant={request?.danger ? 'danger' : 'primary'}
-              onClick={() => close(request?.kind === 'prompt' ? text : true)}
-            >
-              {request?.confirmLabel ?? t('common.ok')}
-            </Button>
+          <div className="cn-dialog__inner">
+            <RadixDialog.Title className="cn-dialog__title" {...zhHeadingProps(shown?.title)}>
+              {renderChineseBreaks(shown?.title)}
+            </RadixDialog.Title>
+            {shown?.body && <RadixDialog.Description className="cn-dialog__body">{shown.body}</RadixDialog.Description>}
+            {shown?.kind === 'prompt' && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  close(text);
+                }}
+                style={{ marginBottom: 'var(--cn-space-5)' }}
+              >
+                <TextField ref={inputRef} value={text} placeholder={shown.placeholder} onChange={(e) => setText(e.target.value)} />
+              </form>
+            )}
+            <div className="cn-dialog__actions">
+              <Button onClick={() => close(null)}>{t('common.cancel')}</Button>
+              <Button
+                variant={shown?.danger ? 'danger' : 'primary'}
+                onClick={() => close(shown?.kind === 'prompt' ? text : true)}
+              >
+                {shown?.confirmLabel ?? t('common.ok')}
+              </Button>
+            </div>
           </div>
         </RadixDialog.Content>
       </RadixDialog.Portal>
@@ -273,11 +284,13 @@ let toastSeq = 0;
 
 function push(kind: ToastItem['kind'], message: string) {
   const id = ++toastSeq;
-  useToastStore.setState((s) => ({ toasts: [...s.toasts.slice(-2), { id, kind, message }] }));
+  useToastStore.setState((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, message }] }));
   const stay = toastStay(kind, message);
   setTimeout(() => {
     useToastStore.setState((s) => ({ toasts: s.toasts.map((t) => (t.id === id ? { ...t, leaving: true } : t)) }));
-    setTimeout(() => useToastStore.setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), 170);
+    const { config, playbackRate } = useMotionStore.getState();
+    const exitMs = Math.max(120, Math.round((150 * config.toastSpeed) / playbackRate));
+    setTimeout(() => useToastStore.setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), exitMs + 20);
   }, stay);
 }
 
@@ -291,10 +304,31 @@ const toastIcons = { success: CheckCircle2, error: XCircle, info: Info };
 
 export function Toaster() {
   const toasts = useToastStore((s) => s.toasts);
+  const listRef = useRef<HTMLDivElement>(null);
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+
+  useLayoutEffect(() => {
+    const container = listRef.current;
+    if (prevRectsRef.current.size > 0 && container) {
+      const { config, playbackRate } = useMotionStore.getState();
+      const curve = getCurveForKind('toast', config, playbackRate);
+      playFlipRects(container, prevRectsRef.current, {
+        duration: curve.durationMs,
+        easing: curve.css,
+      });
+    }
+    prevRectsRef.current = captureFlipRects(container);
+  }, [toasts]);
+
   return (
-    <div className="cn-toaster" aria-live="polite">
+    <div ref={listRef} className="cn-toaster" aria-live="polite">
       {toasts.map((t) => (
-        <div key={t.id} className={clsx('cn-toast cn-glass', `cn-toast--${t.kind}`)} data-leaving={t.leaving || undefined}>
+        <div
+          key={t.id}
+          data-flip-key={String(t.id)}
+          className={clsx('cn-toast cn-glass', `cn-toast--${t.kind}`)}
+          data-leaving={t.leaving || undefined}
+        >
           <Icon icon={toastIcons[t.kind]} size={16} />
           <span>{t.message}</span>
         </div>

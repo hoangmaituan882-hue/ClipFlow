@@ -12,6 +12,9 @@ html[data-view='color-pin'] #root {
   user-select: none;
   -webkit-user-select: none;
 }
+.cpin[data-closing='true'] .cpin__card {
+  animation: cpin-out var(--cn-m-exit-dur, 120ms) var(--cn-m-ease-exit, ease-in) forwards;
+}
 .cpin__card {
   display: flex;
   align-items: center;
@@ -21,9 +24,13 @@ html[data-view='color-pin'] #root {
   border-radius: 10px;
   color: var(--cn-label);
   font: 500 12px/1 var(--cn-font-sans);
+  transform-origin: top left;
   box-shadow:
     0 4px 14px rgba(0, 0, 0, 0.18),
     0 0 0 0.5px rgba(0, 0, 0, 0.2);
+  animation:
+    cpin-in 240ms var(--cn-m-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) backwards,
+    cn-fade-in 110ms ease-out backwards;
 }
 .cpin__card--open {
   flex-direction: column;
@@ -31,6 +38,52 @@ html[data-view='color-pin'] #root {
   gap: 4px;
   height: auto;
   padding: 8px 8px 10px 12px;
+  animation:
+    cpin-expand 260ms var(--cn-m-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) backwards,
+    cn-fade-in 120ms ease-out backwards;
+}
+@keyframes cpin-in {
+  from {
+    transform: translate3d(0, 6px, 0) scale(0.9);
+  }
+  to {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+@keyframes cpin-expand {
+  from {
+    transform: translate3d(0, -4px, 0) scale(0.96, 0.88);
+  }
+  to {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+@keyframes cpin-out {
+  to {
+    opacity: 0;
+    transform: translate3d(0, 3px, 0) scale(0.93);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cpin__card,
+  .cpin__card--open {
+    animation: cn-fade-in 100ms ease-out backwards;
+  }
+  .cpin[data-closing='true'] .cpin__card {
+    animation: cpin-fade-out 70ms ease-in forwards;
+  }
+}
+[data-reduced-motion='true'] .cpin__card,
+[data-reduced-motion='true'] .cpin__card--open {
+  animation: cn-fade-in 100ms ease-out backwards;
+}
+[data-reduced-motion='true'] .cpin[data-closing='true'] .cpin__card {
+  animation: cpin-fade-out 70ms ease-in forwards;
+}
+@keyframes cpin-fade-out {
+  to {
+    opacity: 0;
+  }
 }
 .cpin__head,
 .cpin__row {

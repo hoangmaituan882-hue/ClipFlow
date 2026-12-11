@@ -41,8 +41,19 @@ pub fn show(app: &AppHandle) {
                 let w = (WIDTH * s).round() as i32;
                 let x = wa.x + (wa.width as i32 - w) / 2;
                 let y = wa.y + (f64::from(wa.height) * TOP_RATIO).round() as i32;
-                // 高度先按一条输入框；页面量好内容后自己往下长
-                let _ = platform::set_bounds(&window, x, y, w as u32, (HEIGHT * s).round() as u32);
+                // 复用窗口时保留当前高度（不再强行压回 120px 截断上次已展开的译文区），再由页面二次精确校准
+                let min_h = (HEIGHT * s).round() as u32;
+                let max_h = (wa.bottom() - y).max(min_h as i32) as u32;
+                let cur_h = window
+                    .outer_size()
+                    .ok()
+                    .map(|sz| {
+                        let old_s = window.scale_factor().unwrap_or(s).max(0.5);
+                        ((f64::from(sz.height) / old_s) * s).round() as u32
+                    })
+                    .unwrap_or(min_h)
+                    .clamp(min_h, max_h);
+                let _ = platform::set_bounds(&window, x, y, w as u32, cur_h);
             }
             let _ = window.show();
             let _ = platform::take_focus(&window);

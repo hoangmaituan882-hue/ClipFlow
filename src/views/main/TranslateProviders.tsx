@@ -6,19 +6,33 @@
 // - "添加翻译"加一个内置里没有的：AI 模型（OpenAI 兼容接口）、DeepLX、或者自己描述的任意 HTTP 接口。
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { GripVertical, Plus, Settings2, Trash2 } from 'lucide-react';
+import { ArrowUpDown, Gauge, GripVertical, Plus, Settings2, Trash2 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { translate } from '@/lib/ipc';
 import type { CustomTranslator, ProviderField, ProviderInfo, Settings } from '@/lib/types';
-import { Button, Select, Switch, TextField } from '@/ui/controls';
+import { Button, Collapsible, Select, Switch, TextField } from '@/ui/controls';
 import { confirmDialog, notify } from '@/ui/overlays';
 import { ProviderLogo } from '@/views/translate/ProviderLogo';
 
 import { Row } from './settingsParts';
 
-type Probe = { state: 'testing' } | { state: 'ok'; ms: number } | { state: 'fail'; error: string };
+type Probe =
+  | { state: 'testing' }
+  | { state: 'ok'; ms: number; sample?: string | null }
+  | { state: 'fail'; ms?: number; error: string };
+
+function latencyTier(ms: number): 'fast' | 'mid' | 'slow' {
+  if (ms < 600) return 'fast';
+  if (ms < 1800) return 'mid';
+  return 'slow';
+}
+
+function formatLatency(ms: number): string {
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
+  return `${ms} ms`;
+}
 type Kind = CustomTranslator['kind'];
 const KINDS: Kind[] = ['ai', 'deeplx', 'http'];
 
@@ -120,16 +134,50 @@ export function TranslateProviderList({ settings, set }: { settings: Settings; s
   };
 
   const [probes, setProbes] = useState<Record<string, Probe>>({});
+  const [probingAll, setProbingAll] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [addKind, setAddKind] = useState<Kind>('ai');
   const probe = async (id: string) => {
     setProbes((p) => ({ ...p, [id]: { state: 'testing' } }));
-    const started = performance.now();
     try {
-      await translate.text({ text: 'Hello, world.', from: 'en', to: 'zh', provider: id, fresh: true });
-      setProbes((p) => ({ ...p, [id]: { state: 'ok', ms: Math.round(performance.now() - started) } }));
+      const res = await translate.probe(id);
+      if (res.ok) {
+        setProbes((p) => ({ ...p, [id]: { state: 'ok', ms: res.latencyMs, sample: res.sample } }));
+      } else {
+        setProbes((p) => ({
+          ...p,
+          [id]: { state: 'fail', ms: res.latencyMs, error: res.error ?? t('settings.translate.probeFail') },
+        }));
+      }
     } catch (err) {
       setProbes((p) => ({ ...p, [id]: { state: 'fail', error: err instanceof Error ? err.message : String(err) } }));
+    }
+  };
+
+  const probeAll = async () => {
+    if (probingAll) return;
+    const targets = tr.providers
+      .map((p) => p.id)
+      .filter((id) => info(id)?.configured ?? true);
+    if (targets.length === 0) return;
+    setProbingAll(true);
+    setProbes((prev) => {
+      const next = { ...prev };
+      for (const id of targets) next[id] = { state: 'testing' };
+      return next;
+    });
+    try {
+      // 最多 4 路并发测速，避免瞬间打满免费网页接口触发限流
+      const queue = [...targets];
+      const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+        while (queue.length > 0) {
+          const id = queue.shift();
+          if (id) await probe(id);
+        }
+      });
+      await Promise.all(workers);
+    } finally {
+      setProbingAll(false);
     }
   };
 
@@ -214,8 +262,57 @@ export function TranslateProviderList({ settings, set }: { settings: Settings; s
     setOpen(c.id);
   };
 
+  const okProbes = order
+    .map((id) => {
+      const p = probes[id];
+      return p?.state === 'ok' ? { id, ms: p.ms } : null;
+    })
+    .filter((x): x is { id: string; ms: number } => x !== null)
+    .sort((a, b) => a.ms - b.ms);
+  const fastest = okProbes[0] ?? null;
+  const fastestName = fastest
+    ? (tr.custom.find((c) => c.id === fastest.id)?.name ?? info(fastest.id)?.name ?? fastest.id)
+    : null;
+  const sortByLatency = () => {
+    if (okProbes.length < 2) return;
+    const rank = new Map(okProbes.map((x, idx) => [x.id, idx]));
+    const next = [...order].sort((a, b) => {
+      const ra = rank.get(a);
+      const rb = rank.get(b);
+      if (ra !== undefined && rb !== undefined) return ra - rb;
+      if (ra !== undefined) return -1;
+      if (rb !== undefined) return 1;
+      return 0;
+    });
+    commit(next);
+    notify.success(t('settings.translate.sortedByLatency'));
+  };
+
   return (
     <>
+      <Row
+        title={t('settings.translate.latencyTitle')}
+        desc={
+          fastest && fastestName
+            ? t('settings.translate.latencySummary', {
+                name: fastestName,
+                ms: formatLatency(fastest.ms),
+                count: okProbes.length,
+              })
+            : t('settings.translate.latencyDesc')
+        }
+      >
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          {okProbes.length >= 2 && (
+            <Button size="sm" variant="ghost" icon={ArrowUpDown} disabled={probingAll} onClick={sortByLatency}>
+              {t('settings.translate.sortByLatency')}
+            </Button>
+          )}
+          <Button size="sm" icon={Gauge} loading={probingAll} onClick={() => void probeAll()}>
+            {probingAll ? t('settings.translate.probingAll') : t('settings.translate.probeAll')}
+          </Button>
+        </div>
+      </Row>
       {order.map((id) => {
         const entry = tr.providers.find((p) => p.id === id);
         if (!entry) return null;
@@ -267,9 +364,17 @@ export function TranslateProviderList({ settings, set }: { settings: Settings; s
             >
               {p && p.state !== 'testing' &&
                 (p.state === 'ok' ? (
-                  <span className="set-row__ok">{t('settings.translate.probeOk', { ms: p.ms })}</span>
+                  <span
+                    className="latency-pill cn-numeric"
+                    data-tier={latencyTier(p.ms)}
+                    title={p.sample ? `${t('settings.translate.probeSample')} ${p.sample}` : undefined}
+                  >
+                    <i className="latency-pill__dot" />
+                    {formatLatency(p.ms)}
+                  </span>
                 ) : (
-                  <span className="set-row__error" title={p.error}>
+                  <span className="latency-pill" data-tier="fail" title={p.error}>
+                    <i className="latency-pill__dot" />
                     {t('settings.translate.probeFail')}
                   </span>
                 ))}
@@ -291,80 +396,82 @@ export function TranslateProviderList({ settings, set }: { settings: Settings; s
                 }
               />
             </Row>
-            {open === id && (
-              <div className="set-sub">
-                {custom && (
-                  <>
-                    <TextRow title={t('settings.translate.customName')} value={custom.name} onSave={(v) => v && updateCustom(id, { name: v })} />
-                    <TextRow
-                      title={t(custom.kind === 'ai' ? 'settings.translate.baseUrl' : 'settings.translate.customUrl')}
-                      desc={t(`settings.translate.urlDesc.${custom.kind}`)}
-                      value={custom.url}
-                      placeholder={custom.kind === 'deeplx' ? 'https://example.com/translate' : 'https://'}
-                      onSave={(v) => updateCustom(id, { url: v })}
-                    />
-                    {custom.kind === 'ai' && (
-                      <>
-                        <TextRow title={t('settings.translate.model')} value={custom.model} placeholder="gpt-4o-mini" onSave={(v) => updateCustom(id, { model: v })} />
-                        <TextRow
-                          title={t('settings.translate.customPrompt')}
-                          desc={t('settings.translate.customPromptDesc')}
-                          value={custom.prompt}
-                          multiline
-                          onSave={(v) => updateCustom(id, { prompt: v })}
-                        />
-                      </>
-                    )}
-                    {custom.kind === 'http' && (
-                      <>
-                        <TextRow
-                          title={t('settings.translate.customHeaders')}
-                          desc={t('settings.translate.customHeadersDesc')}
-                          value={custom.headers}
-                          placeholder="Authorization: Bearer {key}"
-                          multiline
-                          onSave={(v) => updateCustom(id, { headers: v })}
-                        />
-                        <TextRow
-                          title={t('settings.translate.customBody')}
-                          desc={t('settings.translate.customBodyDesc')}
-                          value={custom.body}
-                          multiline
-                          onSave={(v) => updateCustom(id, { body: v })}
-                        />
-                        <TextRow
-                          title={t('settings.translate.customPath')}
-                          desc={t('settings.translate.customPathDesc')}
-                          value={custom.path}
-                          placeholder="data.translations.0.text"
-                          onSave={(v) => updateCustom(id, { path: v })}
-                        />
-                      </>
-                    )}
-                  </>
-                )}
-                {fields.map((f) => (
-                  <FieldRow key={f.key} provider={id} field={f} onSaved={refresh} />
-                ))}
-                {id === 'openai' && (
-                  <>
-                    <TextRow
-                      title={t('settings.translate.baseUrl')}
-                      desc={t('settings.translate.baseUrlDesc')}
-                      value={tr.customBaseUrl}
-                      onSave={(v) => set((d) => void (d.translate.customBaseUrl = v))}
-                    />
-                    <TextRow title={t('settings.translate.model')} value={tr.customModel} onSave={(v) => set((d) => void (d.translate.customModel = v))} />
-                  </>
-                )}
-                {custom && (
-                  <Row title={t('settings.translate.removeCustom')}>
-                    <Button size="sm" variant="danger" icon={Trash2} onClick={() => void removeCustom(custom)}>
-                      {t('common.delete')}
-                    </Button>
-                  </Row>
-                )}
-              </div>
+            {hasSettings && (
+              <Collapsible open={open === id}>
+                <div className="set-sub">
+                  {custom && (
+                    <>
+                      <TextRow title={t('settings.translate.customName')} value={custom.name} onSave={(v) => v && updateCustom(id, { name: v })} />
+                      <TextRow
+                        title={t(custom.kind === 'ai' ? 'settings.translate.baseUrl' : 'settings.translate.customUrl')}
+                        desc={t(`settings.translate.urlDesc.${custom.kind}`)}
+                        value={custom.url}
+                        placeholder={custom.kind === 'deeplx' ? 'https://example.com/translate' : 'https://'}
+                        onSave={(v) => updateCustom(id, { url: v })}
+                      />
+                      {custom.kind === 'ai' && (
+                        <>
+                          <TextRow title={t('settings.translate.model')} value={custom.model} placeholder="gpt-4o-mini" onSave={(v) => updateCustom(id, { model: v })} />
+                          <TextRow
+                            title={t('settings.translate.customPrompt')}
+                            desc={t('settings.translate.customPromptDesc')}
+                            value={custom.prompt}
+                            multiline
+                            onSave={(v) => updateCustom(id, { prompt: v })}
+                          />
+                        </>
+                      )}
+                      {custom.kind === 'http' && (
+                        <>
+                          <TextRow
+                            title={t('settings.translate.customHeaders')}
+                            desc={t('settings.translate.customHeadersDesc')}
+                            value={custom.headers}
+                            placeholder="Authorization: Bearer {key}"
+                            multiline
+                            onSave={(v) => updateCustom(id, { headers: v })}
+                          />
+                          <TextRow
+                            title={t('settings.translate.customBody')}
+                            desc={t('settings.translate.customBodyDesc')}
+                            value={custom.body}
+                            multiline
+                            onSave={(v) => updateCustom(id, { body: v })}
+                          />
+                          <TextRow
+                            title={t('settings.translate.customPath')}
+                            desc={t('settings.translate.customPathDesc')}
+                            value={custom.path}
+                            placeholder="data.translations.0.text"
+                            onSave={(v) => updateCustom(id, { path: v })}
+                          />
+                        </>
+                      )}
+                    </>
+                  )}
+                  {fields.map((f) => (
+                    <FieldRow key={f.key} provider={id} field={f} onSaved={refresh} />
+                  ))}
+                  {id === 'openai' && (
+                    <>
+                      <TextRow
+                        title={t('settings.translate.baseUrl')}
+                        desc={t('settings.translate.baseUrlDesc')}
+                        value={tr.customBaseUrl}
+                        onSave={(v) => set((d) => void (d.translate.customBaseUrl = v))}
+                      />
+                      <TextRow title={t('settings.translate.model')} value={tr.customModel} onSave={(v) => set((d) => void (d.translate.customModel = v))} />
+                    </>
+                  )}
+                  {custom && (
+                    <Row title={t('settings.translate.removeCustom')}>
+                      <Button size="sm" variant="danger" icon={Trash2} onClick={() => void removeCustom(custom)}>
+                        {t('common.delete')}
+                      </Button>
+                    </Row>
+                  )}
+                </div>
+              </Collapsible>
             )}
           </div>
         );

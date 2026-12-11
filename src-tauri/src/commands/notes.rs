@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Emitter, WebviewWindow};
+use tauri::{ipc::InvokeBody, ipc::Request, AppHandle, Emitter, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use super::blocking;
@@ -10,6 +10,9 @@ use crate::error::{AppError, AppResult};
 use crate::events;
 use crate::notes::{self, LaunchOrigin, LogicalRect};
 use crate::state::state;
+use crate::storage::note_triggers::{
+    self as trigger_store, KnownAppEntry, NoteTrigger, NoteTriggerSpec,
+};
 use crate::storage::notes::{
     self as store, ImportResult, NewNoteInput, NoteItem, NoteQuery, NoteStats, UpdateNoteInput,
 };
@@ -49,14 +52,17 @@ pub async fn notes_update(app: AppHandle, input: UpdateNoteInput) -> AppResult<N
     let pinned_changed = input.pinned;
     let id = input.id.clone();
     let app_bg = app.clone();
-    let note = blocking(move || state(&app_bg).db.with(|c| store::update(c, &input))).await?;
-    notes::record_last_worked_note(&note.id);
+    let (note, changed) =
+        blocking(move || state(&app_bg).db.with(|c| store::update_checked(c, &input))).await?;
     if let Some(pinned) = pinned_changed {
         notes::set_editor_pinned(&app, &id, pinned);
     }
-    crate::sync::on_note_changed(&app, &note);
-    notes::folder_sync::on_note_changed(&app, &note);
-    let _ = app.emit(events::NOTES_CHANGED, &note.id);
+    if changed {
+        notes::record_last_worked_note(&note.id);
+        crate::sync::on_note_changed(&app, &note);
+        notes::folder_sync::on_note_changed(&app, &note);
+        let _ = app.emit(events::NOTES_CHANGED, &note.id);
+    }
     Ok(note)
 }
 
@@ -81,7 +87,9 @@ pub async fn notes_set_status(
             notes::folder_sync::on_note_changed(&app, note);
         }
     }
+    notes::triggers::wake(&app);
     let _ = app.emit(events::NOTES_CHANGED, &ids);
+    let _ = app.emit(events::NOTES_TRIGGERS_CHANGED, "status");
     Ok(count)
 }
 
@@ -97,13 +105,37 @@ pub async fn notes_reorder(app: AppHandle, ordered_ids: Vec<String>) -> AppResul
 pub async fn notes_delete(app: AppHandle, ids: Vec<String>) -> AppResult<usize> {
     let ids_for_close = ids.clone();
     let app_bg = app.clone();
-    let count = blocking(move || state(&app_bg).db.with(|c| store::delete_many(c, &ids))).await?;
+    let (count, media_candidates) = blocking(move || {
+        let mut media = Vec::new();
+        for id in &ids {
+            if let Ok(item) = state(&app_bg).db.with(|c| store::get(c, id)) {
+                for rel in notes::voice::extract_referenced_media_paths(&item.body) {
+                    if !media.contains(&rel) {
+                        media.push(rel);
+                    }
+                }
+            }
+        }
+        let deleted = state(&app_bg).db.with(|c| store::delete_many(c, &ids))?;
+        Ok((deleted, media))
+    })
+    .await?;
+    let app_clean = app.clone();
+    if !media_candidates.is_empty() {
+        let _ = blocking(move || {
+            notes::voice::cleanup_orphaned_media(&app_clean, &media_candidates);
+            Ok(())
+        })
+        .await;
+    }
     for id in &ids_for_close {
         notes::close_editor(&app, id, false);
         crate::sync::on_note_deleted(&app, id);
         notes::folder_sync::on_note_deleted(&app, id);
     }
+    notes::triggers::wake(&app);
     let _ = app.emit(events::NOTES_CHANGED, "delete");
+    let _ = app.emit(events::NOTES_TRIGGERS_CHANGED, "delete");
     Ok(count)
 }
 
@@ -321,4 +353,280 @@ pub async fn notes_import(app: AppHandle) -> AppResult<ImportResult> {
         let _ = app.emit(events::NOTES_CHANGED, "import");
     }
     Ok(res)
+}
+
+// ───────────────────────── 便签时间与上下文触发器 ─────────────────────────
+
+#[tauri::command]
+pub async fn notes_triggers_list(
+    app: AppHandle,
+    note_id: Option<String>,
+) -> AppResult<Vec<NoteTrigger>> {
+    blocking(move || {
+        state(&app).db.with(|c| match note_id.as_deref() {
+            Some(id) if !id.is_empty() => trigger_store::list_for_note(c, id),
+            _ => trigger_store::list_all(c),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn notes_triggers_sync(
+    app: AppHandle,
+    note_id: String,
+    specs: Vec<NoteTriggerSpec>,
+) -> AppResult<Vec<NoteTrigger>> {
+    let app_bg = app.clone();
+    blocking(move || notes::triggers::sync_note_triggers(&app_bg, &note_id, specs)).await
+}
+
+#[tauri::command]
+pub async fn notes_trigger_action(
+    app: AppHandle,
+    id: String,
+    action: String,
+    delta_ms: Option<i64>,
+) -> AppResult<Option<NoteTrigger>> {
+    let app_bg = app.clone();
+    blocking(move || notes::triggers::handle_action(&app_bg, &id, &action, delta_ms)).await
+}
+
+#[tauri::command]
+pub async fn notes_known_apps(
+    app: AppHandle,
+    refresh: Option<bool>,
+) -> AppResult<Vec<KnownAppEntry>> {
+    let app_bg = app.clone();
+    let do_refresh = refresh.unwrap_or(false);
+    blocking(move || notes::triggers::get_known_apps(&app_bg, do_refresh)).await
+}
+
+// ───────────────────────── 便签图片附件（全走 AppPaths 数据目录，零 C 盘写入） ─────────────────────────
+
+const MAX_NOTE_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+
+fn sanitize_image_ext(raw: &str) -> Option<&'static str> {
+    match raw.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "png" => Some("png"),
+        "jpg" | "jpeg" => Some("jpg"),
+        "webp" => Some("webp"),
+        "gif" => Some("gif"),
+        "bmp" => Some("bmp"),
+        "avif" => Some("avif"),
+        _ => None,
+    }
+}
+
+fn copy_image_file_into_notes(app: &AppHandle, src: &std::path::Path) -> AppResult<Option<String>> {
+    if !src.is_file() {
+        return Ok(None);
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .and_then(sanitize_image_ext);
+    let Some(ext) = ext else {
+        return Ok(None);
+    };
+    let meta = std::fs::metadata(src)?;
+    if meta.len() == 0 || meta.len() as usize > MAX_NOTE_IMAGE_BYTES {
+        return Ok(None);
+    }
+    let rel = state(app).paths.new_rel_file("notes", ext)?;
+    let abs = state(app).paths.abs(&rel);
+    std::fs::copy(src, &abs)?;
+    Ok(Some(rel))
+}
+
+#[tauri::command]
+pub async fn notes_save_image_files(
+    app: AppHandle,
+    paths: Vec<String>,
+) -> AppResult<Vec<String>> {
+    let app_bg = app.clone();
+    blocking(move || {
+        let mut saved = Vec::new();
+        for p in paths {
+            if let Some(rel) = copy_image_file_into_notes(&app_bg, std::path::Path::new(&p))? {
+                saved.push(rel);
+            }
+        }
+        Ok(saved)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn notes_save_image_bytes(app: AppHandle, req: Request<'_>) -> AppResult<String> {
+    let ext = req
+        .headers()
+        .get("x-meta")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| v.get("ext").and_then(|e| e.as_str()).map(ToOwned::to_owned))
+        .as_deref()
+        .and_then(sanitize_image_ext)
+        .unwrap_or("png");
+
+    let bytes = match req.body() {
+        InvokeBody::Raw(b) => b.clone(),
+        InvokeBody::Json(_) => return Err(AppError::msg("需要原始图片二进制内容")),
+    };
+    if bytes.is_empty() || bytes.len() > MAX_NOTE_IMAGE_BYTES {
+        return Err(AppError::msg("图片为空或超过 32MB 限制"));
+    }
+
+    let app_bg = app.clone();
+    blocking(move || {
+        let rel = state(&app_bg).paths.new_rel_file("notes", ext)?;
+        let abs = state(&app_bg).paths.abs(&rel);
+        std::fs::write(&abs, &bytes)?;
+        Ok(rel)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn notes_pick_images(app: AppHandle) -> AppResult<Vec<String>> {
+    let app_dlg = app.clone();
+    let paths: Vec<PathBuf> = blocking(move || {
+        let picked = app_dlg
+            .dialog()
+            .file()
+            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"])
+            .blocking_pick_files();
+        Ok(picked
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| f.into_path().ok())
+            .collect())
+    })
+    .await?;
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let app_bg = app.clone();
+    blocking(move || {
+        let mut saved = Vec::new();
+        for p in paths {
+            if let Some(rel) = copy_image_file_into_notes(&app_bg, &p)? {
+                saved.push(rel);
+            }
+        }
+        Ok(saved)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn notes_delete_image(app: AppHandle, rel_path: String) -> AppResult<()> {
+    let norm = rel_path.trim().replace('\\', "/");
+    if !norm.starts_with("notes/") || norm.contains("..") {
+        return Ok(());
+    }
+    let app_bg = app.clone();
+    blocking(move || {
+        let abs = state(&app_bg).paths.abs(&norm);
+        if abs.is_file() {
+            let _ = std::fs::remove_file(abs);
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn load_note_image_payload(app: &AppHandle, rel_path: &str) -> AppResult<crate::platform::ClipboardPayload> {
+    let norm = rel_path.trim().replace('\\', "/");
+    if !norm.starts_with("notes/") || norm.contains("..") {
+        return Err(AppError::msg("非法的便签图片路径"));
+    }
+    let abs = state(app).paths.abs(&norm);
+    if !abs.is_file() {
+        return Err(AppError::msg("图片文件不存在"));
+    }
+    let is_gif = abs
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    if is_gif {
+        return Ok(crate::platform::ClipboardPayload::Files(vec![abs]));
+    }
+    let bytes = std::fs::read(&abs)?;
+    let img = image::load_from_memory(&bytes)
+        .map_err(|e| AppError::msg(format!("解码便签图片失败：{e}")))?
+        .to_rgba8();
+    let is_png = abs
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    Ok(crate::platform::ClipboardPayload::Image {
+        image: img,
+        png: is_png.then_some(bytes),
+    })
+}
+
+/// 一键复制便签里的图片到系统剪贴板（方便直接粘贴进微信 / 飞书 / 文档）。
+#[tauri::command]
+pub async fn notes_copy_image(app: AppHandle, rel_path: String) -> AppResult<()> {
+    let app_bg = app.clone();
+    blocking(move || {
+        let payload = load_note_image_payload(&app_bg, &rel_path)?;
+        crate::clipboard::write_own(&app_bg, &payload, None)
+    })
+    .await
+}
+
+/// 将便签里的图片拖出便签窗口并在目标窗口松手：直接粘贴到光标所在软件（微信 / 飞书 / 桌面等）。
+#[tauri::command]
+pub async fn notes_drop_paste_image(app: AppHandle, rel_path: String) -> AppResult<()> {
+    let app_bg = app.clone();
+    blocking(move || {
+        let payload = load_note_image_payload(&app_bg, &rel_path)?;
+        crate::clipboard::panel::paste_at_cursor(&app_bg, &payload, None)
+    })
+    .await
+}
+
+/// 保存便签录音二进制到 E 盘应用数据目录 `notes/audio/YYYY/MM/<uuid>.<ext>`。
+#[tauri::command]
+pub async fn notes_save_audio_bytes(app: AppHandle, req: Request<'_>) -> AppResult<String> {
+    let ext = req
+        .headers()
+        .get("x-meta")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| v.get("ext").and_then(|e| e.as_str()).map(ToOwned::to_owned))
+        .unwrap_or_else(|| "wav".to_string());
+
+    let bytes = match req.body() {
+        InvokeBody::Raw(b) => b.clone(),
+        InvokeBody::Json(_) => return Err(AppError::msg("需要原始音频二进制内容")),
+    };
+
+    let app_bg = app.clone();
+    blocking(move || notes::voice::save_audio_bytes(&app_bg, &bytes, &ext)).await
+}
+
+#[tauri::command]
+pub async fn notes_delete_audio(app: AppHandle, rel_path: String) -> AppResult<()> {
+    let app_bg = app.clone();
+    blocking(move || {
+        notes::voice::delete_audio(&app_bg, &rel_path);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn notes_transcribe_audio(
+    app: AppHandle,
+    rel_path: String,
+) -> AppResult<notes::voice::VoiceTranscribeResult> {
+    notes::voice::transcribe_audio(&app, &rel_path).await
+}
+
+#[tauri::command]
+pub async fn notes_polish_transcript(app: AppHandle, text: String) -> AppResult<String> {
+    notes::voice::polish_transcript(&app, &text).await
 }

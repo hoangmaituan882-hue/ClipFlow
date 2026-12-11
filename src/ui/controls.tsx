@@ -5,9 +5,10 @@ import * as RadixSlider from '@radix-ui/react-slider';
 import * as RadixSwitch from '@radix-ui/react-switch';
 import clsx from 'clsx';
 import { Check, ChevronsUpDown, Search, X, type LucideIcon } from 'lucide-react';
-import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
+import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
 
 import { keyLabel } from '@/lib/platform';
+import { renderChineseBreaks, zhHeadingProps } from '@/lib/typography';
 
 export function Icon({ icon: C, size = 16, className }: { icon: LucideIcon; size?: number; className?: string }) {
   return <C size={size} strokeWidth={1.5} absoluteStrokeWidth className={className} aria-hidden />;
@@ -133,16 +134,58 @@ export function Segmented<T extends string>({
   value,
   options,
   onChange,
+  className,
 }: {
   value: T;
   options: { value: T; label: ReactNode }[];
   onChange: (v: T) => void;
+  className?: string;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const btnRefs = useRef<Map<T, HTMLButtonElement>>(new Map());
+  const measuredOnceRef = useRef(false);
+  const [thumb, setThumb] = useState<{ left: number; width: number; ready: boolean; animated: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+    animated: false,
+  });
+
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    const btn = btnRefs.current.get(value);
+    if (!root || !btn) return;
+    const measure = () => {
+      const w = btn.offsetWidth;
+      if (w <= 0) return;
+      const animated = measuredOnceRef.current;
+      measuredOnceRef.current = true;
+      setThumb({ left: btn.offsetLeft, width: w, ready: true, animated });
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(root);
+    ro.observe(btn);
+    return () => ro.disconnect();
+  }, [value, options]);
+
   return (
-    <div className="cn-segmented" role="radiogroup">
+    <div ref={rootRef} className={clsx('cn-segmented', className)} role="radiogroup">
+      {thumb.ready && thumb.width > 0 && (
+        <span
+          aria-hidden="true"
+          className={clsx('cn-segmented__thumb', thumb.animated && 'is-animated')}
+          style={{ width: thumb.width, transform: `translateX(${thumb.left}px)` }}
+        />
+      )}
       {options.map((o) => (
         <button
           key={o.value}
+          ref={(el) => {
+            if (el) btnRefs.current.set(o.value, el);
+            else btnRefs.current.delete(o.value);
+          }}
           type="button"
           role="radio"
           aria-checked={o.value === value}
@@ -179,7 +222,7 @@ export function Select<T extends string>({
       </RadixSelect.Trigger>
       <RadixSelect.Portal>
         <RadixSelect.Content className="cn-menu" position="popper" sideOffset={4}>
-          <RadixSelect.Viewport>
+          <RadixSelect.Viewport className="cn-menu__content">
             {options.map((o) => (
               <RadixSelect.Item key={o.value} value={o.value} className="cn-menu__item">
                 <span className="cn-menu__check">
@@ -202,23 +245,32 @@ export function Slider({
   min,
   max,
   step = 1,
+  defaultValue,
   onChange,
   onCommit,
   width,
   label,
+  className,
 }: {
   value: number;
   min: number;
   max: number;
   step?: number;
+  defaultValue?: number;
   onChange: (v: number) => void;
   onCommit?: (v: number) => void;
   width?: number;
   label?: string;
+  className?: string;
 }) {
+  const defaultPct =
+    defaultValue !== undefined && max > min
+      ? Math.max(0, Math.min(100, ((defaultValue - min) / (max - min)) * 100))
+      : null;
+
   return (
     <RadixSlider.Root
-      className="cn-slider"
+      className={clsx('cn-slider', className)}
       style={width ? { width } : undefined}
       value={[value]}
       min={min}
@@ -229,9 +281,43 @@ export function Slider({
     >
       <RadixSlider.Track className="cn-slider__track">
         <RadixSlider.Range className="cn-slider__range" />
+        {defaultPct !== null && (
+          <span
+            aria-hidden="true"
+            className="cn-slider__default"
+            style={{ left: `${defaultPct}%` }}
+          />
+        )}
       </RadixSlider.Track>
       <RadixSlider.Thumb className="cn-slider__thumb" aria-label={label} />
     </RadixSlider.Root>
+  );
+}
+
+/** 通用 2g 展开/折叠容器：平滑过渡高度联动下方内容，折叠时自动禁止焦点落入隐藏区域。 */
+export function Collapsible({
+  open,
+  className,
+  innerClassName,
+  children,
+}: {
+  open: boolean;
+  className?: string;
+  innerClassName?: string;
+  children: ReactNode;
+}) {
+  const innerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = innerRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    if (el) el.inert = !open;
+  }, [open]);
+
+  return (
+    <div className={clsx('cn-collapse', className)} data-open={open ? 'true' : 'false'}>
+      <div ref={innerRef} className={clsx('cn-collapse__inner', innerClassName)} aria-hidden={!open}>
+        {children}
+      </div>
+    </div>
   );
 }
 
@@ -262,7 +348,9 @@ export function EmptyState({
       <span className="cn-empty__icon">
         <Icon icon={icon} size={48} />
       </span>
-      <div className="cn-empty__title">{title}</div>
+      <div className="cn-empty__title" {...zhHeadingProps(title)}>
+        {renderChineseBreaks(title)}
+      </div>
       {description && <div className="cn-empty__desc">{description}</div>}
       {action}
     </div>
@@ -274,9 +362,10 @@ export function Kbd({ keys }: { keys: string }) {
   return (
     <span className="cn-kbd-group">
       {parts.map((k, i) => (
-        <kbd key={i} className="cn-kbd">
-          {keyLabel(k)}
-        </kbd>
+        <span key={i} className="cn-kbd-slot">
+          {i > 0 && <span className="cn-kbd-plus" aria-hidden="true">+</span>}
+          <kbd className="cn-kbd">{keyLabel(k)}</kbd>
+        </span>
       ))}
     </span>
   );

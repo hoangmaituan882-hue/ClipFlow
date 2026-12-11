@@ -9,8 +9,10 @@ import { isChineseUi } from '@/i18n';
 import { useEvent } from '@/lib/events';
 import { formatBytes } from '@/lib/format';
 import { update } from '@/lib/ipc';
+import { useRecedeBackdrop } from '@/lib/motion';
 import { isMac } from '@/lib/platform';
 import { useSettings } from '@/lib/settings';
+import { renderChineseBreaks, zhHeadingProps, ZhHeading } from '@/lib/typography';
 import type { UpdateChanges, UpdateStatus } from '@/lib/types';
 import { Button } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
@@ -33,7 +35,7 @@ export function UpdateBanner({ status, onOpen }: { status: UpdateStatus; onOpen:
     <button type="button" className="update-banner" onClick={onOpen}>
       <ArrowUpCircle size={20} />
       <span className="update-banner__text">
-        <b>{t('update.banner', { version: status.available.version })}</b>
+        <ZhHeading as="b">{t('update.banner', { version: status.available.version })}</ZhHeading>
         <span>{t('update.bannerHint')}</span>
       </span>
       <ChevronRight size={16} />
@@ -61,6 +63,7 @@ function Section({ icon: Icon, title, items, tone }: { icon: LucideIcon; title: 
 export function UpdateDialog({ status, open, onClose }: { status: UpdateStatus; open: boolean; onClose: () => void }) {
   const { t } = useTranslation();
   const info = status.available;
+  useRecedeBackdrop(open && !!info);
   if (!info) return null;
   const changes: UpdateChanges = (!isChineseUi() && info.changesEn) || info.changes;
   const empty = !changes.added.length && !changes.fixed.length && !changes.improved.length;
@@ -88,12 +91,18 @@ export function UpdateDialog({ status, open, onClose }: { status: UpdateStatus; 
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="cn-dialog-overlay" />
         <RadixDialog.Content className="cn-dialog update-dialog" aria-describedby={undefined}>
+          <div className="cn-dialog__inner">
           <div className="update-dialog__head">
             <span className="update-dialog__icon">
               <ArrowUpCircle size={22} />
             </span>
             <div>
-              <RadixDialog.Title className="cn-dialog__title update-dialog__title">{t('update.title', { version: info.version })}</RadixDialog.Title>
+              <RadixDialog.Title
+                className="cn-dialog__title update-dialog__title"
+                {...zhHeadingProps(t('update.title', { version: info.version }))}
+              >
+                {renderChineseBreaks(t('update.title', { version: info.version }))}
+              </RadixDialog.Title>
               <div className="update-dialog__meta">{meta.join(' · ')}</div>
             </div>
           </div>
@@ -133,6 +142,7 @@ export function UpdateDialog({ status, open, onClose }: { status: UpdateStatus; 
             <Button variant="primary" loading={busy} onClick={install}>
               {t('update.install')}
             </Button>
+          </div>
           </div>
         </RadixDialog.Content>
       </RadixDialog.Portal>

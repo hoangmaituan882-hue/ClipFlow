@@ -1,0 +1,854 @@
+/* 纸上贴影（NotePhotoDeck）：与 344×344 便签纸面和文字排版和谐统一的照片与堆叠交互
+   - 柔和纸面镶边 + 留白呼吸感，不挤压文字、无生硬重框、无荧光光效
+   - 多图默认手叠拍立得式堆叠，悬停轻柔呼气扇开，点击弹性翻牌，支持一键切换平铺网格 */
+
+.hmn-photos {
+  margin-top: 12px;
+  padding-bottom: 4px;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  user-select: none;
+}
+
+.hmn-photos.is-placed-top {
+  order: -1;
+  margin-top: 2px;
+  margin-bottom: 12px;
+  padding-bottom: 0;
+}
+
+.hmn-photos.is-placed-bottom {
+  order: 2;
+}
+
+/* ── 靠右 / 靠左浮动图文自适应环绕（充分利用文字旁侧留白，超过图片底边后正文自动铺满整宽） ── */
+.hmn-photos.is-float {
+  position: relative;
+  z-index: 2;
+  margin-top: 2px;
+  padding-bottom: 0;
+  gap: 5px;
+  shape-outside: margin-box;
+  transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hmn-photos.is-float-right {
+  float: right;
+  margin: 2px 0 10px 12px;
+}
+
+.hmn-photos.is-float-left {
+  float: left;
+  margin: 2px 12px 10px 0;
+}
+
+.hmn-photos.is-float .hmn-photos__stack-stage {
+  height: 122px;
+  margin: 2px 5px 4px;
+}
+
+/* ── 自由画布坐标模式（方案 B：任意 (x, y) 贴纸定位 + 实时二维文字避让） ── */
+.hmn-photos.is-free-canvas {
+  position: absolute;
+  z-index: 6;
+  margin: 0;
+  padding: 0;
+  gap: 5px;
+  transition: width 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hmn-photos.is-free-canvas .hmn-photos__stack-stage {
+  height: 118px;
+  margin: 2px 5px 4px;
+}
+
+/* ── 真实贴纸直操纵：拎起悬停物理阴影 + 惯性微倾 + 落纸微弹 ── */
+.hmn-photos.is-sticker-lifted {
+  position: absolute;
+  z-index: 42;
+  margin: 0;
+  padding: 0;
+  gap: 5px;
+  pointer-events: none;
+  transform-origin: center center;
+  will-change: transform;
+  transition:
+    transform 90ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 130ms ease-out;
+}
+
+.hmn-photos.is-sticker-lifted .hmn-photos__stack-stage {
+  height: 118px;
+  margin: 2px 5px 4px;
+}
+
+.hmn-photos.is-sticker-lifted .hmn-photo-card {
+  box-shadow:
+    0 20px 38px rgba(0, 0, 0, 0.2),
+    0 6px 14px rgba(0, 0, 0, 0.11),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.48);
+}
+
+.is-dark-card .hmn-photos.is-sticker-lifted .hmn-photo-card {
+  box-shadow:
+    0 22px 42px rgba(0, 0, 0, 0.52),
+    0 6px 14px rgba(0, 0, 0, 0.32),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.22);
+}
+
+.hmn-photos.is-sticker-lifted .hmn-photo-card__actions,
+.hmn-photos.is-sticker-lifted .hmn-photo-resize,
+.hmn-photos.is-sticker-lifted .hmn-photos__bar {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.hmn-photos.is-resizing,
+.hmn-photos.is-resizing .hmn-photo-card {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hmn-photos.is-sticker-land {
+    animation: hmn-sticker-press-land 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+@keyframes hmn-sticker-press-land {
+  0% {
+    transform: scale(1.032) rotate(-0.6deg);
+  }
+  58% {
+    transform: scale(0.992) rotate(0.15deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+/* 靠右浮动或自由画布右半区时，缩放手柄翻到内侧左下角，向左拉宽符合直觉 */
+.hmn-photos.is-float-right .hmn-photo-resize,
+.hmn-photos.is-free-canvas.is-free-right .hmn-photo-resize {
+  right: auto;
+  left: 4px;
+  cursor: nesw-resize;
+}
+
+.hmn-photos.is-float-right .hmn-photo-resize::before,
+.hmn-photos.is-float-right .hmn-photo-resize::after,
+.hmn-photos.is-free-canvas.is-free-right .hmn-photo-resize::before,
+.hmn-photos.is-free-canvas.is-free-right .hmn-photo-resize::after {
+  right: auto;
+  left: 3px;
+  border-right: none;
+  border-left: 1.5px solid rgba(255, 255, 255, 0.86);
+  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 2px;
+}
+
+.hmn-photos.is-float-right .hmn-photo-resize::after,
+.hmn-photos.is-free-canvas.is-free-right .hmn-photo-resize::after {
+  left: 6px;
+}
+
+.hmn-photo-card__act.is-active-wrap {
+  background: rgba(16, 118, 224, 0.84);
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+/* ── @chenglou/pretext 120fps 实时流式文字环绕预览舞台（位于 .hmn-canvas-stage 内部，零坐标偏差） ── */
+.hmn-pretext-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 32;
+  pointer-events: none;
+  user-select: none;
+  color: inherit;
+}
+
+.hmn-pretext-slot.is-voice {
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, #ffffff 48%, transparent);
+}
+
+.is-dark-card .hmn-pretext-slot.is-voice {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.hmn-pretext-slot.is-voice .hmn-pretext-slot__badge {
+  position: static;
+  transform: none;
+}
+
+.hmn-pretext-slot {
+  position: absolute;
+  border-radius: 12px;
+  overflow: hidden;
+  padding: 3px;
+  box-sizing: border-box;
+  border: 1.5px dashed color-mix(in srgb, currentColor 34%, transparent);
+  background: rgba(255, 255, 255, 0.42);
+  box-shadow:
+    0 8px 20px rgba(0, 0, 0, 0.12),
+    0 2px 5px rgba(0, 0, 0, 0.06);
+}
+
+.is-dark-card .hmn-pretext-slot {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.hmn-pretext-slot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 8px;
+  opacity: 0.9;
+}
+
+.hmn-pretext-slot__badge {
+  position: absolute;
+  left: 50%;
+  bottom: 7px;
+  transform: translateX(-50%);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(24, 24, 28, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #f5f5f7;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Segoe UI', sans-serif;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.hmn-pretext-line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  white-space: pre;
+  color: inherit;
+  will-change: transform;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hmn-pretext-line.is-heading {
+  font-weight: 700;
+}
+
+.hmn-pretext-line.is-done {
+  opacity: 0.52;
+  text-decoration: line-through wavy;
+  text-decoration-thickness: 1.2px;
+  text-decoration-color: color-mix(in srgb, currentColor 72%, transparent);
+}
+
+.hmn-pretext-cb {
+  width: 14px;
+  height: 14px;
+  margin-left: -21px;
+  border-radius: 4px;
+  border: 1.4px solid currentColor;
+  opacity: 0.56;
+  flex-shrink: 0;
+}
+
+.hmn-pretext-cb.is-done {
+  background: currentColor;
+  opacity: 0.72;
+}
+
+/* ── 堆叠舞台：四周留出足够呼吸边距，让背层倾斜卡片舒展而不被裁剪 ── */
+.hmn-photos__stack-stage {
+  position: relative;
+  height: 146px;
+  margin: 4px 12px 6px;
+  perspective: 800px;
+}
+
+.hmn-photo-card {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.38);
+  padding: 3px;
+  box-sizing: border-box;
+  box-shadow:
+    0 6px 16px rgba(0, 0, 0, 0.11),
+    0 1.5px 4px rgba(0, 0, 0, 0.07),
+    inset 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  cursor: grab;
+  transition:
+    box-shadow 180ms ease-out,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hmn-photo-card:active {
+  cursor: grabbing;
+}
+
+.hmn-editor-card.is-dark-card .hmn-photo-card {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 8px 18px rgba(0, 0, 0, 0.34),
+    0 2px 5px rgba(0, 0, 0, 0.22),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+}
+
+.hmn-photo-card__img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 9px;
+  pointer-events: none;
+}
+
+/* 堆叠态层级位姿：真实物理手叠感 */
+.hmn-photo-card--stack {
+  position: absolute;
+  inset: 0;
+  transform-origin: center 62%;
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease-out,
+    box-shadow 220ms ease-out;
+  transition:
+    transform 320ms linear(0, 0.254 8%, 0.652 19%, 0.916 31%, 1.018 45%, 1.024 54%, 1.006 68%, 0.998 81%, 1),
+    opacity 200ms ease-out,
+    box-shadow 220ms ease-out;
+}
+
+.hmn-photo-card--depth-0 {
+  transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  opacity: 1;
+}
+
+.hmn-photo-card--depth-1 {
+  transform: translate3d(9px, 4px, 0) rotate(3deg) scale(0.952);
+  opacity: 0.92;
+}
+
+.hmn-photo-card--depth-2 {
+  transform: translate3d(-8px, 6px, 0) rotate(-2.8deg) scale(0.912);
+  opacity: 0.84;
+}
+
+.hmn-photo-card--depth-3 {
+  transform: translate3d(4px, 8px, 0) rotate(1.4deg) scale(0.875);
+  opacity: 0.72;
+}
+
+/* 呼吸感悬停：指针落入堆叠区，整叠照片轻柔呼气扇开 */
+@media (hover: hover) {
+  .hmn-photos__stack-stage:hover .hmn-photo-card--depth-0 {
+    transform: translate3d(0, -2.5px, 0) rotate(-0.4deg) scale(1.012);
+    box-shadow:
+      0 10px 22px rgba(0, 0, 0, 0.14),
+      0 2px 6px rgba(0, 0, 0, 0.08),
+      inset 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  }
+
+  .hmn-photos__stack-stage:hover .hmn-photo-card--depth-1 {
+    transform: translate3d(17px, 2px, 0) rotate(5.4deg) scale(0.96);
+    opacity: 0.96;
+  }
+
+  .hmn-photos__stack-stage:hover .hmn-photo-card--depth-2 {
+    transform: translate3d(-16px, 4px, 0) rotate(-5deg) scale(0.924);
+    opacity: 0.9;
+  }
+
+  .hmn-photos__stack-stage:hover .hmn-photo-card--depth-3 {
+    transform: translate3d(7px, 8px, 0) rotate(2.4deg) scale(0.885);
+    opacity: 0.8;
+  }
+}
+
+/* 物理翻牌动效（点击顶层卡片优雅滑向牌堆后方） */
+.hmn-photo-card--stack.is-flick-next {
+  transform: translate3d(34px, -6px, 0) rotate(7.5deg) scale(0.94) !important;
+  opacity: 0.32 !important;
+  transition:
+    transform 155ms cubic-bezier(0.32, 0, 0.67, 0),
+    opacity 150ms ease-out !important;
+}
+
+.hmn-photo-card--stack.is-flick-prev {
+  transform: translate3d(-34px, -6px, 0) rotate(-7.5deg) scale(0.94) !important;
+  opacity: 0.32 !important;
+  transition:
+    transform 155ms cubic-bezier(0.32, 0, 0.67, 0),
+    opacity 150ms ease-out !important;
+}
+
+/* ── 单图与平铺网格模式：与便签宽度自然对齐 ── */
+.hmn-photos__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.hmn-photos__grid.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.hmn-photo-card--grid {
+  aspect-ratio: 4 / 3;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms ease-out;
+  animation:
+    hmn-grid-reveal-tf var(--cn-m-list-dur) var(--cn-m-ease-out) backwards,
+    cn-fade-in var(--cn-m-list-op-dur) ease-out backwards;
+  animation-delay: calc(min(var(--photo-idx, 0), 8) * var(--cn-m-list-stagger));
+}
+@keyframes hmn-grid-reveal-tf {
+  from {
+    transform: translate3d(0, var(--cn-m-list-offset), 0);
+  }
+}
+
+/* 单图拍立得：严格按原始宽高比完整呈现，绝不裁切上下左右、绝不留空白底边 */
+.hmn-photos__grid.is-single .hmn-photo-card--grid {
+  aspect-ratio: auto;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+}
+
+.hmn-photos__grid.is-single .hmn-photo-card__img {
+  width: 100%;
+  height: auto;
+  max-height: none;
+  object-fit: contain;
+}
+
+@media (hover: hover) {
+  .hmn-photo-card--grid:hover {
+    transform: translate3d(0, -2px, 0) scale(1.012);
+    box-shadow:
+      0 9px 20px rgba(0, 0, 0, 0.14),
+      0 2px 5px rgba(0, 0, 0, 0.08),
+      inset 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  }
+}
+
+@keyframes hmn-grid-reveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* 拖拽/粘贴落纸弹性动画（像把一张拍立得轻放在便签纸上） */
+@media (prefers-reduced-motion: no-preference) {
+  .hmn-photo-card.is-landing {
+    animation: hmn-photo-land 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: hmn-photo-land 400ms linear(0, 0.254 8%, 0.652 19%, 0.916 31%, 1.018 45%, 1.024 54%, 1.006 68%, 0.998 81%, 1) both;
+  }
+}
+
+@keyframes hmn-photo-land {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -18px, 0) scale(1.1) rotate(-4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+}
+
+/* 右上角轻巧悬浮微操作（悬停才温和显出） */
+.hmn-photo-card__actions {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transform: translate3d(0, -2px, 0);
+  transition:
+    opacity 140ms ease-out,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) {
+  .hmn-photo-card:hover .hmn-photo-card__actions,
+  .hmn-photo-card:focus-within .hmn-photo-card__actions {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@media (hover: none) {
+  .hmn-photo-card__actions {
+    opacity: 0.9;
+    transform: none;
+  }
+}
+
+.hmn-photo-card__act {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 0.5px solid rgba(255, 255, 255, 0.28);
+  background: rgba(24, 24, 28, 0.58);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hmn-photo-card__act:hover {
+  background: rgba(20, 20, 24, 0.82);
+  transform: scale(1.06);
+}
+
+.hmn-photo-card__act:active {
+  transform: scale(0.94);
+}
+
+.hmn-photo-card__act.is-copied {
+  background: rgba(40, 148, 86, 0.88);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+/* 平铺重排落点反馈：轻柔内收缩放，零荧光 */
+.hmn-photo-card--grid.is-reorder-target {
+  transform: scale(0.96);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, currentColor 42%, transparent),
+    0 6px 14px rgba(0, 0, 0, 0.12);
+}
+
+/* 右下角自由缩放手柄：平时隐形，悬停柔和显出一道斜纹折角 */
+.hmn-photo-resize {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  z-index: 8;
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+}
+
+.hmn-photo-resize::before,
+.hmn-photo-resize::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  border-right: 1.5px solid rgba(255, 255, 255, 0.86);
+  border-bottom: 1.5px solid rgba(255, 255, 255, 0.86);
+  border-bottom-right-radius: 2px;
+  filter: drop-shadow(0 0.5px 1px rgba(0, 0, 0, 0.45));
+}
+
+.hmn-photo-resize::before {
+  width: 7px;
+  height: 7px;
+}
+
+.hmn-photo-resize::after {
+  width: 3px;
+  height: 3px;
+  right: 6px;
+  bottom: 6px;
+}
+
+@media (hover: hover) {
+  .hmn-photo-card:hover .hmn-photo-resize {
+    opacity: 0.9;
+  }
+}
+
+/* 拖移图片（窗内重排/置顶置底 & 拖出窗外贴入其他软件）跟手缩影 */
+.hmn-photo-drag-ghost {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  transform: translate3d(-50%, -50%, 0) rotate(-3deg) scale(1.02);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hmn-photo-drag-ghost.is-outside {
+  transform: translate3d(-50%, -50%, 0) rotate(0deg) scale(0.94);
+}
+
+.hmn-photo-drag-ghost img {
+  width: 72px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 9px;
+  padding: 2px;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.28);
+}
+
+.hmn-photo-drag-ghost__tip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(24, 24, 28, 0.84);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #f5f5f7;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Segoe UI', sans-serif;
+  font-size: 11px;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+
+/* ── 多图底注控制栏（纯文字感，与便签墨字无缝统一） ── */
+.hmn-photos__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+  font-family: var(--hmn-font-title);
+  font-size: 11px;
+  color: inherit;
+  opacity: 0.62;
+  transition: opacity 150ms ease-out;
+}
+
+.hmn-photos:hover .hmn-photos__bar {
+  opacity: 0.9;
+}
+
+/* 桌面贴片闲置态：底注柔和淡隐，只留干净纸面与照片栈 */
+@media (hover: hover) {
+  .hmn-editor-card.is-widget:not(:hover):not(:focus-within) .hmn-photos__bar {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+.hmn-photos__nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hmn-photos__count {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.hmn-photos__bar-btn,
+.hmn-photos__mode-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 5px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.hmn-photos__bar-btn:hover,
+.hmn-photos__mode-btn:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+/* ── 原生顶层 <dialog> 轻柔灯箱 ── */
+.hmn-photo-lightbox {
+  margin: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  max-width: min(90vw, 520px);
+  max-height: 86vh;
+  overflow: visible;
+  transform-origin: var(--lightbox-origin, center center);
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: var(--cn-m-preview-exit-dur), var(--cn-m-preview-exit-dur), var(--cn-m-preview-exit-dur), var(--cn-m-preview-exit-dur);
+  transition-timing-function: var(--cn-m-ease-exit);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hmn-photo-lightbox {
+    transform: scale(var(--cn-m-preview-scale));
+  }
+}
+
+.hmn-photo-lightbox[open]:not([data-closing]) {
+  opacity: 1;
+  transition-duration: var(--cn-m-preview-op-dur), var(--cn-m-preview-dur), var(--cn-m-preview-dur), var(--cn-m-preview-dur);
+  transition-timing-function: ease-out, var(--cn-m-preview-curve), ease-out, ease-out;
+}
+
+@starting-style {
+  .hmn-photo-lightbox[open]:not([data-closing]) {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hmn-photo-lightbox[open]:not([data-closing]) {
+    transform: scale(1);
+  }
+
+  @starting-style {
+    .hmn-photo-lightbox[open]:not([data-closing]) {
+      transform: scale(var(--cn-m-preview-scale));
+    }
+  }
+}
+
+.hmn-photo-lightbox::backdrop {
+  background: rgba(16, 16, 20, 0.56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  transition-property: opacity, display, overlay;
+  transition-duration: var(--cn-m-preview-exit-dur);
+  transition-timing-function: var(--cn-m-ease-exit);
+  transition-behavior: allow-discrete;
+}
+
+.hmn-photo-lightbox[open]:not([data-closing])::backdrop {
+  opacity: 1;
+  transition-duration: var(--cn-m-recede-dur);
+  transition-timing-function: var(--cn-m-ease-recede);
+}
+
+@starting-style {
+  .hmn-photo-lightbox[open]:not([data-closing])::backdrop {
+    opacity: 0;
+  }
+}
+
+.hmn-photo-lightbox__frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.hmn-photo-lightbox__img {
+  max-width: min(86vw, 480px);
+  max-height: 74vh;
+  border-radius: 14px;
+  object-fit: contain;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.42);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.hmn-photo-lightbox__bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(24, 24, 28, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  color: #f5f5f7;
+  font-family: var(--hmn-font-title);
+  font-size: 12px;
+}
+
+.hmn-photo-lightbox__nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hmn-photo-lightbox__count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.86;
+}
+
+.hmn-photo-lightbox__btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.hmn-photo-lightbox[open]:not([data-closing]) .hmn-photo-lightbox__btn {
+  animation:
+    hmn-lb-btn-tf var(--cn-m-preview-btn-dur) var(--cn-m-preview-btn-curve) var(--cn-m-preview-btn-lag) backwards,
+    cn-fade-in var(--cn-m-preview-op-dur) ease-out var(--cn-m-preview-btn-lag) backwards;
+}
+@keyframes hmn-lb-btn-tf {
+  from {
+    transform: scale(0.7);
+  }
+}
+
+.hmn-photo-lightbox__btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hmn-photo-card,
+  .hmn-photo-card--stack,
+  .hmn-photo-card--grid,
+  .hmn-photo-card.is-landing,
+  .hmn-photos.is-sticker-land {
+    animation: cn-fade-in 120ms ease-out both !important;
+    transition: opacity 120ms ease-out !important;
+  }
+  .hmn-photo-lightbox,
+  .hmn-photo-lightbox[open] {
+    transform: none !important;
+    transition-duration: 110ms !important;
+  }
+  .hmn-photo-lightbox[open] .hmn-photo-lightbox__btn {
+    animation: cn-fade-in 100ms ease-out both;
+  }
+}
+[data-reduced-motion='true'] .hmn-photo-lightbox,
+[data-reduced-motion='true'] .hmn-photo-lightbox[open] {
+  transform: none !important;
+  transition-duration: 110ms !important;
+}
+[data-reduced-motion='true'] .hmn-photo-lightbox[open] .hmn-photo-lightbox__btn {
+  animation: cn-fade-in 100ms ease-out both;
+}

@@ -26,9 +26,15 @@ describe('wrapLabel', () => {
     expect(wrapLabel('你好世界', 10, 20)).toEqual(['你好', '世界']);
   });
 
-  it('框比一个字还窄：每行一个字，不会死循环', () => {
+  it('框比一个字还窄：每行一个字，避头标点紧跟前字，不会死循环', () => {
     expect(wrapLabel('好的', 20, 8)).toEqual(['好', '的']);
-    expect(wrapLabel('不。', 20, 8)).toEqual(['不', '。']);
+    expect(wrapLabel('不。', 20, 8)).toEqual(['不。']);
+  });
+
+  it('中文避头尾：句读不放行首、左括号与前引号不留行尾', () => {
+    expect(wrapLabel('好的，世界', 10, 20)).toEqual(['好的，', '世界']);
+    expect(wrapLabel('请看「示例', 10, 30)).toEqual(['请看', '「示例']);
+    expect(wrapLabel('打开（设置）', 10, 30)).toEqual(['打开', '（设置）']);
   });
 
   it('框宽是 0 或负数（选区只框住半块）也能返回', () => {

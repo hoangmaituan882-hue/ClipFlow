@@ -239,10 +239,24 @@ export function wrapLabel(text: string, fontSize: number, maxWidth: number, bold
     let line = '';
     for (const tok of tokens) {
       const next = line + tok;
-      // 句读、后括号不放在行首（"）和三种……" "，重启"）：挂在上一行末尾，宁可略超出一点
+      // 避头尾：句读、后括号不放行首（挂在上一行末尾）；前括号、前引号不留行尾（顺延到下一行开头）
       if (line && ctx.measureText(next).width > maxWidth && !CLOSING.test(tok)) {
-        out.push(line.trimEnd());
-        line = tok.trimStart();
+        let trimmed = line.trimEnd();
+        let carry = '';
+        const lineChars = Array.from(trimmed);
+        while (lineChars.length > 1 && OPENING.test(lineChars[lineChars.length - 1]!)) {
+          carry = lineChars.pop()! + carry;
+        }
+        if (carry) {
+          trimmed = lineChars.join('').trimEnd();
+        }
+        if (trimmed) {
+          out.push(trimmed);
+          line = carry + tok.trimStart();
+        } else {
+          out.push(line.trimEnd());
+          line = tok.trimStart();
+        }
         // 单个词就比框宽：硬拆。按整字（码点）拆，每次至少拿走一个字：
         // 框比一个字还窄（窄格子译成中文、选区只框住半块）时，以前这里拆出空串、line 原样不变，
         // 死循环一直往 out 里塞空串 —— 网页卡死、内存涨到好几 GB。一个字都放不下就让它超出框
@@ -265,8 +279,10 @@ export function wrapLabel(text: string, fontSize: number, maxWidth: number, bold
 
 export const LABEL_LINE_HEIGHT = 1.28;
 
-/** 不能出现在行首的标点 */
-const CLOSING = /^[，。、；：！？）》」』】〉”’,.;:!?)\]}%]$/u;
+/** 不能出现在行首的标点（避头） */
+const CLOSING = /^[，。、；：！？）》」』】〉”’…—～·,.;:!?)\]}%‰℃°]$/u;
+/** 不能出现在行尾的标点（避尾） */
+const OPENING = /^[（《「『【〈“‘(\[{￥¥$]$/u;
 
 /** 文字块每行的位置：字少就在框里竖直居中（top：原文是好几行的段落，从顶上排，和原文第一行对齐），
  *  多了从顶上排（超出的部分照画，不裁）；center：原文在按钮里居中，每行水平居中 */

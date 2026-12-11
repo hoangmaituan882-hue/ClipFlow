@@ -11,8 +11,10 @@ html[data-view='editor'][data-glass='off'] body {
 }
 .ocr-info {
   font: var(--cn-text-footnote);
+  font-variant-numeric: tabular-nums;
   color: var(--cn-label-secondary);
   margin-right: var(--cn-space-2);
+  white-space: nowrap;
 }
 .ocr-empty {
   flex: 1;
@@ -28,41 +30,78 @@ html[data-view='editor'][data-glass='off'] body {
   /* 开 AI 列时窗口还没变宽的那一下，这一列排在窗口外面 */
   overflow: hidden;
 }
-/* AI 列：窗口长宽了才从右边滑进来；关的时候先滑出去，窗口再缩回去（OcrView 的 toggleAi） */
+/* AI 列（2j 侧抽屉：无过冲滑入，opacity 先导，内部内容延后 --cn-m-tab-lag 滑入） */
 .ocr-ai[data-phase='opening'],
 .ocr-splitter[data-phase='opening'] {
   opacity: 0;
 }
 .ocr-ai[data-phase='open'] {
-  animation: ocr-ai-in 300ms var(--cn-ease-out) both;
+  animation:
+    ocr-ai-in var(--cn-m-sheet-dur) var(--cn-m-ease-out) backwards,
+    ocr-fade-in var(--cn-m-tab-op-dur) ease-out backwards;
+}
+.ocr-ai[data-phase='open'] > * {
+  animation: ocr-ai-content var(--cn-m-tab-dur) var(--cn-m-ease-out) var(--cn-m-tab-lag) backwards;
 }
 .ocr-ai[data-phase='closing'] {
-  animation: ocr-ai-out 180ms var(--cn-ease-in) both;
+  animation: ocr-ai-out var(--cn-m-sheet-exit-dur) var(--cn-m-ease-exit) both;
   pointer-events: none;
 }
 .ocr-splitter[data-phase='open'] {
-  animation: ocr-fade-in 300ms var(--cn-ease-out) both;
+  animation: ocr-fade-in var(--cn-m-tab-op-dur) ease-out both;
 }
 .ocr-splitter[data-phase='closing'] {
   opacity: 0;
-  transition: opacity 180ms var(--cn-ease-in);
+  transition: opacity var(--cn-m-sheet-exit-dur) var(--cn-m-ease-exit);
 }
 @keyframes ocr-ai-in {
   from {
-    opacity: 0;
-    transform: translateX(32px);
+    transform: translate3d(28px, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes ocr-ai-content {
+  from {
+    opacity: 0.72;
+    transform: translate3d(var(--cn-m-tab-offset), 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
 @keyframes ocr-ai-out {
   to {
     opacity: 0;
-    transform: translateX(32px);
+    transform: translate3d(24px, 0, 0);
   }
 }
 @keyframes ocr-fade-in {
   from {
     opacity: 0;
   }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ocr-ai[data-phase='open'] {
+    animation: ocr-fade-in 120ms ease-out both;
+  }
+  .ocr-ai[data-phase='open'] > * {
+    animation: none;
+  }
+  .ocr-ai[data-phase='closing'] {
+    animation: cn-fade-out 100ms ease-in both;
+  }
+}
+[data-reduced-motion='true'] .ocr-ai[data-phase='open'] {
+  animation: ocr-fade-in 120ms ease-out both;
+}
+[data-reduced-motion='true'] .ocr-ai[data-phase='open'] > * {
+  animation: none;
+}
+[data-reduced-motion='true'] .ocr-ai[data-phase='closing'] {
+  animation: cn-fade-out 100ms ease-in both;
 }
 .ocr-image {
   position: relative;
@@ -123,7 +162,8 @@ html[data-view='editor'][data-glass='off'] body {
 .ocr-text,
 .ocr-translate {
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   border-radius: var(--cn-radius-lg);
   background: var(--cn-bg-elevated);
   box-shadow: 0 0 0 0.5px var(--cn-separator);
@@ -279,8 +319,10 @@ html[data-view='editor'][data-glass='off'] body {
   overflow: hidden;
 }
 .tr-box__langs .cn-select-trigger > span:first-child {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tr-box__langs > button {
   flex: none;
@@ -288,7 +330,8 @@ html[data-view='editor'][data-glass='off'] body {
 .tr-box__result {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   font: var(--cn-text-body);
   line-height: 20px;
   white-space: pre-wrap;
@@ -318,7 +361,8 @@ html[data-view='editor'][data-glass='off'] body {
 .tr-box__cards {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: var(--cn-space-2);
@@ -332,39 +376,63 @@ html[data-view='editor'][data-glass='off'] body {
     background-color 160ms var(--cn-ease-out),
     box-shadow 160ms var(--cn-ease-out),
     padding 200ms var(--cn-ease-out);
-  /* 入场：一张接一张地浮上来 */
-  animation: tr-card-in 300ms var(--cn-ease-out) both;
-  animation-delay: calc(var(--tr-i, 0) * 45ms);
+  /* 入场（2h：8px 上浮 + 30ms 错峰上限 8 项） */
+  animation:
+    tr-card-tf var(--cn-m-list-dur) var(--cn-m-ease-out) backwards,
+    cn-fade-in var(--cn-m-list-op-dur) ease-out backwards;
+  animation-delay: calc(min(var(--tr-i, 0), 8) * var(--cn-m-list-stagger));
+}
+@keyframes tr-card-tf {
+  from {
+    transform: translate3d(0, var(--cn-m-list-offset), 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
 }
 @keyframes tr-card-in {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.985);
+    transform: translate3d(0, var(--cn-m-list-offset), 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
-/* 折叠 / 展开：高度在 0 和内容高度之间过渡 */
+/* 折叠 / 展开（2g：280ms 展开 / 200ms 折叠，内容延后 40ms 滑落、折叠先淡出） */
 .tr-card__fold {
   display: grid;
   grid-template-rows: 1fr;
-  transition:
-    grid-template-rows 220ms var(--cn-ease-out),
-    opacity 180ms var(--cn-ease-out);
+  transition: grid-template-rows var(--cn-m-accordion-dur) var(--cn-m-ease-out);
 }
 .tr-card__fold > * {
   min-height: 0;
   overflow: hidden;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition:
+    opacity calc(var(--cn-m-accordion-dur) * 0.65) var(--cn-m-ease-out) var(--cn-m-accordion-lag),
+    transform var(--cn-m-accordion-dur) var(--cn-m-ease-out) var(--cn-m-accordion-lag);
 }
 .tr-card[data-collapsed] .tr-card__fold {
   grid-template-rows: 0fr;
-  opacity: 0;
+  transition: grid-template-rows var(--cn-m-accordion-close-dur) var(--cn-m-ease-out);
   pointer-events: none;
+}
+.tr-card[data-collapsed] .tr-card__fold > * {
+  opacity: 0;
+  transform: translate3d(0, calc(var(--cn-m-accordion-offset) * -1), 0);
+  transition:
+    opacity 110ms var(--cn-m-ease-exit) 0ms,
+    transform var(--cn-m-accordion-close-dur) var(--cn-m-ease-out) 0ms;
 }
 .tr-card[data-collapsed] .tr-card__body {
   margin-top: 0;
 }
 /* 译文出来的那一下：从略模糊、偏下一点浮上来 */
 .tr-reveal {
-  animation: tr-reveal 320ms var(--cn-ease-out) both;
+  animation: tr-reveal var(--cn-m-list-dur) var(--cn-m-ease-out) both;
 }
 @keyframes tr-reveal {
   from {
@@ -392,11 +460,28 @@ html[data-view='editor'][data-glass='off'] body {
   .tr-reveal,
   .tr-card__copied,
   .tr-card[data-collapsed] .tr-card__peek {
-    animation: none;
+    animation: cn-fade-in 120ms ease-out both;
   }
   .tr-card__fold {
-    transition: none;
+    transition-duration: 0.01ms;
   }
+  .tr-card__fold > * {
+    transform: none !important;
+    transition: opacity 100ms ease-out !important;
+  }
+}
+[data-reduced-motion='true'] .tr-card,
+[data-reduced-motion='true'] .tr-reveal,
+[data-reduced-motion='true'] .tr-card__copied,
+[data-reduced-motion='true'] .tr-card[data-collapsed] .tr-card__peek {
+  animation: cn-fade-in 120ms ease-out both;
+}
+[data-reduced-motion='true'] .tr-card__fold {
+  transition-duration: 0.01ms;
+}
+[data-reduced-motion='true'] .tr-card__fold > * {
+  transform: none !important;
+  transition: opacity 100ms ease-out !important;
 }
 .tr-card__head {
   display: flex;
@@ -407,16 +492,17 @@ html[data-view='editor'][data-glass='off'] body {
   user-select: none;
   outline: none;
 }
-/* 折叠箭头：展开时朝下 */
+/* 折叠箭头：与高度展开共用同一条 2g 曲线与时长 */
 .tr-card__chev {
   flex: none;
   margin-left: -2px;
   color: var(--cn-label-tertiary);
   transform: rotate(90deg);
-  transition: transform 160ms var(--cn-ease-out);
+  transition: transform var(--cn-m-accordion-dur) var(--cn-m-ease-out);
 }
 .tr-card[data-collapsed] .tr-card__chev {
   transform: none;
+  transition-duration: var(--cn-m-accordion-close-dur);
 }
 .tr-card__head:hover .tr-card__chev,
 .tr-card__head:focus-visible .tr-card__chev {

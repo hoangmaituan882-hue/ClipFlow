@@ -254,6 +254,8 @@ pub struct DefaultHotkeys {
     pub notes_toggle_deck: &'static str,
     /// 打开最近编辑过的便签
     pub notes_open_last: &'static str,
+    /// 呼出灵动岛悬浮问答 / 速算 / 翻译胶囊
+    pub island_ask: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -412,6 +414,85 @@ pub struct ScannedCode {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// 键盘记录模块的鼠标按键枚举。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// 输入统计模块收到的原始硬件遥测事件（完全不包含输入明文或文本序列，仅键码与合并后的相对硬件位移）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum RawTelemetryEvent {
+    KeyDown {
+        key_code: &'static str,
+        is_modifier: bool,
+    },
+    KeyUp {
+        key_code: &'static str,
+    },
+    /// 采集线程 40ms 合并后的鼠标传感器欧氏位移总计数（完整保留曲线轨迹精度，同时将 8000Hz 鼠标跨线程锁开销降低 160 倍）
+    MouseDistance {
+        counts: f64,
+    },
+    MouseClick {
+        button: MouseButton,
+    },
+    MouseScroll {
+        ticks: i32,
+    },
+    ForegroundApp {
+        app_id: String,
+        app_name: String,
+        exe_path: Option<PathBuf>,
+    },
+}
+
+/// 自动识别到的本机物理键鼠设备摘要（供「输入统计」设置与 3D 硬件可视化工作室适配）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedInputDevice {
+    /// 稳定物理设备指纹（如 `usb:35bb:d00b` / `ble:d30277079082`）
+    pub id: String,
+    /// `"keyboard"` | `"mouse"`
+    pub kind: String,
+    /// 友好产品型号名（如 `HECATE G5M Pro` / `IQUNIX Q101 BT3`）
+    pub name: String,
+    /// 品牌名（如 `Edifier HECATE` / `IQUNIX` / `Logitech G`）
+    pub brand: String,
+    /// 连接方式：`"wireless_24g"` | `"bluetooth"` | `"wired"`
+    pub connection: String,
+    pub vid: Option<String>,
+    pub pid: Option<String>,
+    /// 本次运行中是否已检测到真实来自该物理设备的输入事件
+    pub is_active: bool,
+    /// 推荐键盘配列：`"tkl87"` | `"compact75"` | `"compact65"` | `"full104"`
+    pub suggested_layout: Option<String>,
+    /// 推荐鼠标模具：`"symmetrical"` | `"ergonomic"` | `"compact"`
+    pub suggested_shape: Option<String>,
+    /// 推荐机身材质配色：`"silver"` | `"obsidian"` | `"frost"` | `"cobalt"`
+    pub suggested_finish: String,
+    /// 硬件规格徽章（如 `PAW3395 · 65g · Q-Click 热插拔微动`）
+    pub spec_badge: String,
+    /// 推荐默认 DPI（仅鼠标）
+    pub suggested_dpi: Option<u32>,
+    /// 物理键数或按键数
+    pub key_or_button_count: Option<u32>,
+}
+
+/// 本机已连接键鼠硬件快照与实时测得的鼠标回报率。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputHardwareSnapshot {
+    pub keyboards: Vec<DetectedInputDevice>,
+    pub mice: Vec<DetectedInputDevice>,
+    /// 实时测得的鼠标回报率（Hz，无样本时为 0）
+    pub measured_mouse_hz: u32,
+    pub active_keyboard_id: Option<String>,
+    pub active_mouse_id: Option<String>,
 }
 
 /// 系统自带 OCR 的一行结果（物理像素，相对输入图像）。

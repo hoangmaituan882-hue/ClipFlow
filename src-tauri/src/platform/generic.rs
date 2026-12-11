@@ -83,6 +83,7 @@ pub fn cursor_in_window(_window: &WebviewWindow) -> bool {
 /// Windows 的置顶窗口本来就在任务栏上面。
 pub fn set_above_dock(_window: &WebviewWindow, _above: bool) {}
 
+#[allow(dead_code)]
 pub fn take_focus(window: &WebviewWindow) -> AppResult<()> {
     window.set_focus()?;
     Ok(())

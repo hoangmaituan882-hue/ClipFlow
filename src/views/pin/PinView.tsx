@@ -17,6 +17,7 @@ import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
 import { capture, ocr, pin, popmenu, system } from '@/lib/ipc';
+import { isReducedMotion, playEntranceAnimation, useMotionStore } from '@/lib/motion';
 import { isMac, modKey, shotUrl, windowLabel } from '@/lib/platform';
 import type { CaptureTables, LaidCell, PinInfo, PinText, PopItem } from '@/lib/types';
 import type { PlacedFormula } from '@/views/capture/store';
@@ -167,6 +168,18 @@ export default function PinView() {
   const [through, setThrough] = useState(false);
   useEvent('pin-click-through', (on) => setThrough(on));
   const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+  /** 窗口由 Rust show() 之后再触发贴图入场动效，避免在隐藏期提前播完 */
+  const [entered, setEntered] = useState(false);
+  /** 截图原地贴出时的轻蓝边确认反馈 */
+  const [justPinned, setJustPinned] = useState(false);
+  const readySentRef = useRef(false);
+  const enterPlayedRef = useRef(false);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const prevCollapsedRef = useRef(false);
+  /** 左下角缩放百分比 HUD：仅在缩放/拖角时浮出，停止操作 1.1s 后自动淡出隐藏 */
+  const [zoomHudVisible, setZoomHudVisible] = useState(false);
+  const zoomHudTimerRef = useRef<number | null>(null);
   /** 正在拖哪个角：图贴着对角摆，窗口和图哪个先变都不会让钉住的那个角晃 */
   const [dragCorner, setDragCorner] = useState<Corner | null>(null);
   const zoomRef = useRef(1);
@@ -211,7 +224,115 @@ export default function PinView() {
     pin.info(LABEL).then(setInfo).catch(notify.error);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (zoomHudTimerRef.current !== null) window.clearTimeout(zoomHudTimerRef.current);
+    };
+  }, []);
+
+  const showZoomHud = useCallback((sticky = false) => {
+    if (zoomHudTimerRef.current !== null) {
+      window.clearTimeout(zoomHudTimerRef.current);
+      zoomHudTimerRef.current = null;
+    }
+    setZoomHudVisible(true);
+    if (!sticky) {
+      zoomHudTimerRef.current = window.setTimeout(() => {
+        zoomHudTimerRef.current = null;
+        setZoomHudVisible(false);
+      }, 1100);
+    }
+  }, []);
+
+  const scheduleZoomHudHide = useCallback(() => {
+    if (zoomHudTimerRef.current !== null) window.clearTimeout(zoomHudTimerRef.current);
+    zoomHudTimerRef.current = window.setTimeout(() => {
+      zoomHudTimerRef.current = null;
+      setZoomHudVisible(false);
+    }, 1100);
+  }, []);
+
+  const notifyReady = useCallback(() => {
+    if (readySentRef.current) return;
+    readySentRef.current = true;
+    void pin
+      .ready(LABEL)
+      .catch(() => undefined)
+      .finally(() => {
+        // 等窗口显示后进入合成帧再触发入场动效
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => setEntered(true));
+        });
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!info || entered) return;
+    const id = window.setTimeout(() => setEntered(true), 1600);
+    return () => window.clearTimeout(id);
+  }, [info, entered]);
+
   const dpr = window.devicePixelRatio;
+
+  // 贴图首次显示后的物理入场动效：
+  // 1) 从截图库/剪贴板/编辑器贴出：悬浮卡片轻弹浮起（过冲严格限制在 12px 透明边距内，永不裁边）
+  // 2) 从截图选区原地贴出：零闪烁无缝接替选区画面，随后做一次轻巧的「浮起贴落」确认脉冲
+  useLayoutEffect(() => {
+    if (!entered || !info || !frameRef.current || enterPlayedRef.current) return;
+    enterPlayedRef.current = true;
+    const el = frameRef.current;
+    const { config, playbackRate } = useMotionStore.getState();
+    const curW = (info.width * zoomRef.current) / dpr;
+    const curH = (info.height * zoomRef.current) / dpr;
+    const maxOverhang = Math.max(2, (info.margin - 3) * 0.55);
+    const safePeak = 1 + Math.min(0.024, maxOverhang / Math.max(curW, curH, 120));
+
+    if (info.fromCapture) {
+      if (isReducedMotion()) return;
+      const dur = Math.round((300 * config.previewSpeed) / playbackRate);
+      setJustPinned(true);
+      const t = window.setTimeout(() => setJustPinned(false), Math.max(260, dur + 40));
+      playEntranceAnimation(
+        el,
+        [
+          { transform: 'translate3d(0, 0, 0) scale(1)', offset: 0, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+          { transform: `translate3d(0, -3px, 0) scale(${safePeak.toFixed(4)})`, offset: 0.36, easing: 'cubic-bezier(0.25, 1, 0.5, 1)' },
+          { transform: 'translate3d(0, 0, 0) scale(1)', offset: 1 },
+        ],
+        { duration: dur, fill: 'none' },
+      );
+      return () => window.clearTimeout(t);
+    }
+
+    const dur = Math.round((340 * config.previewSpeed) / playbackRate);
+    playEntranceAnimation(
+      el,
+      [
+        { opacity: 0, transform: 'translate3d(0, 10px, 0) scale(0.88)', offset: 0, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        { opacity: 1, transform: `translate3d(0, -1px, 0) scale(${safePeak.toFixed(4)})`, offset: 0.62, easing: 'cubic-bezier(0.32, 0, 0.2, 1)' },
+        { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)', offset: 1 },
+      ],
+      { duration: dur, fill: 'backwards' },
+    );
+  }, [entered, info, dpr]);
+
+  // 双击从圆点恢复成完整贴图时的轻弹展开
+  useLayoutEffect(() => {
+    const wasCollapsed = prevCollapsedRef.current;
+    prevCollapsedRef.current = collapsed;
+    if (wasCollapsed && !collapsed && frameRef.current) {
+      const { config, playbackRate } = useMotionStore.getState();
+      const dur = Math.round((240 * config.previewSpeed) / playbackRate);
+      playEntranceAnimation(
+        frameRef.current,
+        [
+          { opacity: 0, transform: 'scale(0.88)' },
+          { opacity: 1, transform: 'scale(1)' },
+        ],
+        { duration: dur, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' },
+      );
+    }
+  }, [collapsed]);
 
   /** 把窗口调到 zoom 下的尺寸。anchor：保持不动的点（窗口内 CSS 坐标）。 */
   const applyZoom = useCallback(
@@ -222,6 +343,7 @@ export default function PinView() {
       const prev = zoomRef.current;
       zoomRef.current = next;
       setZoom(next);
+      showZoomHud(false);
       const w = Math.round(info.width * next) + marginPx * 2;
       const h = Math.round(info.height * next) + marginPx * 2;
       const pos = await win.outerPosition();
@@ -237,7 +359,7 @@ export default function PinView() {
       await win.setSize(new PhysicalSize(w, h));
       await win.setPosition(new PhysicalPosition(x, y));
     },
-    [info, dpr],
+    [info, dpr, showZoomHud],
   );
 
   /** 拖四个角等比缩放：对角那个角钉住不动。按下时记下窗口位置、大小和缩放 */
@@ -258,9 +380,13 @@ export default function PinView() {
       if (!info || e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      e.currentTarget.setPointerCapture(e.pointerId);
+      const target = e.currentTarget;
+      const pointerId = e.pointerId;
+      target.setPointerCapture(pointerId);
       const win = getCurrentWindow();
       const [pos, size] = await Promise.all([win.outerPosition(), win.outerSize()]);
+      // 快速单击在异步取坐标前就松开了：不再进入拖角态，避免缩放 HUD 粘住不隐藏
+      if (!target.hasPointerCapture(pointerId)) return;
       setDragCorner(corner);
       resizing.current = { corner, sx: e.screenX, sy: e.screenY, z0: zoomRef.current, x0: pos.x, y0: pos.y, w0: size.width, h0: size.height, raf: 0, next: null };
     },
@@ -270,6 +396,7 @@ export default function PinView() {
     (e: React.PointerEvent) => {
       const r = resizing.current;
       if (!r || !info) return;
+      showZoomHud(true);
       // 位移投到对角线上：拖的方向朝外是放大
       const dx = (e.screenX - r.sx) * dpr * (r.corner.includes('w') ? -1 : 1);
       const dy = (e.screenY - r.sy) * dpr * (r.corner.includes('n') ? -1 : 1);
@@ -290,20 +417,28 @@ export default function PinView() {
         void pin.setBounds(x, y, w, h);
       });
     },
-    [info, dpr],
+    [info, dpr, showZoomHud],
   );
-  const onCornerUp = useCallback((e: React.PointerEvent) => {
-    const r = resizing.current;
-    if (!r) return;
-    e.currentTarget.releasePointerCapture(e.pointerId);
-    resizing.current = null;
-    setDragCorner(null);
-    // 不再取整对齐到 1%：取整那一下会让钉住的角挪一两个像素；百分比读数本来就四舍五入
-  }, []);
+  const onCornerUp = useCallback(
+    (e: React.PointerEvent) => {
+      const r = resizing.current;
+      if (!r) return;
+      e.currentTarget.releasePointerCapture(e.pointerId);
+      resizing.current = null;
+      setDragCorner(null);
+      scheduleZoomHudHide();
+      // 不再取整对齐到 1%：取整那一下会让钉住的角挪一两个像素；百分比读数本来就四舍五入
+    },
+    [scheduleZoomHudHide],
+  );
 
   const close = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
     setClosing(true);
-    window.setTimeout(() => void pin.close(LABEL), 120);
+    const { config, playbackRate } = useMotionStore.getState();
+    const waitMs = isReducedMotion() ? 80 : Math.min(240, Math.max(100, Math.round((135 * config.previewSpeed) / playbackRate)));
+    window.setTimeout(() => void pin.close(LABEL), waitMs);
   }, []);
 
   const toggleCollapse = useCallback(async () => {
@@ -585,15 +720,22 @@ export default function PinView() {
           <img src={`${shotUrl(info.imageId)}?v=${imageVersion}`} alt="" draggable={false} />
         </div>
       ) : (
-        <div className="pin-frame" style={{ opacity }} onPointerEnter={loadText}>
+        <div
+          ref={frameRef}
+          className="pin-frame"
+          data-pending={!entered && !info.fromCapture ? 'true' : undefined}
+          data-just-pinned={justPinned || undefined}
+          style={{ opacity }}
+          onPointerEnter={loadText}
+        >
           <img
             src={`${shotUrl(info.imageId)}?v=${imageVersion}`}
             alt=""
             draggable={false}
             // 窗口是藏着建的，图解码好了才让 Rust 显示（之后再触发也没关系，只生效一次）。
             // 不能等 requestAnimationFrame：macOS 上藏着的网页不跑动画帧，回调永远不来，每次都要等满超时 1.5 秒
-            onLoad={(e) => void e.currentTarget.decode().catch(() => undefined).then(() => pin.ready(LABEL))}
-            onError={() => void pin.ready(LABEL)}
+            onLoad={(e) => void e.currentTarget.decode().catch(() => undefined).then(notifyReady)}
+            onError={notifyReady}
             style={{ width: imgW, height: imgH, imageRendering: pixelated ? 'pixelated' : 'auto' }}
           />
           {!mode && texts && texts.length > 0 && (
@@ -687,7 +829,9 @@ export default function PinView() {
               onDoubleClick={(e) => e.stopPropagation()}
             />
           ))}
-          {zoom !== 1 && <span className="pin-zoom cn-glass-thin cn-numeric">{Math.round(zoom * 100)}%</span>}
+          <span className="pin-zoom cn-glass-thin cn-numeric" data-visible={zoomHudVisible ? 'true' : 'false'} aria-hidden={!zoomHudVisible}>
+            {Math.round(zoom * 100)}%
+          </span>
           {/* 鼠标移上来才出现：右下角关闭，左边是表格 / 公式的提示（开着时换成它们的几个操作） */}
           <div className="pin-actions" onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
             {mode?.kind === 'table' && (
@@ -730,13 +874,14 @@ export default function PinView() {
       )}
       <style>{`
         html[data-view='pin'], html[data-view='pin'] body { background: transparent !important; }
-        /* 不做出现动画：贴图要原地、原样接替截图选区，一缩一放就成了"跳一下" */
         .pin-root { position: fixed; inset: 0; }
-        .pin-through { position: absolute; z-index: 7; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 11px; background: var(--cn-accent); color: #fff; font: 500 11px/1 var(--cn-font-sans); white-space: nowrap; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.25); pointer-events: none; animation: pin-through-in 220ms var(--cn-ease-out); }
+        .pin-through { position: absolute; z-index: 7; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 11px; background: var(--cn-accent); color: #fff; font: 500 11px/1 var(--cn-font-sans); white-space: nowrap; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.25); pointer-events: none; animation: pin-through-in 220ms var(--cn-m-ease-out, var(--cn-ease-out)) backwards; }
         .pin-through span { overflow: hidden; text-overflow: ellipsis; }
         @keyframes pin-through-in { from { opacity: 0; transform: translateY(-3px); } }
-        .pin-root[data-closing] { animation: pin-out 120ms var(--cn-ease-in) forwards; }
-        .pin-frame { position: relative; line-height: 0; border-radius: 2px; box-shadow: 0 4px 12px rgba(0,0,0,0.28), 0 0 0 0.5px rgba(0,0,0,0.25); transition: opacity 120ms; }
+        .pin-root[data-closing] { animation: pin-out var(--cn-m-exit-dur, 135ms) var(--cn-m-ease-exit, var(--cn-ease-in)) forwards; }
+        .pin-frame { position: relative; line-height: 0; border-radius: 2px; transform-origin: center center; box-shadow: 0 4px 12px rgba(0,0,0,0.28), 0 0 0 0.5px rgba(0,0,0,0.25); transition: opacity 120ms, box-shadow 220ms var(--cn-m-ease-out, ease-out); }
+        .pin-frame[data-pending='true'] { opacity: 0 !important; }
+        .pin-frame[data-just-pinned='true'] { box-shadow: 0 8px 20px rgba(0,0,0,0.30), 0 0 0 1.5px var(--cn-accent); }
         .pin-frame img { display: block; }
         .pin-corner { position: absolute; z-index: 3; width: 14px; height: 14px; }
         .pin-corner--nw { left: -4px; top: -4px; cursor: nwse-resize; }
@@ -747,10 +892,22 @@ export default function PinView() {
         .pin-text span { position: absolute; white-space: pre; transform-origin: 0 0; color: transparent; font-family: ${TEXT_FONT}; cursor: text; pointer-events: auto; user-select: text; -webkit-user-select: text; }
         .pin-text span::selection { background: rgba(10, 132, 255, 0.32); color: transparent; }
         .pin-frame:hover { box-shadow: 0 4px 12px rgba(0,0,0,0.28), 0 0 0 1px var(--cn-accent); }
-        .pin-zoom { position: absolute; left: 6px; bottom: 6px; padding: 2px 6px; border-radius: 4px; font: 500 11px/14px var(--cn-font-sans); color: var(--cn-label); line-height: 14px; pointer-events: none; }
-        .pin-dot { border-radius: 50%; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.35), 0 0 0 2px #fff; }
+        .pin-zoom { position: absolute; left: 6px; bottom: 6px; z-index: 6; padding: 2px 7px; border-radius: 6px; font: 500 11px/14px var(--cn-font-sans); color: var(--cn-label); line-height: 14px; pointer-events: none; opacity: 0; transform: translate3d(0, 3px, 0) scale(0.94); transition: opacity 200ms var(--cn-m-ease-exit, ease-in), transform 200ms var(--cn-m-ease-exit, ease-in); }
+        .pin-zoom[data-visible='true'] { opacity: 1; transform: translate3d(0, 0, 0) scale(1); transition: opacity 120ms ease-out, transform 160ms var(--cn-m-ease-out, cubic-bezier(0.22, 1, 0.36, 1)); }
+        .pin-dot { border-radius: 50%; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.35), 0 0 0 2px #fff; animation: pin-dot-in 220ms var(--cn-m-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) backwards; }
         .pin-dot img { width: 100%; height: 100%; object-fit: cover; }
-        @keyframes pin-out { to { opacity: 0; transform: scale(0.94); } }
+        @keyframes pin-dot-in { from { opacity: 0; transform: scale(0.58); } to { opacity: 1; transform: scale(1); } }
+        @keyframes pin-out { to { opacity: 0; transform: translate3d(0, 4px, 0) scale(0.93); } }
+        @media (prefers-reduced-motion: reduce) {
+          .pin-zoom, .pin-zoom[data-visible='true'] { transform: none; transition: opacity 120ms ease-out; }
+          .pin-dot { animation: cn-fade-in 100ms ease-out backwards; }
+          .pin-root[data-closing] { animation: cn-fade-out 80ms ease-in forwards; }
+        }
+        [data-reduced-motion='true'] .pin-zoom,
+        [data-reduced-motion='true'] .pin-zoom[data-visible='true'] { transform: none; transition: opacity 120ms ease-out; }
+        [data-reduced-motion='true'] .pin-dot { animation: cn-fade-in 100ms ease-out backwards; }
+        [data-reduced-motion='true'] .pin-root[data-closing] { animation: cn-fade-out 80ms ease-in forwards; }
+        @keyframes cn-fade-out { to { opacity: 0; } }
         /* 右下角的小按钮：半透明、不显眼，鼠标在贴图上才出现 */
         .pin-actions { position: absolute; right: 5px; bottom: 5px; z-index: 6; display: flex; gap: 4px; line-height: 1; opacity: 0; pointer-events: none; transition: opacity 140ms var(--cn-ease-out); }
         .pin-frame:hover .pin-actions { opacity: 1; pointer-events: auto; }

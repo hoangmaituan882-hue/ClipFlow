@@ -1,11 +1,12 @@
 // 识字记录：所有识字结果都在这里，可搜索、重新打开、删除。
 
 import { Copy, ScanText, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { formatDateTime } from '@/lib/format';
 import { capture, ocr } from '@/lib/ipc';
+import { captureFlipRects, playFlipRects, useMotionStore } from '@/lib/motion';
 import { assetUrl, modKey } from '@/lib/platform';
 import { useOcrHistory } from '@/lib/queries';
 import { EmptyState, SearchField, Spinner } from '@/ui/controls';
@@ -30,7 +31,20 @@ export function OcrHistoryPage() {
 
   // 多选（按住 Ctrl 点选 / 框选）、复制、拖出窗口粘贴，和剪贴板一样（见 cardGestures）
   const bodyRef = useRef<HTMLDivElement>(null);
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
   const { picked, toggle: togglePick, clear: clearPicks } = useMultiPick(bodyRef, true);
+
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (prevRectsRef.current.size > 0 && el) {
+      const { config, playbackRate } = useMotionStore.getState();
+      playFlipRects(el, prevRectsRef.current, {
+        duration: Math.round((config.listDuration * config.listSpeed) / playbackRate),
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      });
+    }
+    prevRectsRef.current = captureFlipRects(el);
+  }, [items]);
   const ctrlHeld = useKeyHeld('Control');
   const pickMode = ctrlHeld || picked.size > 0;
   useEffect(() => clearPicks(), [debounced, clearPicks]);
@@ -85,7 +99,7 @@ export function OcrHistoryPage() {
           <EmptyState icon={ScanText} title={debounced ? t('ocrHistory.noMatch') : t('ocrHistory.empty')} description={debounced ? undefined : t('ocrHistory.emptyDesc')} />
         ) : (
           <div className="ocr-list">
-            {items.map((r) => (
+            {items.map((r, i) => (
               <ContextMenu
                 key={r.id}
                 items={[
@@ -113,9 +127,11 @@ export function OcrHistoryPage() {
               >
                 <div
                   className="ocr-item"
+                  data-flip-key={String(r.id)}
                   data-clip-id={r.id}
                   data-picked={picked.has(r.id)}
                   data-dragging={draggingIds.has(r.id)}
+                  style={{ '--list-i': Math.min(i, 8) } as React.CSSProperties}
                   onClick={(e) => !modKey(e) && void ocr.openRecord(r.id).catch(notify.error)}
                   onPointerDown={(e) => onPointerDown(e, r.id)}
                 >

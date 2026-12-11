@@ -173,7 +173,7 @@
   background: rgba(196, 56, 56, 0.18);
 }
 
-/* 搜索框 */
+/* 搜索框（macOS 柔和聚焦环） */
 .hmn-mgr-search {
   display: flex;
   align-items: center;
@@ -183,12 +183,18 @@
   border-radius: 9px;
   background: var(--hmn-paper-soft);
   color: var(--hmn-muted);
+  transition: box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.hmn-mgr-search:focus-within {
+  box-shadow: 0 0 0 2.5px rgba(0, 122, 255, 0.22);
 }
 
 .hmn-mgr-search input {
   flex: 1;
   min-width: 0;
   border: none;
+  outline: none;
   background: transparent;
   font-size: 0.82rem;
   color: var(--hmn-ink);
@@ -235,7 +241,6 @@
     0 0.5px 1px rgba(0, 0, 0, 0.06);
   pointer-events: none;
   z-index: 0;
-  will-change: transform, width;
 }
 
 [data-theme='dark'] .hmn-mgr-tabs__indicator {
@@ -245,9 +250,9 @@
 
 .hmn-mgr-tabs__indicator.is-animated {
   transition:
-    transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 230ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 120ms ease;
+    transform var(--cn-m-tab-dur) var(--cn-m-ease-out),
+    width var(--cn-m-tab-dur) var(--cn-m-ease-out),
+    opacity var(--cn-m-tab-op-dur) ease-out;
 }
 
 .hmn-mgr-tab {
@@ -306,35 +311,35 @@
   min-height: 100%;
 }
 
-/* Design Engineering Tip：切 Tab 时列表与胶囊沿同一方向短促微滑，克制不喧宾夺主 */
+/* 2j Tab 切换：8px 同向入场 240ms + opacity 160ms 先导 */
 @keyframes hmn-tab-slide-next {
   from {
-    opacity: 0.35;
-    transform: translate3d(12px, 0, 0);
+    transform: translate3d(var(--cn-m-tab-offset), 0, 0);
   }
   to {
-    opacity: 1;
     transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes hmn-tab-slide-prev {
   from {
-    opacity: 0.35;
-    transform: translate3d(-12px, 0, 0);
+    transform: translate3d(calc(var(--cn-m-tab-offset) * -1), 0, 0);
   }
   to {
-    opacity: 1;
     transform: translate3d(0, 0, 0);
   }
 }
 
 .hmn-mgr-list-inner.is-slide-next {
-  animation: hmn-tab-slide-next 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation:
+    hmn-tab-slide-next var(--cn-m-tab-dur) var(--cn-m-ease-out) backwards,
+    cn-fade-in var(--cn-m-tab-op-dur) ease-out backwards;
 }
 
 .hmn-mgr-list-inner.is-slide-prev {
-  animation: hmn-tab-slide-prev 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation:
+    hmn-tab-slide-prev var(--cn-m-tab-dur) var(--cn-m-ease-out) backwards,
+    cn-fade-in var(--cn-m-tab-op-dur) ease-out backwards;
 }
 
 .hmn-mgr-row {
@@ -345,7 +350,30 @@
   padding: 9px 10px;
   border-radius: 10px;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 62px;
   transition: background-color 120ms ease;
+  animation:
+    cn-rise-transform var(--cn-m-list-dur) var(--cn-m-ease-out) backwards,
+    cn-fade-in var(--cn-m-list-op-dur) ease-out backwards;
+  animation-delay: calc(var(--list-i, 0) * var(--cn-m-list-stagger));
+}
+/* 切 Tab 水平滑动时抑制行内垂直上浮，杜绝斜向飞入冲突 */
+.hmn-mgr-list-inner.is-slide-next .hmn-mgr-row,
+.hmn-mgr-list-inner.is-slide-prev .hmn-mgr-row {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hmn-mgr-list-inner.is-slide-next,
+  .hmn-mgr-list-inner.is-slide-prev,
+  .hmn-mgr-row {
+    animation: cn-fade-in 120ms ease-out backwards;
+  }
+}
+[data-reduced-motion='true'] .hmn-mgr-list-inner.is-slide-next,
+[data-reduced-motion='true'] .hmn-mgr-list-inner.is-slide-prev,
+[data-reduced-motion='true'] .hmn-mgr-row {
+  animation: cn-fade-in 120ms ease-out backwards;
 }
 
 .hmn-mgr-row:hover {
@@ -505,11 +533,23 @@
   flex-direction: column;
   color: #1b1b1d;
   overflow: hidden;
+  /* 滚动条滑块自动融入当前便签纸面字色（薄荷绿 / 暖黄 / 珊瑚粉 / 深炭纸均和谐） */
+  --cn-scrollbar-thumb: color-mix(in srgb, currentColor 22%, transparent);
+  --cn-scrollbar-thumb-hover: color-mix(in srgb, currentColor 42%, transparent);
+  --cn-scrollbar-thumb-active: color-mix(in srgb, currentColor 58%, transparent);
   box-shadow:
     0 12px 30px rgba(0, 0, 0, 0.1),
     0 2px 6px rgba(0, 0, 0, 0.05),
     inset 0 1px 0 rgba(255, 255, 255, 0.4);
   transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-contrast: more) {
+  .hmn-mgr-card {
+    --cn-scrollbar-thumb: color-mix(in srgb, currentColor 56%, transparent);
+    --cn-scrollbar-thumb-hover: color-mix(in srgb, currentColor 76%, transparent);
+    --cn-scrollbar-thumb-active: color-mix(in srgb, currentColor 90%, transparent);
+  }
 }
 
 .hmn-mgr-card__inner {
@@ -617,6 +657,10 @@
   padding: 0;
 }
 
+.hmn-mgr-card__title:focus-visible {
+  outline: none;
+}
+
 .hmn-mgr-card__title::placeholder {
   color: currentColor;
   opacity: 0.4;
@@ -630,11 +674,100 @@
 }
 
 .hmn-mgr-card__md-wrap {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   overflow: visible;
   padding: 2px 0;
+}
+
+.hmn-mgr-card__md-wrap.has-photos {
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin-inline: -16px;
+  padding-inline: 16px;
+}
+
+.hmn-mgr-card__md-wrap.has-photos .hmn-rt-wrap {
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 36px;
+}
+
+.hmn-mgr-card__md-wrap.has-photos .hmn-rt-editor {
+  height: auto;
+  min-height: 32px;
+  overflow: visible;
+}
+
+.hmn-mgr-card__md-wrap.has-photos .hmn-md {
+  flex: 0 0 auto;
+  height: auto;
+  overflow: visible;
+}
+
+.hmn-mgr-card__md-wrap .hmn-canvas-stage {
+  position: relative;
+  flex: 1;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.hmn-mgr-card__md-wrap.has-photos .hmn-canvas-stage {
+  flex: 0 0 auto;
+  min-height: 100%;
+}
+
+/* 管理页大卡同样支持靠左 / 靠右图文自适应环绕与自由画布舞台 */
+.hmn-mgr-card__md-wrap.has-float-photo .hmn-canvas-stage {
+  display: block;
+}
+
+.hmn-mgr-card__md-wrap.has-float-photo .hmn-rt-wrap {
+  display: block;
+  width: auto;
+  height: auto;
+  min-height: 44px;
+}
+
+.hmn-mgr-card__md-wrap.has-float-photo .hmn-rt-editor {
+  display: block;
+  width: auto;
+  height: auto;
+  min-height: 40px;
+  overflow: visible;
+}
+
+.hmn-mgr-card__md-wrap.has-float-photo .hmn-md {
+  display: block;
+  width: auto;
+  height: auto;
+  overflow: visible;
+}
+
+.hmn-mgr-card__md-wrap.has-float-photo .hmn-md > * + * {
+  margin-top: 3px;
+}
+
+.hmn-mgr-card__md-wrap .hmn-float-clear {
+  clear: both;
+  height: 0;
+}
+
+.hmn-mgr-photo-drop-slot {
+  flex-shrink: 0;
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1.5px dashed color-mix(in srgb, currentColor 30%, transparent);
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  text-align: center;
+  font-family: var(--hmn-font-title);
+  font-size: 11.5px;
+  opacity: 0.72;
 }
 
 /* 「所有笔记」内的展开式 Aa 格式条圆角嵌合 */
@@ -660,6 +793,7 @@
   color: inherit;
   overflow-wrap: break-word;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 2px 0;
 }
 

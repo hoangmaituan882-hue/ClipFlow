@@ -35,6 +35,8 @@ struct ButtonShow {
     dark: Option<bool>,
     /// 按钮窗口盖住的那块画面（PNG 的 data URL）；None = 抓不到，页面画一个不透底的
     backdrop: Option<String>,
+    /// 圆点逻辑直径（与本次摆窗尺寸严格同步，避免首帧设置尚未加载或窗口尺寸滞后导致变形）
+    size: u32,
 }
 
 /// 一张图的平均亮度，0（黑）到 1（白）。
@@ -297,11 +299,13 @@ fn prewarm_button(app: &AppHandle) {
         .resizable(false)
         .shadow(false)
         .focused(false)
+        .min_inner_size(1.0, 1.0)
         // 每次显示时按设置里的大小重新摆，这里的尺寸只是个初值
-        .inner_size(42.0, 42.0);
+        .inner_size(52.0, 52.0);
     match platform::build_floating(button, FloatingKind::Panel) {
         Ok(window) => {
-            // 点它、显示它都不能抢走用户正在选字的那个窗口的焦点
+            // 禁止 Win10 非客户区白边与系统默认 SM_CXMINTRACK 拉宽，并确保点击永不抢焦点
+            platform::set_rounded(&window, false);
             platform::set_no_activate(&window);
             platform::set_exclude_from_capture(&window, true);
             if let Ok(handle) = platform::native_handle(&window) {
@@ -902,12 +906,21 @@ fn show_button(
                     generation,
                     dark,
                     backdrop,
+                    size: size_pt,
                 },
             );
             let _ = platform::show_without_activate(&window);
             BUTTON_ON_SCREEN.store(true, Ordering::SeqCst);
             wm::reveal_floating(ui, &window);
-            tracing::info!(generation, "划词按钮显示");
+            let actual = window.outer_size().ok();
+            tracing::info!(
+                generation,
+                want_w = rect.width,
+                want_h = rect.height,
+                actual_w = actual.map(|a| a.width).unwrap_or(0),
+                actual_h = actual.map(|a| a.height).unwrap_or(0),
+                "划词按钮显示"
+            );
         });
     });
 

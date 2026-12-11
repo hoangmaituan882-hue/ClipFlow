@@ -14,6 +14,7 @@ import {
   ExternalLink,
   Eye,
   ListTodo,
+  Mic,
   Pencil,
   Plus,
   Search,
@@ -21,11 +22,12 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
 import { clipboard, notes } from '@/lib/ipc';
+import { captureFlipRects, playFlipRects, useMotionStore } from '@/lib/motion';
 import { useNotes } from '@/lib/queries';
 import { useSettingsStore } from '@/lib/settings';
 import type { NoteColor, NoteItem, NotePresetColor, NotesExportFormat } from '@/lib/types';
@@ -33,12 +35,31 @@ import { notify } from '@/ui/overlays';
 
 import { NoteFormatToolbar } from '../notes/NoteFormatToolbar';
 import { NoteMarkdown } from '../notes/NoteMarkdownView';
+import { NotePhotoDeck } from '../notes/NotePhotoDeck';
 import {
   NoteRichEditor,
   type NoteRichEditorHandle,
   type RichFormatState,
 } from '../notes/NoteRichEditor';
+import { NoteVoiceDeck } from '../notes/NoteVoiceDeck';
+import { NoteVoiceRecorder } from '../notes/NoteVoiceRecorder';
+import {
+  composeNoteBodyWithAudio,
+  splitNoteBodyAndAudio,
+  type NoteAudioItem,
+} from '../notes/noteAudio';
+import type { RecordedVoiceClip } from '../notes/voiceRecorder';
+import {
+  composeNoteBodyWithImages,
+  extFromImageMime,
+  splitNoteBodyAndImages,
+  type NoteImagePlacement,
+} from '../notes/noteImages';
 import { formatCompactPreview, parseTodoStats, toggleTodoLine } from '../notes/noteMarkdown';
+import {
+  computeSmartFloatWidthPct,
+  type CanvasObstacleBox,
+} from '../notes/notePretextWrap';
 import {
   buildPaletteList,
   formatCreatedUpdated,
@@ -74,12 +95,25 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
   const [tabSlide, setTabSlide] = useState<{ dir: 1 | -1; seq: number } | null>(null);
   const [noteSlide, setNoteSlide] = useState<{ dir: 1 | -1; seq: number } | null>(null);
   const [keyword, setKeyword] = useState('');
+  const [debouncedKeyword, setDebouncedKeyword] = useState('');
+  useEffect(() => {
+    if (!keyword.trim()) {
+      setDebouncedKeyword('');
+      return;
+    }
+    const id = window.setTimeout(() => setDebouncedKeyword(keyword), 150);
+    return () => window.clearTimeout(id);
+  }, [keyword]);
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectId ?? null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
-  const [previewMode, setPreviewMode] = useState<boolean>(() => Boolean(settings?.notes?.markdownPreview));
+  const markdownMode = Boolean(settings?.notes?.markdownPreview);
+  const [previewMode, setPreviewMode] = useState(false);
+  useEffect(() => {
+    if (!markdownMode) setPreviewMode(false);
+  }, [markdownMode]);
   const [formatBarOpen, setFormatBarOpen] = useState(false);
   const [formatState, setFormatState] = useState<RichFormatState>({
     blockType: 'body',
@@ -142,7 +176,7 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
     [filter],
   );
 
-  const { data: list = [] } = useNotes({ status: filter, keyword });
+  const { data: list = [] } = useNotes({ status: filter, keyword: debouncedKeyword });
 
   // 选中的笔记（如果当前筛选里找不到就自动选第一条）
   const activeNote: NoteItem | null = useMemo(() => {
@@ -156,6 +190,14 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
   // 编辑草稿状态 + 250ms 防抖自动写入磁盘（用 ref 消除切换条目时的陈旧闭包）
   const [draftTitle, setDraftTitle] = useState('');
   const [draftBody, setDraftBody] = useState('');
+  const [mgrVoiceOpen, setMgrVoiceOpen] = useState(false);
+  const [mgrTranscribing, setMgrTranscribing] = useState<Set<string>>(() => new Set());
+  const [mgrTranscribeErrors, setMgrTranscribeErrors] = useState<Record<string, string>>({});
+  const [mgrAutoExpandVoice, setMgrAutoExpandVoice] = useState<string | null>(null);
+  const [mgrPhotoHint, setMgrPhotoHint] = useState<NoteImagePlacement | null>(null);
+  const [mgrPhotoObstacle, setMgrPhotoObstacle] = useState<CanvasObstacleBox | null>(null);
+  const [mgrVoiceObstacles, setMgrVoiceObstacles] = useState<CanvasObstacleBox[]>([]);
+  const mgrBodyWrapRef = useRef<HTMLDivElement>(null);
   const draftIdRef = useRef<string | null>(null);
   const draftValueRef = useRef({ title: '', body: '' });
   const dirtyRef = useRef(false);
@@ -191,6 +233,10 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
         void notes.update({ id: draftIdRef.current, title, body });
       }
       draftIdRef.current = activeNote?.id ?? null;
+      setMgrVoiceOpen(false);
+      setMgrPhotoHint(null);
+      setMgrPhotoObstacle(null);
+      setMgrVoiceObstacles([]);
       const nextT = activeNote?.title ?? '';
       const nextB = activeNote?.body ?? '';
       draftValueRef.current = { title: nextT, body: nextB };
@@ -372,15 +418,6 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
     }
   };
 
-  const handleToggleTodo = (lineIndex: number) => {
-    if (!activeNote) return;
-    const next = toggleTodoLine(draftBody, lineIndex);
-    if (next === draftBody) return;
-    setDraftBody(next);
-    dirtyRef.current = false;
-    void notes.update({ id: activeNote.id, title: draftTitle, body: next }).catch(notify.error);
-  };
-
   const handleInsertTodo = () => {
     if (!activeNote) return;
     if (previewMode) {
@@ -426,6 +463,69 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
   const activeTodoStats = useMemo(() => parseTodoStats(draftBody), [draftBody]);
   const canDragReorder = keyword.trim() === '' && filter !== 'archived';
 
+  const rowMetaById = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        bar: string;
+        todo: ReturnType<typeof parseTodoStats>;
+        preview: string;
+        timeLabel: string;
+        fontFamily: string;
+      }
+    >();
+    for (const item of list) {
+      map.set(item.id, {
+        bar: paletteOf(item.color).bar,
+        todo: parseTodoStats(item.body),
+        preview: formatCompactPreview(item.body).replace(/\s+/g, ' ').trim(),
+        timeLabel: formatRelativeCompact(item.updatedAt, isZh),
+        fontFamily: resolveNoteFont(
+          item.font,
+          settings?.notes?.fontStyle,
+          settings?.notes?.customFont,
+        ),
+      });
+    }
+    return map;
+  }, [list, isZh, settings?.notes?.fontStyle, settings?.notes?.customFont]);
+
+  const { bodyWithoutAudio: mgrBodyWithoutAudio, audios: mgrAudios } = useMemo(
+    () => splitNoteBodyAndAudio(draftBody),
+    [draftBody],
+  );
+  const {
+    textBody: mgrText,
+    images: mgrImages,
+    placement: mgrPlacement,
+  } = useMemo(() => splitNoteBodyAndImages(mgrBodyWithoutAudio), [mgrBodyWithoutAudio]);
+  const mgrFont = useMemo(
+    () =>
+      resolveNoteFont(
+        activeNote?.font,
+        settings?.notes?.fontStyle,
+        settings?.notes?.customFont,
+      ),
+    [activeNote?.font, settings?.notes?.fontStyle, settings?.notes?.customFont],
+  );
+  const mgrSmartFloatW = useMemo(() => {
+    if (mgrImages.length === 0) return 46;
+    const innerW = Math.max(200, (mgrBodyWrapRef.current?.clientWidth ?? 440) - 32);
+    return computeSmartFloatWidthPct(
+      mgrText,
+      `${bodyWeight} ${bodySize}px ${mgrFont}`,
+      innerW,
+    );
+  }, [mgrImages.length, mgrText, bodyWeight, bodySize, mgrFont]);
+  const mgrObstacles = useMemo<CanvasObstacleBox[]>(
+    () => [...(mgrPhotoObstacle ? [mgrPhotoObstacle] : []), ...mgrVoiceObstacles],
+    [mgrPhotoObstacle, mgrVoiceObstacles],
+  );
+  const mgrCanvasMinH = useMemo(
+    () => mgrObstacles.reduce((m, b) => Math.max(m, b.top + b.height + 16), 0),
+    [mgrObstacles],
+  );
+
   return (
     <div className="hmn-mgr-panel">
       {/* ── 左栏：所有笔记列表 ── */}
@@ -436,7 +536,8 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
             <button
               type="button"
               className="hmn-mgr-pill-btn"
-              title={t('notes.syncNow')}
+              data-tip={t('notes.syncNow')}
+              aria-label={t('notes.syncNow')}
               disabled={syncing}
               onClick={() => void handleSyncNow()}
             >
@@ -445,7 +546,8 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
             <button
               type="button"
               className="hmn-mgr-pill-btn"
-              title={t('notes.newNote')}
+              data-tip={t('notes.newNote')}
+              aria-label={t('notes.newNote')}
               onClick={() => void handleCreate()}
             >
               <Plus size={14} strokeWidth={2} />
@@ -545,14 +647,8 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
           </div>
         )}
 
-        {/* 笔记条目列表（仅切 Tab 时触发短促同向微滑，搜索输入保持瞬时零抖动） */}
-        <div className="hmn-mgr-list">
-          <div
-            key={tabSlide ? `tab-${tabSlide.seq}` : 'tab-init'}
-            className={`hmn-mgr-list-inner${
-              tabSlide ? (tabSlide.dir > 0 ? ' is-slide-next' : ' is-slide-prev') : ''
-            }`}
-          >
+        {/* 笔记条目列表（仅切 Tab 时触发短促同向微滑，增删/归档行通过 FLIP 平滑补位） */}
+        <NotesFlipList list={list} tabSlide={tabSlide}>
           {list.length === 0 ? (
             <div className="hmn-mgr-empty">
               <StickyNote size={26} strokeWidth={1.4} />
@@ -561,16 +657,28 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
             </div>
           ) : (
             list.map((item, rowIdx) => {
-              const p = paletteOf(item.color);
+              const rowMeta = rowMetaById.get(item.id);
+              const barColor = rowMeta?.bar ?? paletteOf(item.color).bar;
               const checked = checkedIds.has(item.id);
               const isSelected = activeNote?.id === item.id;
-              const todo = parseTodoStats(item.body);
-              const preview = formatCompactPreview(item.body).replace(/\s+/g, ' ').trim();
+              const todo = rowMeta?.todo ?? parseTodoStats(item.body);
+              const preview =
+                rowMeta?.preview ?? formatCompactPreview(item.body).replace(/\s+/g, ' ').trim();
+              const timeLabel = rowMeta?.timeLabel ?? formatRelativeCompact(item.updatedAt, isZh);
+              const rowFontFamily =
+                rowMeta?.fontFamily ??
+                resolveNoteFont(
+                  item.font,
+                  settings?.notes?.fontStyle,
+                  settings?.notes?.customFont,
+                );
               const draggable = canDragReorder && item.status === 'active';
 
               return (
                 <div
                   key={item.id}
+                  data-flip-key={item.id}
+                  style={{ '--list-i': Math.min(rowIdx, 8) } as React.CSSProperties}
                   className={`hmn-mgr-row${isSelected ? ' is-selected' : ''}${
                     dragOverId === item.id ? ' is-drag-over' : ''
                   }`}
@@ -615,7 +723,7 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                     {checked && <Check size={11} strokeWidth={3} />}
                   </button>
 
-                  <span className="hmn-mgr-bar" style={{ backgroundColor: p.bar }} />
+                  <span className="hmn-mgr-bar" style={{ backgroundColor: barColor }} />
 
                   <div className="hmn-mgr-row__main">
                     <div className="hmn-mgr-row__top">
@@ -632,18 +740,14 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                           {item.status === 'active' ? t('notes.badgeActive') : t('notes.badgeArchived')}
                         </span>
                         <span className="hmn-mgr-time">
-                          {formatRelativeCompact(item.updatedAt, isZh)}
+                          {timeLabel}
                         </span>
                       </span>
                     </div>
                     <div
                       className="hmn-mgr-row__preview"
                       style={{
-                        fontFamily: resolveNoteFont(
-                          item.font,
-                          settings?.notes?.fontStyle,
-                          settings?.notes?.customFont,
-                        ),
+                        fontFamily: rowFontFamily,
                         fontWeight: bodyWeight,
                       }}
                     >
@@ -654,8 +758,7 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
               );
             })
           )}
-          </div>
-        </div>
+        </NotesFlipList>
       </aside>
 
       {/* ── 右栏：便签大卡预览与就地编辑 ── */}
@@ -687,7 +790,7 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                     <button
                       type="button"
                       className="hmn-mgr-pill-btn"
-                      title={t('notes.prevNote')}
+                      data-tip={t('notes.prevNote')}
                       aria-label={t('notes.prevNote')}
                       onClick={() => cycleListNote(-1)}
                     >
@@ -696,7 +799,7 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                     <button
                       type="button"
                       className="hmn-mgr-pill-btn"
-                      title={t('notes.nextNote')}
+                      data-tip={t('notes.nextNote')}
                       aria-label={t('notes.nextNote')}
                       onClick={() => cycleListNote(1)}
                     >
@@ -707,7 +810,7 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                 <button
                   type="button"
                   className="hmn-mgr-pill-btn"
-                  title={t('notes.openFloating')}
+                  data-tip={t('notes.openFloating')}
                   onClick={() => void notes.openEditor(activeNote.id)}
                 >
                   <ExternalLink size={13} strokeWidth={1.8} />
@@ -716,7 +819,8 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                 <button
                   type="button"
                   className="hmn-mgr-pill-btn"
-                  title={t('common.copy')}
+                  data-tip={t('common.copy')}
+                  aria-label={t('common.copy')}
                   onClick={() => {
                     const text = [draftTitle.trim(), draftBody.trim()].filter(Boolean).join('\n\n');
                     void clipboard
@@ -792,7 +896,13 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
             {/* 右侧完整便签卡片（外层柔和过渡底色，内层在主动切换条目时顺滑微移） */}
             <div
               className={`hmn-mgr-card${pal.isDark ? ' is-dark-card' : ''}`}
-              style={{ backgroundColor: pal.bg, color: pal.ink }}
+              style={
+                {
+                  backgroundColor: pal.bg,
+                  color: pal.ink,
+                  '--hmn-paper-bg': pal.bg,
+                } as React.CSSProperties
+              }
             >
               <div
                 key={noteSlide ? `note-${noteSlide.seq}` : 'note-init'}
@@ -822,7 +932,7 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                   <button
                     type="button"
                     className={`hmn-mgr-card__icon-btn${formatBarOpen ? ' is-active' : ''}`}
-                    title={t('notes.formatToolbar')}
+                    data-tip={t('notes.formatToolbar')}
                     aria-label={t('notes.formatToolbar')}
                     aria-pressed={formatBarOpen}
                     style={{ fontWeight: 700, fontSize: 12 }}
@@ -833,7 +943,7 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                   <button
                     type="button"
                     className="hmn-mgr-card__icon-btn"
-                    title={t('notes.insertTodo')}
+                    data-tip={t('notes.insertTodo')}
                     aria-label={t('notes.insertTodo')}
                     onClick={handleInsertTodo}
                   >
@@ -841,60 +951,375 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                   </button>
                   <button
                     type="button"
-                    className={`hmn-mgr-card__icon-btn${previewMode ? ' is-active' : ''}`}
-                    title={previewMode ? t('notes.editMarkdown') : t('notes.previewMarkdown')}
-                    aria-label={previewMode ? t('notes.editMarkdown') : t('notes.previewMarkdown')}
-                    onClick={() => setPreviewMode((v) => !v)}
+                    className={`hmn-mgr-card__icon-btn${mgrVoiceOpen ? ' is-active' : ''}`}
+                    data-tip={mgrVoiceOpen ? '收起录音' : '语音记录'}
+                    aria-label="语音记录"
+                    aria-pressed={mgrVoiceOpen}
+                    onClick={() => setMgrVoiceOpen((v) => !v)}
                   >
-                    {previewMode ? <Pencil size={13.5} strokeWidth={1.9} /> : <Eye size={14} strokeWidth={1.9} />}
+                    <Mic size={13.5} strokeWidth={1.9} />
                   </button>
+                  {markdownMode && (
+                    <button
+                      type="button"
+                      className={`hmn-mgr-card__icon-btn${previewMode ? ' is-active' : ''}`}
+                      data-tip={previewMode ? t('notes.editMarkdown') : t('notes.previewMarkdown')}
+                      aria-label={previewMode ? t('notes.editMarkdown') : t('notes.previewMarkdown')}
+                      onClick={() => setPreviewMode((v) => !v)}
+                    >
+                      {previewMode ? <Pencil size={13.5} strokeWidth={1.9} /> : <Eye size={14} strokeWidth={1.9} />}
+                    </button>
+                  )}
                   <span className="hmn-mgr-card__edited">
                     {formatEditedStamp(activeNote.updatedAt, isZh)}
                   </span>
                 </div>
               </div>
 
-              {previewMode ? (
-                <div className="hmn-mgr-card__md-wrap">
-                  <NoteMarkdown
-                    body={draftBody}
-                    fontFamily={resolveNoteFont(
-                      activeNote.font,
-                      settings?.notes?.fontStyle,
-                      settings?.notes?.customFont,
-                    )}
-                    fontSize={bodySize}
-                    fontWeight={bodyWeight}
-                    emptyPlaceholder={t('notes.bodyPlaceholder')}
-                    onToggleTodo={handleToggleTodo}
-                    onDoubleClick={() => {
-                      setPreviewMode(false);
-                      window.requestAnimationFrame(() => richRef.current?.focus(true));
-                    }}
-                  />
-                </div>
-              ) : (
-                <div className="hmn-mgr-card__md-wrap">
-                  <NoteRichEditor
-                    ref={richRef}
-                    value={draftBody}
-                    fontFamily={resolveNoteFont(
-                      activeNote.font,
-                      settings?.notes?.fontStyle,
-                      settings?.notes?.customFont,
-                    )}
-                    fontSize={bodySize}
-                    fontWeight={bodyWeight}
-                    placeholder={t('notes.bodyPlaceholder')}
-                    onChange={(next) => {
-                      setDraftBody(next);
-                      scheduleDraftSave(activeNote.id, draftTitle, next);
-                    }}
-                    onBlur={() => void flushDraft()}
-                    onFormatStateChange={setFormatState}
-                  />
-                </div>
-              )}
+              {(() => {
+                const composeMgr = (
+                  nextTxt: string,
+                  nextImgs: typeof mgrImages,
+                  nextPlace: typeof mgrPlacement,
+                  nextAudios: NoteAudioItem[],
+                ) =>
+                  composeNoteBodyWithAudio(
+                    composeNoteBodyWithImages(nextTxt, nextImgs, nextPlace),
+                    nextAudios,
+                  );
+                const applyMgrText = (nextText: string) => {
+                  const merged = composeMgr(nextText, mgrImages, mgrPlacement, mgrAudios);
+                  setDraftBody(merged);
+                  scheduleDraftSave(activeNote.id, draftTitle, merged);
+                };
+                const commitMgrImages = (
+                  nextImgs: typeof mgrImages,
+                  nextPlace: typeof mgrPlacement = mgrPlacement,
+                ) => {
+                  const merged = composeMgr(mgrText, nextImgs, nextPlace, mgrAudios);
+                  setDraftBody(merged);
+                  scheduleDraftSave(activeNote.id, draftTitle, merged);
+                };
+                const commitMgrAudios = (nextAudios: NoteAudioItem[]) => {
+                  const merged = composeMgr(mgrText, mgrImages, mgrPlacement, nextAudios);
+                  setDraftBody(merged);
+                  scheduleDraftSave(activeNote.id, draftTitle, merged);
+                };
+                const runMgrTranscribe = (relPath: string) => {
+                  const targetId = activeNote.id;
+                  setMgrTranscribing((prev) => new Set(prev).add(relPath));
+                  setMgrTranscribeErrors((prev) => {
+                    if (!(relPath in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[relPath];
+                    return next;
+                  });
+                  void notes
+                    .transcribeAudio(relPath)
+                    .then((res) => {
+                      if (draftIdRef.current !== targetId) return;
+                      const cur = splitNoteBodyAndAudio(draftValueRef.current.body);
+                      const nextAudios = cur.audios.map((a) =>
+                        a.relPath === relPath ? { ...a, transcript: res.text, polished: false } : a,
+                      );
+                      const merged = composeNoteBodyWithAudio(cur.bodyWithoutAudio, nextAudios);
+                      setDraftBody(merged);
+                      scheduleDraftSave(targetId, draftValueRef.current.title, merged);
+                      if (res.text.trim().length > 0) setMgrAutoExpandVoice(relPath);
+                    })
+                    .catch((err) => {
+                      if (draftIdRef.current !== targetId) return;
+                      setMgrTranscribeErrors((prev) => ({
+                        ...prev,
+                        [relPath]: err instanceof Error ? err.message : String(err),
+                      }));
+                    })
+                    .finally(() => {
+                      setMgrTranscribing((prev) => {
+                        if (!prev.has(relPath)) return prev;
+                        const next = new Set(prev);
+                        next.delete(relPath);
+                        return next;
+                      });
+                    });
+                };
+                const handleMgrCommitVoice = (clip: RecordedVoiceClip) => {
+                  setMgrVoiceOpen(false);
+                  const targetId = activeNote.id;
+                  void notes
+                    .saveAudioBytes(clip.wavBytes, 'wav')
+                    .then((relPath) => {
+                      if (draftIdRef.current !== targetId) return;
+                      const cur = splitNoteBodyAndAudio(draftValueRef.current.body);
+                      const nextAudios: NoteAudioItem[] = [
+                        ...cur.audios,
+                        {
+                          relPath,
+                          durationSec: clip.durationSec,
+                          peaks: clip.peaks,
+                          transcript: '',
+                        },
+                      ];
+                      const merged = composeNoteBodyWithAudio(cur.bodyWithoutAudio, nextAudios);
+                      setDraftBody(merged);
+                      scheduleDraftSave(targetId, draftValueRef.current.title, merged);
+                      if (settings?.notes?.voiceAutoTranscribe !== false) {
+                        runMgrTranscribe(relPath);
+                      }
+                    })
+                    .catch((err) => notify.error(err));
+                };
+                const appendMgrLines = (extra: string) => {
+                  const trimmed = extra.trim();
+                  if (!trimmed) return;
+                  const curText = mgrText.replace(/\s+$/, '');
+                  applyMgrText(curText ? `${curText}\n${trimmed}` : trimmed);
+                };
+                const handleMgrPasteImages = (files: File[]) => {
+                  void (async () => {
+                    const saved: string[] = [];
+                    for (const f of files) {
+                      try {
+                        const buf = new Uint8Array(await f.arrayBuffer());
+                        if (buf.byteLength === 0) continue;
+                        const rel = await notes.saveImageBytes(buf, extFromImageMime(f.type || f.name));
+                        saved.push(rel);
+                      } catch {
+                        // ignore
+                      }
+                    }
+                    if (saved.length > 0) {
+                      commitMgrImages([
+                        ...mgrImages,
+                        ...saved.map((relPath) => ({ relPath, alt: '' })),
+                      ]);
+                    }
+                  })();
+                };
+                const handleMgrRemoveImage = (relPath: string) => {
+                  commitMgrImages(mgrImages.filter((i) => i.relPath !== relPath));
+                  void notes.deleteImage(relPath).catch(() => undefined);
+                };
+                const handleMgrReorder = (fromIdx: number, toIdx: number) => {
+                  const list = [...mgrImages];
+                  const [moved] = list.splice(fromIdx, 1);
+                  if (!moved) return;
+                  list.splice(toIdx, 0, moved);
+                  commitMgrImages(list);
+                };
+                const handleMgrResize = (heightPx: number, widthPct?: number) => {
+                  commitMgrImages(
+                    mgrImages.map((img, idx) =>
+                      idx === 0 ? { ...img, heightPx, widthPct } : { ...img, heightPx },
+                    ),
+                  );
+                };
+
+                const handleMgrPlacementChange = (nextPlace: NoteImagePlacement) => {
+                  if (nextPlace === mgrPlacement) return;
+                  const enteringFloat = nextPlace === 'right' || nextPlace === 'left';
+                  const leavingSide =
+                    (mgrPlacement === 'right' ||
+                      mgrPlacement === 'left' ||
+                      mgrPlacement === 'free') &&
+                    !enteringFloat &&
+                    nextPlace !== 'free';
+                  let nextImgs = mgrImages;
+                  if (enteringFloat && mgrImages.length > 0) {
+                    const curW = mgrImages[0]?.widthPct;
+                    const smartW = !curW || curW > 64 ? mgrSmartFloatW : curW;
+                    nextImgs = mgrImages.map((img, i) =>
+                      i === 0 ? { ...img, widthPct: smartW, xPct: undefined, yPx: undefined } : img,
+                    );
+                  } else if (leavingSide && mgrImages.length > 0) {
+                    const curW = mgrImages[0]?.widthPct;
+                    nextImgs = mgrImages.map((img, i) =>
+                      i === 0
+                        ? {
+                            ...img,
+                            widthPct: curW && curW <= 68 ? undefined : curW,
+                            xPct: undefined,
+                            yPx: undefined,
+                          }
+                        : img,
+                    );
+                  }
+                  commitMgrImages(nextImgs, nextPlace);
+                };
+
+                const handleMgrPhotoFreeMove = (pos: {
+                  xPct: number;
+                  yPx: number;
+                  widthPct?: number;
+                  heightPx?: number;
+                }) => {
+                  if (mgrImages.length === 0) return;
+                  const nextImgs = mgrImages.map((img, i) =>
+                    i === 0
+                      ? {
+                          ...img,
+                          xPct: pos.xPct,
+                          yPx: pos.yPx,
+                          ...(pos.widthPct !== undefined ? { widthPct: pos.widthPct } : {}),
+                          ...(pos.heightPx !== undefined ? { heightPx: pos.heightPx } : {}),
+                        }
+                      : img,
+                  );
+                  commitMgrImages(nextImgs, 'free');
+                };
+
+                const isMgrFloat =
+                  mgrImages.length > 0 && (mgrPlacement === 'right' || mgrPlacement === 'left');
+
+                return (
+                  <div
+                    ref={mgrBodyWrapRef}
+                    className={`hmn-mgr-card__md-wrap${
+                      mgrImages.length > 0 || mgrAudios.length > 0 ? ' has-photos' : ''
+                    }${isMgrFloat ? ' has-float-photo' : ''}`}
+                  >
+                    <div
+                      className="hmn-canvas-stage"
+                      style={mgrCanvasMinH > 0 ? { minHeight: mgrCanvasMinH } : undefined}
+                    >
+                      {mgrPhotoHint === 'top' && (
+                        <div className="hmn-mgr-photo-drop-slot" aria-hidden="true">
+                          松手置顶图片
+                        </div>
+                      )}
+                      {mgrImages.length > 0 && (
+                        <NotePhotoDeck
+                          noteId={activeNote.id}
+                          images={mgrImages}
+                          placement={mgrPlacement}
+                          defaultFloatWidthPct={mgrSmartFloatW}
+                          onRemove={handleMgrRemoveImage}
+                          onReorder={handleMgrReorder}
+                          onPlacementChange={handleMgrPlacementChange}
+                          onFreeMove={handleMgrPhotoFreeMove}
+                          onResize={handleMgrResize}
+                          onPlacementHintChange={setMgrPhotoHint}
+                          onFreeObstacleChange={setMgrPhotoObstacle}
+                        />
+                      )}
+                      {previewMode ? (
+                        <NoteMarkdown
+                          body={mgrText}
+                          fontFamily={mgrFont}
+                          fontSize={bodySize}
+                          fontWeight={bodyWeight}
+                          canvasObstacles={mgrObstacles}
+                          emptyPlaceholder={
+                            mgrImages.length > 0 || mgrAudios.length > 0
+                              ? ''
+                              : t('notes.bodyPlaceholder')
+                          }
+                          onToggleTodo={(lineIdx) => {
+                            const nextText = toggleTodoLine(mgrText, lineIdx);
+                            if (nextText !== mgrText) applyMgrText(nextText);
+                          }}
+                          onDoubleClick={() => {
+                            setPreviewMode(false);
+                            window.requestAnimationFrame(() => richRef.current?.focus(true));
+                          }}
+                        />
+                      ) : (
+                        <NoteRichEditor
+                          ref={richRef}
+                          value={mgrText}
+                          fontFamily={mgrFont}
+                          fontSize={bodySize}
+                          fontWeight={bodyWeight}
+                          placeholder={
+                            mgrImages.length > 0 || mgrAudios.length > 0
+                              ? ''
+                              : t('notes.bodyPlaceholder')
+                          }
+                          onPasteImages={handleMgrPasteImages}
+                          canvasObstacles={mgrObstacles}
+                          onChange={applyMgrText}
+                          onBlur={() => void flushDraft()}
+                          onFormatStateChange={setFormatState}
+                        />
+                      )}
+                      {isMgrFloat && <div className="hmn-float-clear" aria-hidden="true" />}
+                      {mgrAudios.length > 0 && (
+                        <NoteVoiceDeck
+                          audios={mgrAudios}
+                          transcribingPaths={mgrTranscribing}
+                          transcribeErrors={mgrTranscribeErrors}
+                          onDismissTranscribeError={(relPath) =>
+                            setMgrTranscribeErrors((prev) => {
+                              if (!(relPath in prev)) return prev;
+                              const next = { ...prev };
+                              delete next[relPath];
+                              return next;
+                            })
+                          }
+                          autoExpandPath={mgrAutoExpandVoice}
+                          suspendPlayback={mgrVoiceOpen}
+                          fontFamily={mgrFont}
+                          fontSize={bodySize}
+                          fontWeight={bodyWeight}
+                          previewMode={previewMode}
+                          onPasteImages={handleMgrPasteImages}
+                          onBlurAttached={() => void flushDraft()}
+                          onDoubleClickPreview={() => setPreviewMode(false)}
+                          onUpdateAudio={(relPath, patch) =>
+                            commitMgrAudios(
+                              mgrAudios.map((a) => (a.relPath === relPath ? { ...a, ...patch } : a)),
+                            )
+                          }
+                          onDeleteAudio={(relPath) => {
+                            const idx = mgrAudios.findIndex((a) => a.relPath === relPath);
+                            const rescued = idx >= 0 ? (mgrAudios[idx]?.noteBelow?.trim() ?? '') : '';
+                            let nextTxt = mgrText;
+                            const nextAudios = mgrAudios
+                              .filter((a) => a.relPath !== relPath)
+                              .map((a) => ({ ...a }));
+                            if (rescued) {
+                              if (idx > 0 && nextAudios[idx - 1]) {
+                                const prevB = (nextAudios[idx - 1]!.noteBelow ?? '').replace(/\s+$/, '');
+                                nextAudios[idx - 1]!.noteBelow = prevB ? `${prevB}\n${rescued}` : rescued;
+                              } else {
+                                const base = nextTxt.replace(/\s+$/, '');
+                                nextTxt = base ? `${base}\n${rescued}` : rescued;
+                              }
+                            }
+                            const merged = composeMgr(nextTxt, mgrImages, mgrPlacement, nextAudios);
+                            setDraftBody(merged);
+                            scheduleDraftSave(activeNote.id, draftTitle, merged);
+                            setMgrTranscribeErrors((prev) => {
+                              if (!(relPath in prev)) return prev;
+                              const next = { ...prev };
+                              delete next[relPath];
+                              return next;
+                            });
+                            void notes.deleteAudio(relPath).catch(() => undefined);
+                          }}
+                          onRetryTranscribe={runMgrTranscribe}
+                          onInsertText={appendMgrLines}
+                          onInsertTodo={appendMgrLines}
+                          onInsertReminder={appendMgrLines}
+                          onFreeObstaclesChange={setMgrVoiceObstacles}
+                        />
+                      )}
+                      {mgrVoiceOpen && (
+                        <NoteVoiceRecorder
+                          autoStart
+                          onCommit={handleMgrCommitVoice}
+                          onClose={() => setMgrVoiceOpen(false)}
+                        />
+                      )}
+                      {mgrPhotoHint === 'bottom' && (
+                        <div className="hmn-mgr-photo-drop-slot" aria-hidden="true">
+                          松手置底图片
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <NoteFormatToolbar
                 open={formatBarOpen}
@@ -956,7 +1381,8 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                         type="button"
                         className={`hmn-mgr-swatch${activeNote.color === cid ? ' is-selected' : ''}`}
                         style={{ backgroundColor: p.bg }}
-                        title={label}
+                        data-tip={label}
+                        data-tip-side="top"
                         aria-label={label}
                         onClick={() =>
                           void notes.update({ id: activeNote.id, color: cid }).catch(notify.error)
@@ -966,7 +1392,8 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                   })}
                   <label
                     className="hmn-mgr-swatch-add"
-                    title={t('notes.pickCustomColor')}
+                    data-tip={t('notes.pickCustomColor')}
+                    data-tip-side="top"
                     aria-label={t('notes.pickCustomColor')}
                   >
                     <Plus size={10} strokeWidth={2.4} />
@@ -983,6 +1410,49 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
           </>
         )}
       </section>
+    </div>
+  );
+}
+
+function NotesFlipList({
+  list,
+  tabSlide,
+  children,
+}: {
+  list: NoteItem[];
+  tabSlide: { dir: 1 | -1; seq: number } | null;
+  children: ReactNode;
+}) {
+  const innerRef = useRef<HTMLDivElement>(null);
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const listSig = list.map((n) => n.id).join(',');
+  const prevTabSeqRef = useRef(tabSlide?.seq ?? 0);
+
+  useLayoutEffect(() => {
+    const el = innerRef.current;
+    const tabChanged = (tabSlide?.seq ?? 0) !== prevTabSeqRef.current;
+    prevTabSeqRef.current = tabSlide?.seq ?? 0;
+    if (!tabChanged && prevRectsRef.current.size > 0 && el) {
+      const { config, playbackRate } = useMotionStore.getState();
+      playFlipRects(el, prevRectsRef.current, {
+        duration: Math.round((config.listDuration * config.listSpeed) / playbackRate),
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      });
+    }
+    prevRectsRef.current = captureFlipRects(el);
+  }, [listSig, tabSlide?.seq]);
+
+  return (
+    <div className="hmn-mgr-list">
+      <div
+        ref={innerRef}
+        key={tabSlide ? `tab-${tabSlide.seq}` : 'tab-init'}
+        className={`hmn-mgr-list-inner${
+          tabSlide ? (tabSlide.dir > 0 ? ' is-slide-next' : ' is-slide-prev') : ''
+        }`}
+      >
+        {children}
+      </div>
     </div>
   );
 }

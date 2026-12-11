@@ -85,6 +85,12 @@ pub async fn settings_set(app: AppHandle, mut settings: Settings) -> AppResult<S
     if before.notes != next.notes {
         crate::notes::reconfigure(&app);
     }
+    if before.input_stats != next.input_stats {
+        crate::input_stats::reconfigure(&app);
+    }
+    if before.island != next.island {
+        crate::island::reconfigure(&app);
+    }
     if before.clipboard.mail_codes != next.clipboard.mail_codes
         || before.general.offline_mode != next.general.offline_mode
     {

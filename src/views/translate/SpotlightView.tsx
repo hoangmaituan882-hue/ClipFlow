@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
 import { system } from '@/lib/ipc';
+import { shouldSkipSlowEntrance } from '@/lib/motion';
 
 import { TranslateBox } from './TranslateBox';
 
@@ -25,8 +26,25 @@ export default function SpotlightView() {
   const { t } = useTranslation();
   const [text, setText] = useState('');
   const [query, setQuery] = useState('');
+  const [showSeq, setShowSeq] = useState(0);
+  const [instantShow, setInstantShow] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const lastHeightRef = useRef(0);
+
+  // 窗口高度跟着面板：严格使用不受入场弹簧 scale 过冲影响的布局高度 offsetHeight，杜绝弹簧峰值引发窗口抖动
+  const fitWindow = useCallback((force = false) => {
+    const el = panel.current;
+    if (!el) return;
+    const panelH = Math.ceil(el.offsetHeight);
+    const h = Math.max(120, panelH + PAD * 2);
+    const actualH = window.innerHeight;
+    if (!force && h === lastHeightRef.current && Math.abs(actualH - h) <= 2) return;
+    lastHeightRef.current = h;
+    void getCurrentWindow()
+      .setSize(new LogicalSize(WIDTH, h))
+      .catch(() => undefined);
+  }, []);
 
   const focusInput = useCallback(() => {
     const el = input.current;
@@ -36,8 +54,16 @@ export default function SpotlightView() {
   }, []);
   useEffect(focusInput, [focusInput]);
   useEvent('spotlight-show', () => {
-    // 窗口刚显示：等一帧再拿焦点（不然偶尔落空）
-    requestAnimationFrame(focusInput);
+    const receivedAt = performance.now();
+    // 窗口刚显示：立刻校准一次窗口高度，并等一帧拿焦点与二次校准（防止跨屏/复用窗口时被压矮截断）
+    fitWindow(true);
+    requestAnimationFrame(() => {
+      // 2c 规则：若从触发到首帧渲染已超过 280ms，直接落位不做入场动画
+      setInstantShow(shouldSkipSlowEntrance(receivedAt, 280));
+      setShowSeq((s) => s + 1);
+      focusInput();
+      fitWindow(true);
+    });
   });
 
   // 打字停一下再翻
@@ -66,31 +92,35 @@ export default function SpotlightView() {
     };
   }, [hide]);
 
-  // 窗口高度跟着面板：量好面板多高，加上四周的阴影边
   useLayoutEffect(() => {
     const el = panel.current;
     if (!el) return;
-    let last = 0;
-    const fit = () => {
-      const h = Math.ceil(el.getBoundingClientRect().height) + PAD * 2;
-      if (h === last) return;
-      last = h;
-      void getCurrentWindow()
-        .setSize(new LogicalSize(WIDTH, h))
-        .catch(() => undefined);
-    };
-    fit();
-    const ro = new ResizeObserver(fit);
+    fitWindow(false);
+    const ro = new ResizeObserver(() => fitWindow(false));
     ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    const onResize = () => {
+      const needH = Math.max(120, Math.ceil(el.offsetHeight) + PAD * 2);
+      if (window.innerHeight + 2 < needH) {
+        fitWindow(true);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', onResize);
+    };
+  }, [fitWindow]);
+
+  useLayoutEffect(() => {
+    fitWindow(false);
+  }, [query, fitWindow]);
 
   // 译文区最多多高（超出在里面滚）：屏幕可用高度的六成
   const maxResults = Math.max(240, Math.round(window.screen.availHeight * 0.6) - 72 - PAD * 2);
 
   return (
     <div className="sp-root" style={{ padding: PAD }}>
-      <div ref={panel} className="sp-panel" data-has-results={query ? '' : undefined}>
+      <div key={showSeq} ref={panel} className="sp-panel" data-has-results={query ? '' : undefined} data-instant={instantShow ? 'true' : undefined}>
         <div className="sp-bar" data-tauri-drag-region>
           <Languages className="sp-bar__icon" size={22} strokeWidth={1.8} />
           <input
@@ -120,11 +150,37 @@ export default function SpotlightView() {
           display: flex; flex-direction: column; overflow: hidden;
           border-radius: 18px; background: var(--cn-bg-elevated, var(--cn-bg));
           box-shadow: 0 0 0 0.5px var(--cn-separator), 0 2px 6px rgba(0,0,0,0.1), 0 14px 30px -6px rgba(0,0,0,0.32);
-          animation: sp-in 160ms cubic-bezier(0.2, 0.9, 0.3, 1.1);
+          transform-origin: center center;
+          animation:
+            sp-in-tf var(--cn-m-panel-dur) var(--cn-m-panel-fallback-curve) backwards,
+            cn-fade-in var(--cn-m-panel-op-dur) ease-out backwards;
         }
+        @supports (animation-timing-function: linear(0, 1)) {
+          .sp-panel {
+            animation:
+              sp-in-tf var(--cn-m-panel-dur) var(--cn-m-panel-curve) backwards,
+              cn-fade-in var(--cn-m-panel-op-dur) ease-out backwards;
+          }
+        }
+        .sp-panel[data-instant='true'] { animation: none; }
         [data-theme='light'] .sp-panel { box-shadow: 0 0 0 0.5px rgba(0,0,0,0.16), 0 2px 6px rgba(0,0,0,0.08), 0 14px 30px -6px rgba(0,0,0,0.24); }
-        @keyframes sp-in { from { opacity: 0; transform: scale(0.98) translateY(-4px); } }
-        .sp-bar { display: flex; align-items: center; gap: 14px; height: 68px; padding: 0 18px 0 22px; flex: none; }
+        @keyframes sp-in-tf {
+          from { transform: translate3d(0, var(--cn-m-panel-offset), 0) scale(var(--cn-m-panel-scale)); }
+        }
+        .sp-bar {
+          display: flex; align-items: center; gap: 14px; height: 68px; padding: 0 18px 0 22px; flex: none;
+          animation: sp-bar-in var(--cn-m-panel-dur) var(--cn-m-ease-out) 22ms backwards;
+        }
+        .sp-panel[data-instant='true'] .sp-bar { animation: none; }
+        @keyframes sp-bar-in {
+          from { opacity: 0.72; transform: translate3d(0, 6px, 0); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .sp-panel { animation: cn-fade-in 120ms ease-out backwards; }
+          .sp-bar { animation: none; }
+        }
+        [data-reduced-motion='true'] .sp-panel { animation: cn-fade-in 120ms ease-out backwards; }
+        [data-reduced-motion='true'] .sp-bar { animation: none; }
         .sp-bar__icon { color: var(--cn-accent); flex: none; }
         .sp-input {
           flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent;

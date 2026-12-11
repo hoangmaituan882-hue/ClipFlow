@@ -85,13 +85,15 @@ export function NoteFormatToolbar({
       ref={wrapRef}
       className={`hmn-fmt-bar-wrap${open ? ' is-open' : ''}`}
       aria-hidden={!open}
+      {...(!open ? ({ inert: '' } as Record<string, string>) : {})}
     >
-      <div
-        className="hmn-fmt-bar"
-        role="toolbar"
-        aria-label={t('notes.formatToolbar')}
-        {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
-      >
+      <div className="hmn-fmt-bar-inner">
+        <div
+          className="hmn-fmt-bar"
+          role="toolbar"
+          aria-label={t('notes.formatToolbar')}
+          {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
+        >
         {/* 段落 / 标题下拉 */}
         <div className="hmn-fmt-menu-anchor">
           <button
@@ -149,7 +151,8 @@ export function NoteFormatToolbar({
             className="hmn-fmt-btn"
             aria-label={t('notes.bulletList')}
             aria-pressed={formatState.bullet}
-            title={t('notes.bulletList')}
+            data-tip={t('notes.bulletList')}
+            data-tip-side="top"
             onMouseDown={(e) => e.preventDefault()}
             onClick={onToggleBullet}
           >
@@ -160,7 +163,8 @@ export function NoteFormatToolbar({
             className="hmn-fmt-btn"
             aria-label={t('notes.insertTodo')}
             aria-pressed={formatState.todo}
-            title={t('notes.insertTodo')}
+            data-tip={t('notes.insertTodo')}
+            data-tip-side="top"
             onMouseDown={(e) => e.preventDefault()}
             onClick={onToggleTodo}
           >
@@ -177,7 +181,8 @@ export function NoteFormatToolbar({
             className="hmn-fmt-btn hmn-fmt-btn--b"
             aria-label={t('notes.formatBold')}
             aria-pressed={formatState.bold}
-            title={t('notes.formatBold')}
+            data-tip={t('notes.formatBold')}
+            data-tip-side="top"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => onToggleFormat('bold')}
           >
@@ -188,7 +193,8 @@ export function NoteFormatToolbar({
             className="hmn-fmt-btn hmn-fmt-btn--i"
             aria-label={t('notes.formatItalic')}
             aria-pressed={formatState.italic}
-            title={t('notes.formatItalic')}
+            data-tip={t('notes.formatItalic')}
+            data-tip-side="top"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => onToggleFormat('italic')}
           >
@@ -199,7 +205,8 @@ export function NoteFormatToolbar({
             className="hmn-fmt-btn hmn-fmt-btn--u"
             aria-label={t('notes.formatUnderline')}
             aria-pressed={formatState.underline}
-            title={t('notes.formatUnderline')}
+            data-tip={t('notes.formatUnderline')}
+            data-tip-side="top"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => onToggleFormat('underline')}
           >
@@ -210,7 +217,8 @@ export function NoteFormatToolbar({
             className="hmn-fmt-btn hmn-fmt-btn--s"
             aria-label={t('notes.formatStrike')}
             aria-pressed={formatState.strike}
-            title={t('notes.formatStrike')}
+            data-tip={t('notes.formatStrike')}
+            data-tip-side="top"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => onToggleFormat('strikeThrough')}
           >
@@ -221,7 +229,8 @@ export function NoteFormatToolbar({
             className="hmn-fmt-btn"
             aria-label={t('notes.addLink')}
             aria-pressed={formatState.hasLink}
-            title={t('notes.addLink')}
+            data-tip={t('notes.addLink')}
+            data-tip-side="top"
             onMouseDown={(e) => e.preventDefault()}
             onClick={onOpenLink}
           >
@@ -238,7 +247,8 @@ export function NoteFormatToolbar({
             className={`hmn-fmt-select hmn-fmt-select--font${menu === 'font' ? ' is-open' : ''}`}
             aria-haspopup="menu"
             aria-expanded={menu === 'font'}
-            title={t('notes.noteFont')}
+            data-tip={t('notes.noteFont')}
+            data-tip-side="top"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               setCustomFontDraft(
@@ -357,6 +367,7 @@ export function NoteFormatToolbar({
             </div>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

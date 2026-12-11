@@ -1,6 +1,7 @@
 // Rust → 前端事件（名称与 src-tauri/src/events.rs 一致）。
 
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useRef } from 'react';
 
 import type {
@@ -13,9 +14,19 @@ import type {
   EditorMotionPayload,
   GifProgress,
   GifStateEvent,
+  InputStatsTick,
+  IslandAudioLevelPayload,
+  IslandDevicePayload,
+  IslandHoverPayload,
+  IslandNoticePayload,
+  IslandPowerPayload,
+  IslandSystemSnapshot,
+  IslandVolumePayload,
   LongshotLive,
   LongshotProgress,
   LongshotStateEvent,
+  MediaSnapshot,
+  NoteTriggerFiredPayload,
   OcrJob,
   PaddleDownload,
   PopItem,
@@ -23,6 +34,8 @@ import type {
   ToastPayload,
   UpdateStatus,
   VisualCapabilities,
+  WeatherAlertPayload,
+  WeatherSnapshot,
 } from './types';
 
 export interface YabPeekCommand {
@@ -117,7 +130,7 @@ export interface EventMap {
   /** 在翻译面板外面按了鼠标；按在面板窗口上时是按下的点（相对窗口，CSS 像素），页面自己看是不是按在面板上 */
   'translate-outside': [number, number] | null;
   'translate-preview-closed': null;
-  'selection-button-show': { generation: number; dark: boolean | null; backdrop: string | null };
+  'selection-button-show': { generation: number; dark: boolean | null; backdrop: string | null; size?: number };
   'ai-context': AiContext;
   'editor-open': EditorDoc;
   /** 剪辑窗口：又录完一段要剪（这段的 id） */
@@ -134,6 +147,38 @@ export interface EventMap {
   'notes-deck-pulse': DeckPulsePayload;
   /** 贴纸编辑窗的物理运动阶段 */
   'notes-editor-motion': EditorMotionPayload;
+  /** 便签时间/上下文触发器状态变更 */
+  'notes-triggers-changed': string;
+  /** 单条便签触发器到期或命中目标应用 */
+  'notes-trigger-fired': NoteTriggerFiredPayload;
+  /** 键盘记录与鼠标里程实时心跳（每 2 秒节流广播） */
+  'input-stats-tick': InputStatsTick;
+  /** 光标进出灵动岛当前画出来的区域（Rust 侧轮询判定） */
+  'island-hover': IslandHoverPayload;
+  /** 正在播放的媒体状态变更（Windows SMTC） */
+  'island-media': MediaSnapshot;
+  /** 系统主输出的实时音频峰值（0..1，仅前端看声波时推送） */
+  'island-audio-level': IslandAudioLevelPayload;
+  /** 系统主音量 / 静音状态变更 */
+  'island-volume': IslandVolumePayload;
+  /** 蓝牙外设连接 / 断开（含电量） */
+  'island-device': IslandDevicePayload;
+  /** 电源接入 / 拔出 / 低电量（笔记本） */
+  'island-power': IslandPowerPayload;
+  /** 系统状态监控快照（仅展开「系统状态」小组件时按 1Hz 推送） */
+  'island-system': IslandSystemSnapshot;
+  /** 从 ClipFlow 路由到灵动岛的状态通知 */
+  'island-notice': IslandNoticePayload;
+  /** 全局热键切换灵动岛悬浮 AI 问答 / 速算 / 翻译胶囊 */
+  'island-ask-toggle': null;
+  /** 灵动岛天气数据刷新完成 */
+  'island-weather': WeatherSnapshot;
+  /** 灵动岛天气主动提醒（2 小时短临降水 / 分级气象预警） */
+  'island-weather-alert': WeatherAlertPayload;
+  /** Wi-Fi 扫描完成或连接状态变更（命令中心自动刷新） */
+  'island-wifi-changed': null;
+  /** 按应用分轨混音实时电平峰值（仅在打开混音子页时按需推送） */
+  'island-mixer-peaks': import('./types').MixerPeaksPayload;
 }
 
 export type EventName = keyof EventMap;
@@ -154,6 +199,30 @@ export function useEvent<K extends EventName>(name: K, handler: (payload: EventM
     let disposed = false;
     let unlisten: UnlistenFn | undefined;
     on(name, (p) => ref.current(p))
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [name]);
+}
+
+/** 仅订阅定向发给当前窗口的事件（Tauri v2 的全局 listen 会收到其他窗口的 emit_to，多实例浮窗必须通过本 hook 按窗口 label 隔离）。 */
+export function useWindowEvent<K extends EventName>(
+  name: K,
+  handler: (payload: EventMap[K]) => void,
+): void {
+  const ref = useRef(handler);
+  ref.current = handler;
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: UnlistenFn | undefined;
+    getCurrentWindow()
+      .listen<EventMap[K]>(name, (e) => ref.current(e.payload))
       .then((fn) => {
         if (disposed) fn();
         else unlisten = fn;

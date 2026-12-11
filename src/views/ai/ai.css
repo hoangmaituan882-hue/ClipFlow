@@ -28,6 +28,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   max-width: 100%;
   padding: 3px 6px 3px 8px;
   border-radius: var(--cn-radius-full);
@@ -36,6 +37,7 @@
   font: var(--cn-text-footnote);
 }
 .ai-chip__text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -78,10 +80,14 @@
   align-items: flex-end;
   justify-content: flex-start;
   pointer-events: none;
-  animation: ai-zoom-in 160ms var(--cn-ease-out);
+  transform-origin: bottom left;
+  animation:
+    ai-zoom-in-tf var(--cn-m-preview-dur) var(--cn-m-preview-curve) backwards,
+    cn-fade-in var(--cn-m-preview-op-dur) ease-out backwards;
 }
 .ai-zoom[style*='top'] {
   align-items: flex-start;
+  transform-origin: top left;
 }
 .ai-zoom img {
   display: block;
@@ -97,11 +103,21 @@
     0 14px 40px rgba(0, 0, 0, 0.3),
     0 0 0 0.5px rgba(0, 0, 0, 0.16);
 }
-@keyframes ai-zoom-in {
+@keyframes ai-zoom-in-tf {
   from {
-    opacity: 0;
-    transform: translateY(6px) scale(0.92);
+    transform: scale(var(--cn-m-preview-scale));
   }
+  to {
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-zoom {
+    animation: cn-fade-in 110ms ease-out both;
+  }
+}
+[data-reduced-motion='true'] .ai-zoom {
+  animation: cn-fade-in 110ms ease-out both;
 }
 /* 还没发出去的附图排在输入框上面一行 */
 .ai__attach {
@@ -157,7 +173,8 @@
 .ai__list {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: var(--cn-space-2) var(--cn-space-3) var(--cn-space-3);
   display: flex;
   flex-direction: column;
@@ -167,6 +184,7 @@
   margin: auto;
   max-width: 320px;
   text-align: center;
+  text-wrap: pretty;
   color: var(--cn-label-tertiary);
   font: var(--cn-text-callout);
 }
@@ -243,6 +261,12 @@
 .ai-md blockquote,
 .ai-md table {
   margin: 0.5em 0;
+}
+:lang(zh) .ai-md p,
+:lang(zh) .ai-md li,
+:lang(zh) .ai-md blockquote {
+  text-align: justify;
+  max-width: 36em;
 }
 .ai-md ul,
 .ai-md ol {
@@ -388,6 +412,8 @@
   background: var(--cn-fill-tertiary);
   color: var(--cn-label);
   font: var(--cn-text-footnote);
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 120ms;
 }
@@ -532,7 +558,7 @@
   background: var(--cn-fill-quaternary);
 }
 .ai-think__chev {
-  transition: transform 160ms var(--cn-ease-out);
+  transition: transform var(--cn-m-accordion-dur) var(--cn-m-ease-out);
 }
 .ai-think.is-open .ai-think__chev {
   transform: rotate(90deg);
@@ -613,11 +639,13 @@
   font: 700 22px/1.25 var(--cn-font-sans);
   letter-spacing: -0.3px;
   color: var(--cn-label);
+  text-wrap: balance;
 }
 .ai-hero__sub {
   margin: 0;
   font: var(--cn-text-callout);
   color: var(--cn-label-secondary);
+  text-wrap: pretty;
 }
 /* 带进来的内容：一张卡片，能看到前几行 / 图片缩略图 */
 .ai-hero__ctx {

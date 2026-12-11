@@ -1,0 +1,214 @@
+/* 边缘牌组 State 03 活字预览样式：与 NoteRichEditor 完全统一的纸面墨迹语言（零胶囊、零光效） */
+
+.hmn-lp {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hmn-lp__line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  line-height: 1.44;
+  overflow: visible;
+  white-space: nowrap;
+}
+
+.hmn-lp__line--blank {
+  height: 0.45em;
+}
+
+/* 与编辑窗 1:1 统一：仅弱化文字本身到 0.56，保持圆角勾选框与手写潦草涂划为清晰浓墨 */
+.hmn-lp__line.is-done {
+  text-decoration: none;
+}
+
+.hmn-lp__line.is-done .hmn-lp__text-inner {
+  opacity: 0.56;
+}
+
+/* 与 NoteRichEditor / NoteMarkdownView 完全一致的 macOS 圆角方框复选框 */
+.hmn-lp__cb {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1.45px solid currentColor;
+  opacity: 0.56;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    opacity 130ms ease,
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hmn-lp__cb.is-checked {
+  opacity: 0.88;
+  background: currentColor;
+  border-color: currentColor;
+}
+
+.hmn-lp__cb.is-checked svg {
+  color: #ffffff;
+  mix-blend-mode: difference;
+}
+
+.hmn-lp__cb.is-clickable {
+  cursor: pointer;
+}
+
+.hmn-lp__cb.is-clickable:hover {
+  opacity: 0.96;
+  transform: scale(1.08);
+}
+
+.hmn-lp__cb.is-clickable:active {
+  transform: scale(0.92);
+}
+
+.hmn-lp__text {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  min-width: 0;
+  overflow: visible;
+}
+
+.hmn-lp__text-inner {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hmn-lp__scribble-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.hmn-lp__scribble {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.hmn-lp__line--mixed {
+  gap: 5px;
+}
+
+.hmn-lp__inline-txt {
+  flex-shrink: 0;
+}
+
+.hmn-lp__inline-todo {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hmn-lp__inline-todo.is-done .hmn-lp__text-inner {
+  opacity: 0.56;
+}
+
+.hmn-lp__trig {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.28em;
+  vertical-align: baseline;
+}
+
+.hmn-lp__trig--clock .hmn-lp__raw,
+.hmn-lp__trig--app .hmn-lp__raw {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
+}
+
+.hmn-lp__trig.is-fired .hmn-lp__raw {
+  font-weight: 600;
+  text-decoration-style: solid;
+  text-decoration-color: color-mix(in srgb, currentColor 58%, transparent);
+}
+
+.hmn-lp__trig.is-done .hmn-lp__raw {
+  text-decoration: none;
+  opacity: 0.55;
+}
+
+.hmn-lp__meta {
+  font-size: 0.78em;
+  opacity: 0.48;
+  font-variant-numeric: tabular-nums;
+}
+
+.hmn-lp__trig.is-fired .hmn-lp__meta {
+  opacity: 0.86;
+  font-weight: 600;
+}
+
+.hmn-lp__trig.is-overdue {
+  color: color-mix(in srgb, #b84a1e 72%, currentColor);
+}
+
+.hmn-lp__trig--cd {
+  padding-bottom: 1.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hmn-lp__trig--cd.is-paused {
+  opacity: 0.52;
+  font-style: italic;
+}
+
+.hmn-lp__trig--cd.is-fired {
+  font-weight: 600;
+}
+
+.hmn-lp__trig--cd.is-done {
+  opacity: 0.55;
+}
+
+.hmn-lp__digits {
+  font-variant-numeric: tabular-nums;
+}
+
+.hmn-lp__inkbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1.5px;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 1px;
+  overflow: hidden;
+}
+
+.hmn-lp__inkbar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, currentColor 56%, transparent);
+  transform-origin: left center;
+  transform: scaleX(var(--ink-prog, 0));
+  transition: transform 920ms linear;
+}

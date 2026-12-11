@@ -21,12 +21,26 @@
   margin-left: 8px;
   font: 500 12.5px/1 var(--cn-font-sans);
   color: var(--cn-label-secondary);
-  animation: cn-fade-in 140ms var(--cn-ease-out);
+  transform-origin: left center;
+  animation:
+    cn-fade-in var(--cn-m-toolbar-fade-dur) ease backwards,
+    clip-pickbar-settle var(--cn-m-toolbar-settle-dur) ease backwards;
+}
+@keyframes clip-pickbar-settle {
+  from {
+    transform: translate3d(0, -3px, 0) scale(0.94, 0.96);
+  }
 }
 .clip-pickbar__count {
   margin-right: 4px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  animation: clip-pickbar-content var(--cn-m-toolbar-content-dur) var(--cn-m-ease-out) var(--cn-m-toolbar-content-lag) backwards;
+}
+@keyframes clip-pickbar-content {
+  from {
+    opacity: 0.72;
+  }
 }
 .clip-pickbar__icon {
   width: 26px;
@@ -38,9 +52,32 @@
   border-radius: 7px;
   color: var(--cn-label-secondary);
   background: transparent;
+  animation: clip-pickbar-btn var(--cn-m-toolbar-btn-dur) var(--cn-m-ease-out) var(--cn-m-toolbar-btn-lag) backwards;
   transition:
     background 120ms ease,
     color 120ms ease;
+}
+@keyframes clip-pickbar-btn {
+  from {
+    opacity: 0.72;
+    transform: translate3d(calc(var(--cn-m-toolbar-slide) * -1), 0, 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .clip-pickbar {
+    animation: cn-fade-in 120ms ease-out backwards;
+  }
+  .clip-pickbar__count,
+  .clip-pickbar__icon {
+    animation: none;
+  }
+}
+[data-reduced-motion='true'] .clip-pickbar {
+  animation: cn-fade-in 120ms ease-out backwards;
+}
+[data-reduced-motion='true'] .clip-pickbar__count,
+[data-reduced-motion='true'] .clip-pickbar__icon {
+  animation: none;
 }
 .clip-pickbar__icon:hover {
   background: var(--cn-bg-hover);

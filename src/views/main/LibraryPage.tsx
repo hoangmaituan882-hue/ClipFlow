@@ -1,11 +1,12 @@
 // 截图库：每次截图都会存一份，按日期分组浏览；双击用编辑器打开。
 
 import { Copy, Download, FolderOpen, Images, PenLine, Pin, ScanText, Star, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { dayGroup, formatBytes, formatDateTime } from '@/lib/format';
 import { editor, library } from '@/lib/ipc';
+import { captureFlipRects, playFlipRects, useMotionStore } from '@/lib/motion';
 import { assetUrl, modKey } from '@/lib/platform';
 import { useShots } from '@/lib/queries';
 import type { Shot } from '@/lib/types';
@@ -22,9 +23,29 @@ export function LibraryPage() {
   const [debounced, setDebounced] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [selected, setSelected] = useState<number | null>(null);
+  /** 刚双击打开编辑器的卡片 id：播放轻触弹起反馈 */
+  const [openingId, setOpeningId] = useState<number | null>(null);
+  const openingTimerRef = useRef<number | null>(null);
   /** 鼠标停在上面、正在播放的那张 GIF */
   const [playing, setPlaying] = useState<number | null>(null);
   const sentinel = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (openingTimerRef.current !== null) window.clearTimeout(openingTimerRef.current);
+    };
+  }, []);
+
+  const openShotEditor = (s: Shot) => {
+    setSelected(s.id);
+    setOpeningId(s.id);
+    if (openingTimerRef.current !== null) window.clearTimeout(openingTimerRef.current);
+    openingTimerRef.current = window.setTimeout(() => {
+      openingTimerRef.current = null;
+      setOpeningId((cur) => (cur === s.id ? null : cur));
+    }, 130);
+    run(s.kind === 'gif' ? library.reveal(s.id) : editor.openShot(s.id));
+  };
 
   useEffect(() => {
     const id = window.setTimeout(() => setDebounced(keyword.trim()), 250);
@@ -64,7 +85,20 @@ export function LibraryPage() {
 
   // 多选（按住 Ctrl 点选 / 框选）、复制、拖出窗口粘贴，和剪贴板一样（见 cardGestures）
   const bodyRef = useRef<HTMLDivElement>(null);
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
   const { picked, toggle: togglePick, clear: clearPicks } = useMultiPick(bodyRef, true);
+
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (prevRectsRef.current.size > 0 && el) {
+      const { config, playbackRate } = useMotionStore.getState();
+      playFlipRects(el, prevRectsRef.current, {
+        duration: Math.round((config.listDuration * config.listSpeed) / playbackRate),
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      });
+    }
+    prevRectsRef.current = captureFlipRects(el);
+  }, [shots]);
   const ctrlHeld = useKeyHeld('Control');
   const pickMode = ctrlHeld || picked.size > 0;
   useEffect(() => clearPicks(), [filter, debounced, clearPicks]);
@@ -95,7 +129,7 @@ export function LibraryPage() {
 
   // GIF 是动图：不能进编辑器、不能另存成图片；复制是按文件复制，贴图、识字用第一帧
   const menu = (s: Shot) => [
-    ...(s.kind === 'gif' ? [] : [{ label: t('library.edit'), icon: PenLine, onSelect: () => run(editor.openShot(s.id)) }]),
+    ...(s.kind === 'gif' ? [] : [{ label: t('library.edit'), icon: PenLine, onSelect: () => openShotEditor(s) }]),
     { label: t('library.copy'), icon: Copy, onSelect: () => run(library.copy(s.id)) },
     { label: t('library.pin'), icon: Pin, onSelect: () => run(library.pin(s.id)) },
     { label: t('library.ocr'), icon: ScanText, onSelect: () => run(library.ocr(s.id)) },
@@ -145,16 +179,18 @@ export function LibraryPage() {
                   <ContextMenu key={s.id} items={menu(s)}>
                     <div
                       className="shot"
+                      data-flip-key={String(s.id)}
                       data-clip-id={s.id}
                       data-selected={selected === s.id}
+                      data-opening={openingId === s.id || undefined}
                       data-picked={picked.has(s.id)}
                       data-dragging={draggingIds.has(s.id)}
-                      style={{ animationDelay: `${Math.min(i, 8) * 30}ms` }}
+                      style={{ '--shot-i': Math.min(i, 8) } as React.CSSProperties}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (!modKey(e)) setSelected(s.id);
                       }}
-                      onDoubleClick={(e) => !modKey(e) && run(s.kind === 'gif' ? library.reveal(s.id) : editor.openShot(s.id))}
+                      onDoubleClick={(e) => !modKey(e) && openShotEditor(s)}
                       onPointerDown={(e) => onPointerDown(e, s.id)}
                       onMouseEnter={s.kind === 'gif' ? () => setPlaying(s.id) : undefined}
                       onMouseLeave={s.kind === 'gif' ? () => setPlaying((p) => (p === s.id ? null : p)) : undefined}

@@ -14,6 +14,16 @@ html[data-view='preview'] body {
   background: var(--cn-bg-window);
   box-shadow: inset 0 0 0 0.5px var(--cn-separator);
   color: var(--cn-label);
+  transform-origin: center center;
+  /* 外层紧贴 OS 窗口（inset: 0）：入场严格不超过 1.0，彻底杜绝弹簧过冲切平四角圆角 */
+  animation:
+    qv-shell-tf var(--cn-m-tab-dur) var(--cn-m-ease-out) backwards,
+    cn-fade-in var(--cn-m-preview-op-dur) ease-out backwards;
+}
+@keyframes qv-shell-tf {
+  from {
+    transform: scale(0.95);
+  }
 }
 .qv__bar {
   display: flex;
@@ -57,6 +67,14 @@ html[data-view='preview'] body {
   background: var(--cn-fill-tertiary);
   color: var(--cn-label);
   font: 500 12px/1 var(--cn-font-sans);
+  animation:
+    qv-btn-tf var(--cn-m-preview-btn-dur) var(--cn-m-preview-btn-curve) var(--cn-m-preview-btn-lag) backwards,
+    cn-fade-in var(--cn-m-preview-op-dur) ease-out var(--cn-m-preview-btn-lag) backwards;
+}
+@keyframes qv-btn-tf {
+  from {
+    transform: scale(0.7);
+  }
 }
 .qv__btn:hover {
   background: var(--cn-fill-secondary);
@@ -70,6 +88,36 @@ html[data-view='preview'] body {
   flex: 1;
   min-height: 0;
   display: flex;
+  overflow: hidden;
+}
+/* 2d 预览主弹簧作用于内容舞台内部，既保留 ~3% 物理弹性，又绝不裁切外窗圆角 */
+.qv__stage > * {
+  animation: qv-stage-tf var(--cn-m-preview-dur) var(--cn-m-preview-curve) backwards;
+}
+@keyframes qv-stage-tf {
+  from {
+    transform: scale(var(--cn-m-preview-scale));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .qv {
+    animation: cn-fade-in 120ms ease-out backwards;
+  }
+  .qv__btn {
+    animation: cn-fade-in 100ms ease-out backwards;
+  }
+  .qv__stage > * {
+    animation: none;
+  }
+}
+[data-reduced-motion='true'] .qv {
+  animation: cn-fade-in 120ms ease-out backwards;
+}
+[data-reduced-motion='true'] .qv__btn {
+  animation: cn-fade-in 100ms ease-out backwards;
+}
+[data-reduced-motion='true'] .qv__stage > * {
+  animation: none;
 }
 /* 图片底下一层浅灰（深色模式深灰），和顶栏分开；不铺棋盘格，看着干净 */
 .qv .zoom-image {

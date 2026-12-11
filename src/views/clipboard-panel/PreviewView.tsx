@@ -19,11 +19,20 @@ import './preview.css';
 export default function PreviewView() {
   const { t } = useTranslation();
   const [id, setId] = useState<number | null>(null);
+  const [openSeq, setOpenSeq] = useState(0);
   // 页面加载完之前事件可能已经发过了：先问一次当前是哪条
   useEffect(() => {
-    void clipboard.previewCurrent().then((cur) => cur !== null && setId(cur));
+    void clipboard.previewCurrent().then((cur) => {
+      if (cur !== null) {
+        setId(cur);
+        setOpenSeq((s) => s + 1);
+      }
+    });
   }, []);
-  useEvent('clip-preview', (next) => setId(next));
+  useEvent('clip-preview', (next) => {
+    setId(next);
+    setOpenSeq((s) => s + 1);
+  });
   const item = useQuery({ queryKey: ['clip-detail-preview', id], queryFn: () => clipboard.get(id!), enabled: id !== null });
   const close = useCallback(() => {
     setId(null);
@@ -33,7 +42,14 @@ export default function PreviewView() {
   // 窗口是藏起来复用的：重新露出来时再问一次当前是哪条（事件可能在页面被挂起时丢了）
   useEffect(() => {
     const onShow = () => {
-      if (document.visibilityState === 'visible') void clipboard.previewCurrent().then((cur) => cur !== null && setId(cur));
+      if (document.visibilityState === 'visible') {
+        void clipboard.previewCurrent().then((cur) => {
+          if (cur !== null) {
+            setId(cur);
+            setOpenSeq((s) => s + 1);
+          }
+        });
+      }
     };
     document.addEventListener('visibilitychange', onShow);
     return () => document.removeEventListener('visibilitychange', onShow);
@@ -58,7 +74,7 @@ export default function PreviewView() {
   const d = item.data;
   const src = d ? assetUrl(d.type === 'image' ? d.filePath : isGifItem(d) ? d.thumbPath : null) : undefined;
   return (
-    <div className="qv">
+    <div key={openSeq} className="qv">
       <header className="qv__bar" data-tauri-drag-region>
         {d?.sourceIcon && <img className="qv__app" src={assetUrl(d.sourceIcon)} alt="" data-tauri-drag-region />}
         <div className="qv__meta" data-tauri-drag-region>

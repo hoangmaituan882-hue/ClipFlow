@@ -33,8 +33,180 @@ pub struct Settings {
     pub record: RecordSettings,
     pub storage: StorageSettings,
     pub notes: NotesSettings,
+    pub input_stats: InputStatsSettings,
+    pub island: IslandSettings,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// 灵动岛天气已保存的城市条目（支持中国大陆 9 位中国天气网区县编码与全球经纬度）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WeatherCity {
+    /// 完整层级地名（例如「余杭区 · 杭州市 · 浙江省 · 中国」或「Tokyo · Japan」）
+    pub name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    /// 中国天气网 9 位区县编号（如 `101210106`），非大陆地区留空
+    pub location_id: String,
+    /// 两位国家/地区代码（如 `CN`、`JP`、`US`）
+    pub country_code: String,
+    /// IANA 时区名（如 `Asia/Shanghai`）
+    pub time_zone: String,
+}
+
+/// 屏幕顶部「灵动岛」设置（外形与动效移植自 Bloom，小组件数据全部来自本机已有功能）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IslandSettings {
+    /// 是否启用灵动岛
+    pub enabled: bool,
+    /// 启用的小组件及顺序：calendar | weather | bento | shelf | focus | system | year | input
+    pub widgets: Vec<String>,
+    /// 前台全屏时自动隐藏
+    pub hide_in_fullscreen: bool,
+    /// 日历从周一开始
+    pub monday_first: bool,
+    /// 岛体外形：`attached`（贴着屏幕顶边，默认）| `floating`（离开顶边的悬浮胶囊）
+    pub style: String,
+    /// 尺寸模式：`auto`（按屏幕分辨率与内容自适应）| `compact` | `standard` | `large`
+    pub size_mode: String,
+    /// 液态毛玻璃材质（半透明深底 + 细高光描边）
+    pub glass: bool,
+    /// 播放音乐且匹配到同步歌词时，收起态显示细长歌词胶囊
+    pub lyric_pill: bool,
+    /// 显示系统里正在播放的音乐 / 视频
+    pub show_media: bool,
+    /// 音量调节、蓝牙设备连接时在岛上提示
+    pub show_hud: bool,
+    /// 拦截 Windows 系统自带的音量调节弹窗（交由灵动岛统一显示）
+    pub hide_system_volume_osd: bool,
+    /// 复制、截图、识字完成时在岛上弹出内容预览
+    pub show_copy: bool,
+    /// ClipFlow 的通知从岛上弹出，不再从右下角弹
+    pub replace_toasts: bool,
+    /// 收起态空闲时在胶囊内显示当前天气图标与温度
+    pub weather_compact: bool,
+    /// 未来 2 小时即将降水时在灵动岛弹出一次短临降雨/降雪提醒
+    pub weather_rain_alerts: bool,
+    /// 当前城市发布新气象预警时在灵动岛弹出分级预警横幅
+    pub weather_warnings: bool,
+    /// 天气温度单位：`c`（摄氏 °C，默认）| `f`（华氏 °F）
+    pub weather_unit: String,
+    /// 天气卡片展开尺寸：`compact`（横卡）| `medium`（中卡）| `tall`（纵卡）
+    pub weather_card_size: String,
+    /// 天气已保存城市（最多 10 个）
+    pub weather_cities: Vec<WeatherCity>,
+    /// 当前选中城市索引：-1 = 自动定位，0..N = `weather_cities` 对应项
+    pub weather_selected: i32,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for IslandSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            widgets: vec![
+                "calendar".into(),
+                "weather".into(),
+                "controls".into(),
+                "bento".into(),
+                "shelf".into(),
+                "focus".into(),
+                "system".into(),
+                "year".into(),
+                "input".into(),
+            ],
+            hide_in_fullscreen: true,
+            monday_first: true,
+            style: "attached".into(),
+            size_mode: "auto".into(),
+            glass: false,
+            lyric_pill: true,
+            show_media: true,
+            show_hud: true,
+            hide_system_volume_osd: true,
+            show_copy: true,
+            replace_toasts: true,
+            weather_compact: true,
+            weather_rain_alerts: true,
+            weather_warnings: true,
+            weather_unit: "c".into(),
+            weather_card_size: "compact".into(),
+            weather_cities: Vec::new(),
+            weather_selected: -1,
+            extra: Map::new(),
+        }
+    }
+}
+
+/// 输入统计与鼠标物理里程统计设置（纯本地聚合计数，绝不记录输入原文）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InputStatsSettings {
+    /// 是否开启后台键鼠统计
+    pub enabled: bool,
+    /// 鼠标硬件 DPI（用于根据 Raw Input 硬件位移换算物理手腕移动距离）
+    pub mouse_dpi: u32,
+    /// 每日按键目标（用于 24h 节律卡片的周目标进度条）
+    pub daily_key_goal: u32,
+    /// 是否忽略长按按键时的系统自动连发（Auto-Repeat）
+    pub ignore_auto_repeat: bool,
+    /// 自动清理多少天之前的输入统计：0 = 永久保留 | 30 | 90 | 180 | 365
+    pub retention_days: u32,
+    /// 隐私排除名单（小写进程文件名或标识，如 1password.exe、bitwarden.exe），命中时完全跳过记录
+    pub excluded_apps: Vec<String>,
+    /// 是否启用自动外设识别与定制化适配
+    pub auto_adapt_hardware: bool,
+    /// 用户指定的主键盘指纹（空字符串则自动跟随当前活跃物理键盘）
+    pub selected_keyboard_id: String,
+    /// 用户指定的主鼠标指纹（空字符串则自动跟随当前活跃物理鼠标）
+    pub selected_mouse_id: String,
+    /// 自定义键盘显示名（留空则展示自动检测到的真实型号）
+    pub custom_keyboard_name: String,
+    /// 自定义鼠标显示名（留空则展示自动检测到的真实型号）
+    pub custom_mouse_name: String,
+    /// 键盘配列：`tkl87`（87 键）| `compact75`（75% 80/84 键）| `compact65`（65%）| `full104`（104 全尺寸）
+    pub keyboard_layout: String,
+    /// 键盘材质配色：`silver` | `obsidian` | `frost` | `cobalt`
+    pub keyboard_finish: String,
+    /// 鼠标模具轮廓：`symmetrical` | `ergonomic` | `compact`
+    pub mouse_shape: String,
+    /// 鼠标材质配色：`obsidian` | `frost` | `silver` | `cobalt`
+    pub mouse_finish: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for InputStatsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mouse_dpi: 800,
+            daily_key_goal: 8000,
+            ignore_auto_repeat: true,
+            retention_days: 0,
+            excluded_apps: vec![
+                "1password.exe".into(),
+                "bitwarden.exe".into(),
+                "keepass.exe".into(),
+                "keepassxc.exe".into(),
+                "enpass.exe".into(),
+                "lastpass.exe".into(),
+            ],
+            auto_adapt_hardware: true,
+            selected_keyboard_id: String::new(),
+            selected_mouse_id: String::new(),
+            custom_keyboard_name: String::new(),
+            custom_mouse_name: String::new(),
+            keyboard_layout: "tkl87".into(),
+            keyboard_finish: "silver".into(),
+            mouse_shape: "symmetrical".into(),
+            mouse_finish: "obsidian".into(),
+            extra: Map::new(),
+        }
+    }
 }
 
 /// 边缘常驻便签设置（复刻 Hold My Notes + 多边吸附 / Markdown 待办 / 自定义字体与色板 / 云同步）。
@@ -71,6 +243,14 @@ pub struct NotesSettings {
     pub exclude_from_capture: bool,
     /// 静息药丸沿吸附边缘的位置比例（0.12..=0.88；左右边为纵坐标，底边为横坐标）
     pub dock_y_ratio: f64,
+    /// 便签定时/倒计时/软件提醒到期时播放轻柔木质提示音
+    pub reminder_sound: bool,
+    /// 便签录完语音后自动调用云端/本地 ASR 接口转为文字附注
+    pub voice_auto_transcribe: bool,
+    /// 自定义语音转录接口地址（留空自动复用硅基流动 / OpenAI 兼容服务商）
+    pub voice_asr_base_url: String,
+    /// 自定义语音转录模型名（留空默认 `FunAudioLLM/SenseVoiceSmall` 或 `whisper-1`）
+    pub voice_asr_model: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -93,6 +273,10 @@ impl Default for NotesSettings {
             hide_in_fullscreen: true,
             exclude_from_capture: true,
             dock_y_ratio: 0.5,
+            reminder_sound: true,
+            voice_auto_transcribe: true,
+            voice_asr_base_url: String::new(),
+            voice_asr_model: String::new(),
             extra: Map::new(),
         }
     }
@@ -364,6 +548,8 @@ impl Default for Settings {
             record: Default::default(),
             storage: Default::default(),
             notes: Default::default(),
+            input_stats: Default::default(),
+            island: Default::default(),
             extra: Map::new(),
         }
     }
@@ -459,6 +645,8 @@ pub struct HotkeySettings {
     pub notes_toggle_deck: String,
     /// 打开最近编辑过的那条便签
     pub notes_open_last: String,
+    /// 呼出灵动岛悬浮问答 / 速算 / 翻译胶囊
+    pub island_ask: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -481,6 +669,7 @@ impl Default for HotkeySettings {
             notes_new: keys.notes_new.into(),
             notes_toggle_deck: keys.notes_toggle_deck.into(),
             notes_open_last: keys.notes_open_last.into(),
+            island_ask: keys.island_ask.into(),
             extra: Map::new(),
         }
     }
@@ -1220,20 +1409,21 @@ impl Default for TranslateSettings {
     fn default() -> Self {
         Self {
             target_language: "auto".into(),
-            // 默认顺序：有道、B站 Index-Translate、必应、谷歌、腾讯；要自己填密钥的两个排在后面、默认不开
+            // 新安装默认打开并首选 B站 Index-Translate（免密钥、国内直连、35B 大模型质量出色），
+            // 其余免费/自填密钥源按常用度排在后面，用户可按需一键启用
             providers: [
-                "youdao",
                 "indextranslate",
+                "youdao",
                 "bing",
-                "google",
                 "transmart",
+                "google",
                 "deepl",
                 "openai",
             ]
                 .iter()
                 .map(|id| ProviderEntry {
                     id: (*id).into(),
-                    enabled: !matches!(*id, "deepl" | "openai"),
+                    enabled: *id == "indextranslate",
                 })
                 .collect(),
             show_all_providers: true,
@@ -1891,6 +2081,99 @@ impl Settings {
         if !matches!(self.update.channel.as_str(), "cn" | "global") {
             self.update.channel = "cn".into();
         }
+        let inp = &mut self.input_stats;
+        inp.mouse_dpi = inp.mouse_dpi.clamp(200, 12_000);
+        inp.daily_key_goal = inp.daily_key_goal.clamp(500, 100_000);
+        if !matches!(inp.retention_days, 0 | 30 | 90 | 180 | 365) {
+            inp.retention_days = 0;
+        }
+        if !matches!(
+            inp.keyboard_layout.as_str(),
+            "tkl87" | "compact75" | "compact65" | "full104"
+        ) {
+            inp.keyboard_layout = "tkl87".into();
+        }
+        if !matches!(
+            inp.keyboard_finish.as_str(),
+            "silver" | "obsidian" | "frost" | "cobalt"
+        ) {
+            inp.keyboard_finish = "silver".into();
+        }
+        if !matches!(
+            inp.mouse_shape.as_str(),
+            "symmetrical" | "ergonomic" | "compact"
+        ) {
+            inp.mouse_shape = "symmetrical".into();
+        }
+        if !matches!(
+            inp.mouse_finish.as_str(),
+            "silver" | "obsidian" | "frost" | "cobalt"
+        ) {
+            inp.mouse_finish = "obsidian".into();
+        }
+        inp.selected_keyboard_id = inp.selected_keyboard_id.trim().to_string();
+        inp.selected_mouse_id = inp.selected_mouse_id.trim().to_string();
+        inp.custom_keyboard_name = inp.custom_keyboard_name.trim().chars().take(48).collect();
+        inp.custom_mouse_name = inp.custom_mouse_name.trim().chars().take(48).collect();
+        for item in &mut inp.excluded_apps {
+            *item = item.trim().to_lowercase();
+        }
+        inp.excluded_apps.retain(|s| !s.is_empty());
+        inp.excluded_apps.sort();
+        inp.excluded_apps.dedup();
+        let isl = &mut self.island;
+        if isl
+            .extra
+            .insert("weatherWidgetSeeded".into(), Value::Bool(true))
+            .is_none()
+            && !isl.widgets.iter().any(|w| w == "weather")
+        {
+            let pos = isl
+                .widgets
+                .iter()
+                .position(|w| w == "calendar")
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            isl.widgets.insert(pos, "weather".into());
+        }
+        if isl
+            .extra
+            .insert("controlsWidgetSeeded".into(), Value::Bool(true))
+            .is_none()
+            && !isl.widgets.iter().any(|w| w == "controls")
+        {
+            let pos = isl
+                .widgets
+                .iter()
+                .position(|w| w == "weather")
+                .or_else(|| isl.widgets.iter().position(|w| w == "calendar"))
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            isl.widgets.insert(pos, "controls".into());
+        }
+        if !matches!(isl.weather_unit.as_str(), "c" | "f") {
+            isl.weather_unit = "c".into();
+        }
+        if !matches!(
+            isl.weather_card_size.as_str(),
+            "compact" | "medium" | "tall"
+        ) {
+            isl.weather_card_size = "compact".into();
+        }
+        isl.weather_cities.retain(|c| {
+            !c.name.trim().is_empty()
+                && c.latitude.is_finite()
+                && c.longitude.is_finite()
+                && (-90.0..=90.0).contains(&c.latitude)
+                && (-180.0..=180.0).contains(&c.longitude)
+        });
+        isl.weather_cities.truncate(10);
+        if isl.weather_selected < -1
+            || (isl.weather_selected >= 0
+                && (isl.weather_selected as usize) >= isl.weather_cities.len())
+        {
+            isl.weather_selected = -1;
+        }
         self
     }
 }
@@ -2227,6 +2510,21 @@ mod tests {
             "DATO OCR_{yyyy}{MM}{dd}_{HH}{mm}{ss}"
         );
         assert_eq!(s.ai.system_prompt, "你是 DATO OCR 里的助手。回答简洁");
+    }
+
+    #[test]
+    fn default_translate_enables_bilibili_first() {
+        let s = Settings::default().sanitized();
+        assert_eq!(s.translate.providers[0].id, "indextranslate");
+        assert!(s.translate.providers[0].enabled);
+        let enabled: Vec<&str> = s
+            .translate
+            .providers
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(enabled, vec!["indextranslate"]);
     }
 
     #[test]

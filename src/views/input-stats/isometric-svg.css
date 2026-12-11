@@ -1,0 +1,463 @@
+/* Apple macOS Sequoia 官方工业硬件蓝图美学：克制、瓷白通透（浅色）/ 深邃石墨（深色）、零冗余装饰 */
+
+.iso-stage {
+  /* ── 浅色模式：macOS 系统设置柔和瓷白凹槽 + 阳极银精雕细线 + Apple System Blue ── */
+  --iso-bg: #f5f6f8;
+  --iso-shadow: rgba(15, 23, 42, 0.065);
+  --iso-wire: rgba(28, 36, 52, 0.2);
+  --iso-wire-strong: rgba(28, 36, 52, 0.34);
+  --iso-wire-faint: rgba(28, 36, 52, 0.1);
+  --iso-chassis-fill: #ffffff;
+  --iso-chassis-skirt: #e8ecf3;
+  --iso-cap-fill: #ffffff;
+  --iso-cap-skirt: #edf0f6;
+  --iso-plane-fill: rgba(255, 255, 255, 0.94);
+  --iso-plane-top-fill: rgba(255, 255, 255, 0.98);
+  --iso-blue: #007aff;
+  --iso-blue-bright: #0066d6;
+  --iso-blue-fill: rgba(0, 122, 255, 0.16);
+  --iso-blue-skirt: rgba(0, 122, 255, 0.28);
+  --iso-text-muted: rgba(60, 60, 67, 0.62);
+
+  position: relative;
+  width: 100%;
+  background: var(--iso-bg);
+  overflow: hidden;
+  perspective: 960px;
+  user-select: none;
+  padding: 10px 12px;
+  transition: background-color 200ms ease;
+}
+
+/* 独立硬件材质作用域（键盘与鼠标各自渲染真实阳极银 / 曜石黑 / 冰川白 / 午夜蓝，绝不污染画布与悬浮窗线框） */
+.iso-kb-group[data-finish='silver'],
+.iso-mouse-group[data-finish='silver'] {
+  --iso-chassis-fill: #f0f2f6;
+  --iso-chassis-skirt: #d8dde6;
+  --iso-cap-fill: #ffffff;
+  --iso-cap-skirt: #e6eaf2;
+  --iso-wire: rgba(28, 36, 52, 0.22);
+  --iso-wire-strong: rgba(28, 36, 52, 0.36);
+  --iso-wire-faint: rgba(28, 36, 52, 0.12);
+}
+
+.iso-kb-group[data-finish='frost'],
+.iso-mouse-group[data-finish='frost'] {
+  --iso-chassis-fill: #ffffff;
+  --iso-chassis-skirt: #eceff5;
+  --iso-cap-fill: #ffffff;
+  --iso-cap-skirt: #f1f4f9;
+  --iso-wire: rgba(28, 36, 52, 0.18);
+  --iso-wire-strong: rgba(28, 36, 52, 0.3);
+  --iso-wire-faint: rgba(28, 36, 52, 0.1);
+}
+
+.iso-kb-group[data-finish='obsidian'],
+.iso-mouse-group[data-finish='obsidian'] {
+  --iso-chassis-fill: #27292f;
+  --iso-chassis-skirt: #191b20;
+  --iso-cap-fill: #2f323a;
+  --iso-cap-skirt: #202229;
+  --iso-wire: rgba(255, 255, 255, 0.22);
+  --iso-wire-strong: rgba(255, 255, 255, 0.36);
+  --iso-wire-faint: rgba(255, 255, 255, 0.12);
+  --iso-blue: #0a84ff;
+  --iso-blue-bright: #5aa9ff;
+  --iso-blue-fill: rgba(10, 132, 255, 0.36);
+  --iso-blue-skirt: rgba(10, 132, 255, 0.5);
+}
+
+.iso-kb-group[data-finish='obsidian'] .iso-key-legend {
+  fill: #ffffff;
+}
+
+.iso-kb-group[data-finish='cobalt'],
+.iso-mouse-group[data-finish='cobalt'] {
+  --iso-chassis-fill: #2b4470;
+  --iso-chassis-skirt: #1d3052;
+  --iso-cap-fill: #355387;
+  --iso-cap-skirt: #243b63;
+  --iso-wire: rgba(226, 238, 255, 0.24);
+  --iso-wire-strong: rgba(226, 238, 255, 0.4);
+  --iso-wire-faint: rgba(226, 238, 255, 0.14);
+  --iso-blue: #64afff;
+  --iso-blue-bright: #93c8ff;
+  --iso-blue-fill: rgba(100, 175, 255, 0.34);
+  --iso-blue-skirt: rgba(100, 175, 255, 0.48);
+}
+
+.iso-kb-group[data-finish='cobalt'] .iso-key-legend {
+  fill: #ffffff;
+}
+
+/* ── 深色模式：macOS 深空石墨 + 精细半透明白线框 + Apple 电光蓝 ── */
+[data-theme='dark'] .iso-stage {
+  --iso-bg: #16171a;
+  --iso-shadow: rgba(0, 0, 0, 0.42);
+  --iso-wire: rgba(255, 255, 255, 0.22);
+  --iso-wire-strong: rgba(255, 255, 255, 0.38);
+  --iso-wire-faint: rgba(255, 255, 255, 0.11);
+  --iso-chassis-fill: #1b1c20;
+  --iso-chassis-skirt: #141518;
+  --iso-cap-fill: #1f2127;
+  --iso-cap-skirt: #17181d;
+  --iso-plane-fill: rgba(24, 26, 31, 0.9);
+  --iso-plane-top-fill: rgba(30, 32, 38, 0.94);
+  --iso-blue: #0a84ff;
+  --iso-blue-bright: #5aa9ff;
+  --iso-blue-fill: rgba(10, 132, 255, 0.3);
+  --iso-blue-skirt: rgba(10, 132, 255, 0.44);
+  --iso-text-muted: rgba(235, 235, 245, 0.56);
+}
+
+[data-theme='dark'] .iso-kb-group[data-finish='silver'],
+[data-theme='dark'] .iso-mouse-group[data-finish='silver'] {
+  --iso-chassis-fill: #343842;
+  --iso-chassis-skirt: #242730;
+  --iso-cap-fill: #3c404b;
+  --iso-cap-skirt: #2a2d36;
+  --iso-wire: rgba(255, 255, 255, 0.24);
+  --iso-wire-strong: rgba(255, 255, 255, 0.4);
+  --iso-wire-faint: rgba(255, 255, 255, 0.12);
+}
+
+[data-theme='dark'] .iso-kb-group[data-finish='frost'],
+[data-theme='dark'] .iso-mouse-group[data-finish='frost'] {
+  --iso-chassis-fill: #d8dde6;
+  --iso-chassis-skirt: #b6bfcd;
+  --iso-cap-fill: #eef1f6;
+  --iso-cap-skirt: #cfd6e3;
+  --iso-wire: rgba(24, 30, 42, 0.26);
+  --iso-wire-strong: rgba(24, 30, 42, 0.42);
+  --iso-wire-faint: rgba(24, 30, 42, 0.14);
+}
+
+[data-theme='dark'] .iso-kb-group[data-finish='frost'] .iso-key-legend {
+  fill: #0058bd;
+}
+
+[data-theme='dark'] .iso-kb-group[data-finish='cobalt'],
+[data-theme='dark'] .iso-mouse-group[data-finish='cobalt'] {
+  --iso-chassis-fill: #1b2840;
+  --iso-chassis-skirt: #121c2e;
+  --iso-cap-fill: #223352;
+  --iso-cap-skirt: #17233a;
+}
+
+.iso-stage[data-listening='true'] {
+  box-shadow: inset 0 0 0 1.5px var(--iso-blue);
+}
+
+.iso-stage__inner {
+  width: 100%;
+  transform-style: preserve-3d;
+  transform: rotateX(var(--iso-rx, 0deg)) rotateY(var(--iso-ry, 0deg));
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.iso-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 244px;
+}
+
+.iso-ground-shadow {
+  fill: var(--iso-shadow);
+  stroke: none;
+}
+
+.iso-chassis-base {
+  fill: none;
+  stroke: var(--iso-wire-faint);
+  stroke-width: 0.85;
+}
+
+.iso-chassis-skirt {
+  fill: var(--iso-chassis-skirt);
+  stroke: var(--iso-wire);
+  stroke-width: 0.85;
+}
+
+.iso-chassis-top {
+  fill: var(--iso-chassis-fill);
+  stroke: var(--iso-wire-strong);
+  stroke-width: 1.05;
+}
+
+.iso-layer-plane {
+  fill: var(--iso-plane-fill);
+  stroke: var(--iso-wire-strong);
+  stroke-width: 1;
+}
+
+.iso-layer-plane--top {
+  fill: var(--iso-plane-top-fill);
+}
+
+.iso-wire-faint {
+  fill: none;
+  stroke: var(--iso-wire-faint);
+  stroke-width: 0.85;
+}
+
+.iso-wire-tick {
+  stroke: var(--iso-wire);
+  stroke-width: 0.85;
+}
+
+.iso-wire-dot {
+  fill: none;
+  stroke: var(--iso-wire);
+  stroke-width: 0.8;
+}
+
+/* 键帽 3D 线框与 Apple 蓝点亮态 */
+.iso-key {
+  translate: 0 0;
+  transition: translate 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.iso-key[data-pressed='true'] {
+  translate: 0 3px;
+}
+
+.iso-key-base {
+  fill: none;
+  stroke: var(--iso-wire-faint);
+  stroke-width: 0.7;
+}
+
+.iso-key-skirt {
+  fill: var(--iso-cap-skirt);
+  stroke: var(--iso-wire-faint);
+  stroke-width: 0.7;
+  transition: fill 160ms ease, stroke 160ms ease;
+}
+
+.iso-key-top {
+  fill: var(--iso-cap-fill);
+  stroke: var(--iso-wire);
+  stroke-width: 0.85;
+  transition: fill 160ms ease, stroke 160ms ease;
+}
+
+.iso-key-base-active {
+  fill: var(--iso-blue-fill);
+  stroke: var(--iso-blue);
+  stroke-width: 0.9;
+}
+
+.iso-key-skirt-active {
+  fill: var(--iso-blue-skirt);
+  stroke: var(--iso-blue);
+  stroke-width: 0.9;
+}
+
+.iso-key-top-active {
+  fill: var(--iso-blue-fill);
+  stroke: var(--iso-blue-bright);
+  stroke-width: 1.15;
+}
+
+.iso-key-legend {
+  font-family: var(--cn-font-mono);
+  font-size: 6.2px;
+  font-weight: 700;
+  fill: var(--iso-blue-bright);
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+
+[data-theme='dark'] .iso-key-legend,
+[data-theme='dark'] .iso-key-legend-hero {
+  fill: #ffffff;
+}
+
+.iso-key-legend-hero {
+  font-family: var(--cn-font-mono);
+  font-size: 8px;
+  font-weight: 700;
+  fill: var(--iso-blue-bright);
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+
+/* 有机曲面鼠标 */
+.iso-mouse-paddle {
+  fill: var(--iso-cap-fill);
+  stroke: var(--iso-wire);
+  stroke-width: 0.85;
+  transition: fill 150ms ease, stroke 150ms ease;
+}
+
+.iso-mouse-paddle[data-active='true'] {
+  fill: var(--iso-blue-fill);
+  stroke: var(--iso-blue-bright);
+}
+
+.iso-mouse-wheel {
+  fill: var(--iso-blue-fill);
+  stroke: var(--iso-blue);
+  stroke-width: 0.85;
+}
+
+.iso-sensor-die {
+  fill: var(--iso-cap-skirt);
+  stroke: var(--iso-wire);
+  stroke-width: 0.9;
+}
+
+.iso-sensor-core {
+  fill: var(--iso-blue-fill);
+  stroke: var(--iso-blue-bright);
+  stroke-width: 0.9;
+}
+
+/* 悬浮极简预览窗与流动虚线 */
+.iso-hud-frame {
+  fill: var(--iso-plane-top-fill);
+  stroke: var(--iso-wire-strong);
+  stroke-width: 1;
+}
+
+.iso-hud-blue-box {
+  fill: var(--iso-blue-fill);
+  stroke: var(--iso-blue-bright);
+  stroke-width: 1.05;
+}
+
+.iso-hud-card-muted {
+  fill: var(--iso-cap-fill);
+  stroke: var(--iso-wire);
+  stroke-width: 0.8;
+}
+
+.iso-hud-bar-muted {
+  fill: var(--iso-wire-faint);
+  stroke: none;
+}
+
+.iso-hud-bar-blue {
+  fill: var(--iso-blue);
+  stroke: none;
+}
+
+.iso-hud-node {
+  fill: var(--iso-blue);
+}
+
+.iso-hud-cursor {
+  fill: var(--iso-blue-bright);
+  stroke: var(--iso-bg);
+  stroke-width: 0.7;
+}
+
+.iso-hud-scanline {
+  stroke: var(--iso-blue);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+}
+
+.iso-beam {
+  stroke: var(--iso-wire);
+  stroke-width: 0.95;
+  stroke-dasharray: 3.5 3.5;
+  transition: stroke 180ms ease;
+}
+
+.iso-beam[data-hot='true'] {
+  stroke: var(--iso-blue);
+}
+
+.iso-beam--vertical {
+  stroke: var(--iso-wire-faint);
+  stroke-dasharray: 3 4;
+}
+
+/* 三层拆解平滑可回退过渡 */
+.iso-layer {
+  translate: 0 var(--layer-y, 0px);
+  transition: translate 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.iso-layer--mid {
+  transition-delay: 40ms;
+}
+
+.iso-layer--top {
+  transition-delay: 80ms;
+}
+
+.iso-callout {
+  font-family: var(--cn-font-sans);
+  font-size: 9px;
+  font-weight: 600;
+  fill: var(--iso-text-muted);
+}
+
+.iso-callout-sub {
+  font-family: var(--cn-font-sans);
+  font-size: 8.5px;
+  fill: var(--iso-blue-bright);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .iso-beam[data-hot='true'],
+  .iso-beam--vertical {
+    animation: iso-dash-flow 1.5s linear infinite;
+  }
+
+  .iso-floating-hud {
+    animation: iso-hud-levitate 4.8s ease-in-out infinite;
+  }
+
+  .iso-hero-cap {
+    animation: iso-cap-bob 3.4s ease-in-out infinite;
+    animation-delay: calc(var(--cap-i, 0) * 180ms);
+  }
+
+  .iso-anim-scan {
+    animation: iso-scan-sweep 2.6s ease-in-out infinite;
+  }
+
+  .iso-anim-pulse-node {
+    animation: iso-node-pulse 2.4s ease-in-out infinite;
+  }
+
+  .iso-anim-cursor {
+    animation: iso-cursor-glide 3.4s ease-in-out infinite;
+  }
+}
+
+@keyframes iso-dash-flow {
+  from { stroke-dashoffset: 14; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes iso-hud-levitate {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -3px; }
+}
+
+@keyframes iso-cap-bob {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -2.5px; }
+}
+
+@keyframes iso-scan-sweep {
+  0%, 100% { translate: 0 -8px; opacity: 0.45; }
+  50% { translate: 0 10px; opacity: 1; }
+}
+
+@keyframes iso-node-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@keyframes iso-cursor-glide {
+  0%, 100% { translate: 0 0; }
+  50% { translate: -8px -4px; }
+}

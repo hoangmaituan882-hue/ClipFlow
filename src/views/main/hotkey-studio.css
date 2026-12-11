@@ -1,0 +1,144 @@
+/* Apple macOS Sequoia 系统设置快捷键列表样式：纯正 insetGrouped 细线分组，克制通透 */
+
+.hks-mac {
+  display: flex;
+  flex-direction: column;
+}
+
+.hks-mac__hero {
+  border-bottom: 0.5px solid var(--cn-separator);
+}
+
+.hks-mac__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-bottom: 0.5px solid var(--cn-separator);
+}
+
+.hks-mac__focus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.hks-mac__focus-name {
+  font-weight: 600;
+  color: var(--cn-label);
+}
+
+.hks-mac__sep {
+  color: var(--cn-label-tertiary);
+}
+
+.hks-mac__health {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+}
+
+.hks-mac__health--ok {
+  color: var(--cn-label-secondary);
+}
+
+.hks-mac__health--err {
+  color: var(--cn-red);
+  font-weight: 500;
+}
+
+.hks-mac__bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hks-mac__list {
+  display: flex;
+  flex-direction: column;
+}
+
+.hks-mac__section-title {
+  padding: 10px 16px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cn-label-secondary);
+  background: color-mix(in oklab, var(--cn-fill-quaternary) 55%, transparent);
+  border-bottom: 0.5px solid var(--cn-separator);
+}
+
+.hks-mac__section:not(:first-child) .hks-mac__section-title {
+  border-top: 0.5px solid var(--cn-separator);
+}
+
+.hks-mac__row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  padding: 8px 16px;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.hks-mac__row + .hks-mac__row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 43px;
+  right: 0;
+  height: 0.5px;
+  background: var(--cn-separator);
+}
+
+.hks-mac__row:hover {
+  background: var(--cn-bg-hover);
+}
+
+.hks-mac__row[data-selected='true'] {
+  background: var(--cn-bg-selected);
+}
+
+.hks-mac__icon {
+  color: var(--cn-label-secondary);
+  flex: none;
+  transition: color 140ms ease;
+}
+
+.hks-mac__row[data-selected='true'] .hks-mac__icon {
+  color: var(--cn-accent);
+}
+
+.hks-mac__meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.hks-mac__title {
+  font: var(--cn-text-body);
+  font-weight: 500;
+  color: var(--cn-label);
+}
+
+.hks-mac__desc {
+  margin-top: 1px;
+  font: var(--cn-text-callout);
+  color: var(--cn-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hks-mac__err {
+  color: var(--cn-red);
+}
+
+.hks-mac__ctrl {
+  flex: none;
+}

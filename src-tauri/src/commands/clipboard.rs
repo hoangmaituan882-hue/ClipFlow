@@ -13,12 +13,12 @@ use crate::storage::clipboard::{
 
 #[tauri::command]
 pub async fn clipboard_query(app: AppHandle, query: ClipQuery) -> AppResult<ClipPage> {
-    state(&app).db.with(|c| repo::query(c, &query))
+    blocking(move || state(&app).db.with(|c| repo::query(c, &query))).await
 }
 
 #[tauri::command]
 pub async fn clipboard_get(app: AppHandle, id: i64) -> AppResult<ClipDetail> {
-    state(&app).db.with(|c| repo::get_detail(c, id))
+    blocking(move || state(&app).db.with(|c| repo::get_detail(c, id))).await
 }
 
 /// GIF 卡片的预览：返回数据目录里那份副本的相对路径，早先的记录没有就现在补一份。
@@ -168,6 +168,9 @@ pub async fn clipboard_ghost_prepare(app: AppHandle) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn clipboard_peek_hide(app: AppHandle) -> AppResult<()> {
+    if !clipboard::peek::is_active() {
+        return Ok(());
+    }
     let ui = app.clone();
     app.run_on_main_thread(move || clipboard::peek::hide(&ui))?;
     Ok(())
@@ -230,7 +233,7 @@ pub async fn clipboard_file_icon(app: AppHandle, path: String) -> AppResult<Opti
 
 #[tauri::command]
 pub async fn clipboard_stats(app: AppHandle) -> AppResult<ClipStats> {
-    state(&app).db.with(|c| repo::stats(c))
+    blocking(move || state(&app).db.with(|c| repo::stats(c))).await
 }
 
 #[tauri::command]
@@ -367,12 +370,12 @@ pub async fn clipboard_set_group(
 /// 筛选面板"应用"一节：历史里出现过的来源应用
 #[tauri::command]
 pub async fn clipboard_source_apps(app: AppHandle) -> AppResult<Vec<repo::ClipSourceApp>> {
-    state(&app).db.with(|c| repo::source_apps(c, 24))
+    blocking(move || state(&app).db.with(|c| repo::source_apps(c, 24))).await
 }
 
 #[tauri::command]
 pub async fn clipboard_groups(app: AppHandle) -> AppResult<Vec<ClipGroup>> {
-    state(&app).db.with(|c| repo::list_groups(c))
+    blocking(move || state(&app).db.with(|c| repo::list_groups(c))).await
 }
 
 #[tauri::command]

@@ -242,6 +242,16 @@ pub async fn ocr_status(app: AppHandle) -> AppResult<ocr::EngineStatus> {
     blocking(move || Ok(ocr::status(&app))).await
 }
 
+/// 实测硅基流动 OCR 模型的端到端视觉推理延迟与可用性。
+#[tauri::command]
+pub async fn ocr_siliconflow_probe(
+    app: AppHandle,
+    model: Option<String>,
+    base_url: Option<String>,
+) -> AppResult<ocr::siliconflow::SiliconFlowProbeResult> {
+    Ok(ocr::siliconflow::probe_model(&app, model, base_url).await)
+}
+
 /// 下载安装 PaddleOCR 引擎（进度走 `ocr-engine-download` 事件）。
 #[tauri::command]
 pub async fn ocr_paddle_install(app: AppHandle) -> AppResult<()> {

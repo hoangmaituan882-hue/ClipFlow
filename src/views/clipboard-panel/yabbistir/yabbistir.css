@@ -651,22 +651,28 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: var(--yab-scrollbar-thumb) transparent;
+  --cn-scrollbar-thumb: var(--yab-scrollbar-thumb);
   mask-image: linear-gradient(to bottom, transparent 0%, black 1.5%, black 93%, transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 1.5%, black 93%, transparent 100%);
 }
 
-@supports not (scrollbar-color: auto) {
-  .yab-col__list {
-    scrollbar-width: auto;
+.yab-col__list::-webkit-scrollbar,
+.yab-menu-scroll::-webkit-scrollbar,
+.yab-preview__scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+@media (prefers-contrast: more) {
+  .yab-col__list,
+  .yab-menu-scroll,
+  .yab-preview__scroll {
+    --cn-scrollbar-thumb: rgba(0, 0, 0, 0.56);
   }
-  .yab-col__list::-webkit-scrollbar {
-    width: 6px;
-  }
-  .yab-col__list::-webkit-scrollbar-thumb {
-    background: var(--yab-scrollbar-thumb);
-    border-radius: 6px;
+  [data-theme='dark'] .yab-col__list,
+  [data-theme='dark'] .yab-menu-scroll,
+  [data-theme='dark'] .yab-preview__scroll {
+    --cn-scrollbar-thumb: rgba(255, 255, 255, 0.6);
   }
 }
 
@@ -1235,8 +1241,7 @@
 .yab-menu-scroll {
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: var(--yab-scrollbar-thumb) transparent;
+  --cn-scrollbar-thumb: var(--yab-scrollbar-thumb);
 }
 
 .yab-menu-row {
@@ -1531,7 +1536,7 @@
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .yab-tr-result__text--plain {
@@ -1700,8 +1705,7 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: var(--yab-scrollbar-thumb) transparent;
+  --cn-scrollbar-thumb: var(--yab-scrollbar-thumb);
   mask-image: linear-gradient(to bottom, black 0%, black 94%, transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, black 0%, black 94%, transparent 100%);
 }
@@ -1765,7 +1769,7 @@
   line-height: 1.65;
   text-align: center;
   color: var(--yab-text);
-  word-break: break-all;
+  overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
@@ -1854,7 +1858,7 @@
 .yab-preview__link-url {
   font-size: 11.5px;
   color: var(--yab-text-secondary);
-  word-break: break-all;
+  overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;

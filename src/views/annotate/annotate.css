@@ -16,6 +16,29 @@
     0 0 0 0.5px rgba(0, 0, 0, 0.22),
     inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
 }
+/* 2e 悬浮工具条入场（使用独立 translate/scale 避免覆盖外部 transform 定位；禁用 clip-path 避免裁切投影；backwards 释放 disabled/active 状态） */
+.an-toolbar:not(.tb-order__bar) {
+  transform-origin: left center;
+  animation:
+    cn-fade-in var(--cn-m-toolbar-fade-dur) ease backwards,
+    an-tb-settle var(--cn-m-toolbar-settle-dur) ease backwards;
+}
+.an-toolbar:not(.tb-order__bar) > .an-btn,
+.an-toolbar:not(.tb-order__bar) > .an-toolbar__grip {
+  animation: an-tb-btn-in var(--cn-m-toolbar-btn-dur) var(--cn-m-ease-out) var(--cn-m-toolbar-btn-lag) backwards;
+}
+@keyframes an-tb-settle {
+  from {
+    translate: 0 -3px;
+    scale: 0.94 0.96;
+  }
+}
+@keyframes an-tb-btn-in {
+  from {
+    opacity: 0.72;
+    translate: calc(var(--cn-m-toolbar-slide) * -1) 0;
+  }
+}
 /* 拖动把手（截图时工具条可以拖走）：一条窄的竖点，按住拖 */
 .an-toolbar__grip {
   display: grid;
@@ -154,15 +177,13 @@ html[data-bar-drag] * {
   box-shadow:
     0 10px 30px rgba(0, 0, 0, 0.22),
     0 0 0 0.5px rgba(0, 0, 0, 0.22);
-  animation: an-groupbar-in 140ms var(--cn-ease-out);
+  transform-origin: left center;
+  animation:
+    cn-fade-in var(--cn-m-toolbar-fade-dur) ease backwards,
+    an-tb-settle var(--cn-m-toolbar-settle-dur) ease backwards;
 }
-/* 出场只用独立的 translate 往下落一点：二级条本身是用 transform 定位的，关键帧里写 transform 会把定位盖掉，
-   动画那一下它就从截图界面的左上角飞过来 */
-@keyframes an-groupbar-in {
-  from {
-    opacity: 0;
-    translate: 0 -4px;
-  }
+.an-groupbar > .an-groupbar__item {
+  animation: an-tb-btn-in var(--cn-m-toolbar-btn-dur) var(--cn-m-ease-out) var(--cn-m-toolbar-btn-lag) backwards;
 }
 .an-groupbar__item {
   display: flex;
@@ -201,6 +222,47 @@ html[data-bar-drag] * {
     0 2px 6px rgba(0, 0, 0, 0.1),
     0 0 0 0.5px rgba(0, 0, 0, 0.22),
     inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+  transform-origin: left center;
+  animation:
+    cn-fade-in var(--cn-m-toolbar-fade-dur) ease backwards,
+    an-tb-settle var(--cn-m-toolbar-settle-dur) ease backwards;
+}
+.an-subtoolbar > .an-group {
+  animation: an-tb-content-in var(--cn-m-toolbar-content-dur) var(--cn-m-ease-out) var(--cn-m-toolbar-content-lag) backwards;
+}
+.an-subtoolbar :is(.an-size, .an-choice, .an-btn) {
+  animation: an-tb-btn-in var(--cn-m-toolbar-btn-dur) var(--cn-m-ease-out) var(--cn-m-toolbar-btn-lag) backwards;
+}
+@keyframes an-tb-content-in {
+  from {
+    opacity: 0.72;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .an-toolbar:not(.tb-order__bar),
+  .an-groupbar,
+  .an-subtoolbar {
+    animation: cn-fade-in 120ms ease-out backwards;
+  }
+  .an-toolbar:not(.tb-order__bar) > .an-btn,
+  .an-toolbar:not(.tb-order__bar) > .an-toolbar__grip,
+  .an-groupbar > .an-groupbar__item,
+  .an-subtoolbar > .an-group,
+  .an-subtoolbar :is(.an-size, .an-choice, .an-btn) {
+    animation: none;
+  }
+}
+[data-reduced-motion='true'] .an-toolbar:not(.tb-order__bar),
+[data-reduced-motion='true'] .an-groupbar,
+[data-reduced-motion='true'] .an-subtoolbar {
+  animation: cn-fade-in 120ms ease-out backwards;
+}
+[data-reduced-motion='true'] .an-toolbar:not(.tb-order__bar) > .an-btn,
+[data-reduced-motion='true'] .an-toolbar:not(.tb-order__bar) > .an-toolbar__grip,
+[data-reduced-motion='true'] .an-groupbar > .an-groupbar__item,
+[data-reduced-motion='true'] .an-subtoolbar > .an-group,
+[data-reduced-motion='true'] .an-subtoolbar :is(.an-size, .an-choice, .an-btn) {
+  animation: none;
 }
 .an-group {
   display: flex;

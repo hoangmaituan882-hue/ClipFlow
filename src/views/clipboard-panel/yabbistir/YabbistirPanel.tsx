@@ -409,11 +409,12 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
     if (refocus) searchRef.current?.focus();
   }, []);
 
-  // 搜索去抖（60ms，保证键盘打字几乎实时响应）
+  // 搜索去抖（90ms，IME 组合输入期间暂不触发中途查询，保证中英文打字顺滑零卡顿）
   useEffect(() => {
-    const id = window.setTimeout(() => setDebounced(query.trim()), 60);
+    if (composing) return;
+    const id = window.setTimeout(() => setDebounced(query.trim()), 90);
     return () => window.clearTimeout(id);
-  }, [query]);
+  }, [query, composing]);
 
   // ── 数据查询：全部历史 + 分组列表（按用户拖拽排序）+ 已打开的分类列 ──
   const groupsQ = useQuery({ queryKey: ['clip-groups'], queryFn: clipboard.groups });
@@ -502,16 +503,29 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
     })),
   });
 
+  // useQueries 每次渲染都会返回新数组引用，按各查询的 data 引用做浅比较保稳，
+  // 避免 itemById / columns 与后续依赖 effect 在无关状态更新时反复重算
+  const catDataRef = useRef<(ClipItem[] | undefined)[]>([]);
+  const rawCatData = catQueries.map((q) => q.data?.items);
+  const catItemsList = useMemo(() => {
+    const prev = catDataRef.current;
+    if (prev.length === rawCatData.length && prev.every((v, i) => v === rawCatData[i])) {
+      return prev;
+    }
+    catDataRef.current = rawCatData;
+    return rawCatData;
+  }, [rawCatData]);
+
   // 所有已加载条目的索引（给粘贴队列与详情复用）
   const itemById = useMemo(() => {
     const map = new Map<number, ClipItem>();
     for (const it of historyItems) map.set(it.id, it);
     for (const it of typeItems) map.set(it.id, it);
-    for (const q of catQueries) {
-      for (const it of q.data?.items ?? []) map.set(it.id, it);
+    for (const list of catItemsList) {
+      for (const it of list ?? []) map.set(it.id, it);
     }
     return map;
-  }, [historyItems, typeItems, catQueries]);
+  }, [historyItems, typeItems, catItemsList]);
 
   const trLabels: YabTransformLabels = useMemo(
     () => ({
@@ -643,7 +657,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
       const gIndex = groups.findIndex((g) => g.id === gid);
       const g = gIndex >= 0 ? groups[gIndex] : undefined;
       if (!g) return;
-      const items = catQueries[idx]?.data?.items ?? [];
+      const items = catItemsList[idx] ?? [];
       const rows: YabRow[] = items.map((it) => ({ key: `cat-${gid}-${it.id}`, item: it }));
       cols.push({
         id: `cat-${gid}`,
@@ -674,7 +688,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
     typeItems,
     orderedOpenCatIds,
     groups,
-    catQueries,
+    catItemsList,
     dark,
     t,
   ]);
@@ -682,6 +696,9 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
   const safeFocusedCol = Math.min(focusedCol, Math.max(0, columns.length - 1));
   const activeCol = columns[safeFocusedCol];
   const visibleCols = Math.min(Math.max(1, columns.length), Math.max(1, showMeta.maxColumns));
+  const colIdsKey = columns.map((c) => c.id).join('|');
+  const columnsRef = useRef(columns);
+  columnsRef.current = columns;
 
   // 保证聚焦列始终在可视窗口内（整列平滑滑动）
   useEffect(() => {
@@ -694,16 +711,17 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
     });
   }, [safeFocusedCol, columns.length, visibleCols]);
 
-  // 列数变化时按 360px 整列调整窗口宽度，并驱动卡片宽度 + 原生毛玻璃同频丝滑形变
+  // 列数或列 ID 集合真正变化时才按 360px 整列调整窗口宽度（搜索打字只更新行数据，绝不重复触发 resizeYabPanel）
   useEffect(() => {
     if (!visible) return;
 
+    const curCols = columnsRef.current;
     const prevColsList = prevColsRef.current;
     const prevIds = new Set(prevColsList.map((c) => c.id));
-    const curIds = new Set(columns.map((c) => c.id));
-    const addedIds = columns.filter((c) => !prevIds.has(c.id)).map((c) => c.id);
+    const curIds = new Set(curCols.map((c) => c.id));
+    const addedIds = curCols.filter((c) => !prevIds.has(c.id)).map((c) => c.id);
     const removedCols = prevColsList.filter((c) => !curIds.has(c.id));
-    prevColsRef.current = columns;
+    prevColsRef.current = curCols;
 
     const prevCols = appliedColsRef.current;
     const reduced =
@@ -711,16 +729,19 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
 
     // 首次弹出同步或关闭动效或列宽未变化：直接对齐无跳动
     if (prevCols === null || reduced || prevCols === visibleCols) {
+      const needResize = prevCols === null || prevCols !== visibleCols;
       appliedColsRef.current = visibleCols;
       if (prevCols === null || reduced) {
         window.clearTimeout(resizeTimerRef.current);
         resizeGenRef.current += 1;
-        setLeavingCols([]);
-        setEnteringColIds([]);
-        setSheetMorph('none');
-        setSheetWidth(null);
-        setSheetOffsetX(0);
-        void clipboard.resizeYabPanel(visibleCols, false).catch(() => undefined);
+        setLeavingCols((prev) => (prev.length ? [] : prev));
+        setEnteringColIds((prev) => (prev.length ? [] : prev));
+        setSheetMorph((prev) => (prev === 'none' ? prev : 'none'));
+        setSheetWidth((prev) => (prev === null ? prev : null));
+        setSheetOffsetX((prev) => (prev === 0 ? prev : 0));
+        if (needResize) {
+          void clipboard.resizeYabPanel(visibleCols, false).catch(() => undefined);
+        }
       } else if (addedIds.length > 0) {
         window.clearTimeout(enterColTimerRef.current);
         setEnteringColIds(addedIds);
@@ -820,7 +841,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
         }, morphDur + 18);
       });
     }
-  }, [visible, visibleCols, columns, blur, still, showMeta.pad, showMeta.panelHeight]);
+  }, [visible, visibleCols, colIdsKey, blur, still, showMeta.pad, showMeta.panelHeight]);
 
   const selectedIndexOf = useCallback(
     (col: YabColumn) => {
@@ -943,11 +964,14 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
   // 打开 Space 预览时，方向键切换行实时刷新侧边预览；打开浮层时自动收起预览
   useEffect(() => {
     if (!visible || layer !== 'none') {
+      const hadPreview = spacePreview || hoverPreviewOpenRef.current;
       if (spacePreview) setSpacePreview(false);
       window.clearTimeout(hoverTimerRef.current);
       window.clearTimeout(hoverLeaveTimerRef.current);
       hoverPreviewOpenRef.current = false;
-      void clipboard.peekHide().catch(() => undefined);
+      if (hadPreview) {
+        void clipboard.peekHide().catch(() => undefined);
+      }
       return;
     }
     if (spacePreview) {

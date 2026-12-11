@@ -4,13 +4,15 @@
 //! - `notes-manager`：macOS 风格「所有笔记」独立管理窗（按需建窗，闲置释放）
 
 pub mod folder_sync;
+pub mod triggers;
+pub mod voice;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
@@ -29,10 +31,10 @@ pub const EDITOR_PREFIX: &str = "notes-editor-";
 pub const DECK_LOGICAL_WIDTH: f64 = 300.0;
 /// 底部边缘牌组透明画布的逻辑高度：214px 向上滑出卡片 + 62px 顶部投影与按钮留白
 pub const DECK_BOTTOM_HEIGHT: f64 = 276.0;
-/// 独立浮动贴纸编辑窗固定初始逻辑尺寸（外层 12px 投影留白 + 内层 344×344 纸张卡片）
-pub const EDITOR_LOGICAL_W: f64 = 368.0;
-pub const EDITOR_LOGICAL_H: f64 = 368.0;
-const EDITOR_PAD: f64 = 12.0;
+/// 独立浮动贴纸编辑窗固定初始逻辑尺寸（外层 24px 柔光投影安全留白 + 内层 344×344 纸张卡片，杜绝投影被窗口直角裁切）
+pub const EDITOR_LOGICAL_W: f64 = 392.0;
+pub const EDITOR_LOGICAL_H: f64 = 392.0;
+const EDITOR_PAD: f64 = 24.0;
 const EDITOR_CARD_SIZE: f64 = 344.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +113,7 @@ pub struct DeckPulsePayload {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorMotionPayload {
+    pub target_label: String,
     pub phase: String,
     pub scale_x: f64,
     pub scale_y: f64,
@@ -155,10 +158,20 @@ static DECK: Mutex<DeckState> = Mutex::new(DeckState {
 });
 
 static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+static WATCHER_WAKE_LOCK: Mutex<u64> = Mutex::new(0);
+static WATCHER_WAKE_CV: Condvar = Condvar::new();
+
+fn wake_deck_watcher() {
+    let mut seq = WATCHER_WAKE_LOCK.lock();
+    *seq = seq.wrapping_add(1);
+    WATCHER_WAKE_CV.notify_all();
+}
 static ANIM_SEQ: AtomicU64 = AtomicU64::new(1);
 static ANIM_GENS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
 /// 窗口 label → 当前该贴纸编辑窗正在编辑的 note_id（窗内原位切换便签后保持拖拽/置顶/关闭精确映射）
 static EDITOR_BINDINGS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+/// 正在执行 morph-out 退场或销毁中的编辑窗 label，防止退场中途重开留下不可见僵尸窗
+static CLOSING_EDITORS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 /// 最近一次打开 / 编辑 / 切换过的便签 ID，供全局热键「打开最近编辑便签」直达
 static LAST_WORKED_NOTE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
@@ -168,6 +181,31 @@ fn anim_gens() -> &'static Mutex<HashMap<String, u64>> {
 
 fn editor_bindings() -> &'static Mutex<HashMap<String, String>> {
     EDITOR_BINDINGS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn closing_editors() -> &'static Mutex<HashSet<String>> {
+    CLOSING_EDITORS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn mark_editor_closing(label: &str) -> bool {
+    closing_editors().lock().insert(label.to_string())
+}
+
+fn clear_editor_closing(label: &str) -> bool {
+    closing_editors().lock().remove(label)
+}
+
+fn is_editor_closing(label: &str) -> bool {
+    closing_editors().lock().contains(label)
+}
+
+/// 窗口被系统或用户直接销毁（如 Alt+F4）时的兜底清理，不误伤同 label 新建的窗口。
+pub fn on_editor_destroyed(app: &AppHandle, label: &str) {
+    if app.get_webview_window(label).is_none() {
+        clear_editor_closing(label);
+        clear_anim_gen(label);
+        unbind_editor_window(label);
+    }
 }
 
 fn last_worked_note() -> &'static Mutex<Option<String>> {
@@ -223,11 +261,23 @@ fn clear_anim_gen(label: &str) {
     anim_gens().lock().remove(label);
 }
 
-/// EaseOutQuint: `1 - (1 - t)^5`（起势利落、收尾丝滑无多余回弹）
+/// EaseOutQuint: `1 - (1 - t)^5`（收起与贴边归位利落干脆）
 #[inline]
 fn ease_out_quint(t: f64) -> f64 {
     let c = t.clamp(0.0, 1.0);
     1.0 - (1.0 - c).powi(5)
+}
+
+/// macOS 轻欠阻尼物理弹簧曲线（ζ ≈ 0.82，带极克制 ~1.5% 落位微过冲，与前端编辑窗 morph-in 弹性曲线严格同频）
+#[inline]
+fn spring_ease_out(t: f64) -> f64 {
+    let c = t.clamp(0.0, 1.0);
+    if c >= 1.0 {
+        return 1.0;
+    }
+    let decay = (-6.2 * c).exp();
+    let osc = (c * 4.4).cos() + 1.15 * (c * 4.4).sin();
+    (1.0 - decay * osc).clamp(0.0, 1.022)
 }
 
 /// 全局快捷键：切换边缘便签牌组的显示/隐藏状态。
@@ -303,14 +353,22 @@ pub fn reconfigure(app: &AppHandle) {
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
         if !cfg.enabled {
+            DECK.lock().pointer_inside = false;
             if let Some(win) = ui.get_webview_window(DECK_WINDOW) {
                 platform::hide_window(&win);
+                platform::set_webview_memory_low(&win, true);
             }
             return;
         }
         ensure_deck_window(&ui, edge, cfg.dock_y_ratio);
+        if let Some(win) = ui.get_webview_window(DECK_WINDOW) {
+            platform::set_webview_memory_low(&win, false);
+        }
     });
-    start_watcher(app);
+    if cfg.enabled {
+        start_watcher(app);
+    }
+    wake_deck_watcher();
     folder_sync::reconfigure(app);
 }
 
@@ -530,6 +588,17 @@ fn apply_current_region(win: &WebviewWindow) {
             (cr > cx && cb > cy).then_some((cx, cy, cr - cx, cb - cy))
         })
         .collect();
+    if phys.is_empty() {
+        // 安全兜底：防止切换吸附边瞬间旧坐标被钳为空区域导致静息药丸整窗消失
+        let rail = (24.0 * scale).round() as i32;
+        let fallback = match edge {
+            DockEdge::Right => ((pw - rail).max(0), 0, rail.min(pw), ph),
+            DockEdge::Left => (0, 0, rail.min(pw), ph),
+            DockEdge::Bottom => (0, (ph - rail).max(0), pw, rail.min(ph)),
+        };
+        platform::set_rects_region(win, &[fallback]);
+        return;
+    }
     platform::set_rects_region(win, &phys);
 }
 
@@ -629,12 +698,15 @@ fn start_watcher(app: &AppHandle) {
 }
 
 fn watcher_loop(app: AppHandle) {
-    let mut last_fs_check = Instant::now() - Duration::from_secs(1);
+    let mut last_fs_check = Instant::now() - Duration::from_secs(2);
     let mut outside_since: Option<Instant> = None;
     let mut suppress_clear_since: Option<Instant> = None;
     let mut stuck_drag_since: Option<Instant> = None;
+    let mut last_cursor: Option<(i32, i32)> = None;
+    let mut idle_ticks: u32 = 0;
 
     loop {
+        let seen_wake = *WATCHER_WAKE_LOCK.lock();
         let (enabled, hide_in_fullscreen) = {
             let st = state(&app);
             let s = st.settings.read();
@@ -644,45 +716,18 @@ fn watcher_loop(app: AppHandle) {
             outside_since = None;
             suppress_clear_since = None;
             stuck_drag_since = None;
-            std::thread::sleep(Duration::from_millis(250));
+            last_cursor = None;
+            idle_ticks = 0;
+            // 关闭边缘便签时彻底 Condvar 休眠（0 CPU 唤醒），再次开启由 reconfigure 立刻唤醒
+            let mut seq = WATCHER_WAKE_LOCK.lock();
+            if *seq == seen_wake {
+                WATCHER_WAKE_CV.wait(&mut seq);
+            }
             continue;
         }
 
-        // 防残留自愈：若 Alt+Tab/UAC 导致前端丢失 pointerup，左键已松开 >150ms 时强制解除 dragging / dock_hover 并缩紧 SetWindowRgn
-        {
-            let (is_drag, is_dock, edge) = {
-                let st = DECK.lock();
-                (st.dragging, st.dock_hover_active, st.edge)
-            };
-            if (is_drag || is_dock) && (platform::mouse_buttons() & 1) == 0 {
-                let since = *stuck_drag_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= Duration::from_millis(150) {
-                    stuck_drag_since = None;
-                    {
-                        let mut st = DECK.lock();
-                        st.dragging = false;
-                        st.dock_hover_active = false;
-                    }
-                    refresh_deck_region(&app);
-                    let _ = app.emit_to(
-                        DECK_WINDOW,
-                        events::NOTES_DECK_DOCK_HOVER,
-                        DeckDockHoverPayload {
-                            active: false,
-                            note_id: String::new(),
-                            color: String::new(),
-                            y: 0.0,
-                            edge,
-                        },
-                    );
-                }
-            } else {
-                stuck_drag_since = None;
-            }
-        }
-
-        // 每 450ms 检查一次前台全屏应用（视频/游戏防打扰）
-        if last_fs_check.elapsed() >= Duration::from_millis(450) {
+        // 每 800ms 检查一次前台全屏应用（视频/游戏防打扰），关闭该选项且未处于隐藏态时跳过 Win32 全屏检测
+        if last_fs_check.elapsed() >= Duration::from_millis(800) {
             last_fs_check = Instant::now();
             let (bounds, was_hidden, hidden_cap) = {
                 let st = DECK.lock();
@@ -692,18 +737,35 @@ fn watcher_loop(app: AppHandle) {
                     st.hidden_for_capture,
                 )
             };
-            if !hidden_cap {
+            if !hidden_cap && (hide_in_fullscreen || was_hidden) {
                 let should_hide = hide_in_fullscreen
                     && !bounds.is_empty()
                     && platform::is_fullscreen_on_monitor(bounds);
                 if should_hide != was_hidden {
-                    DECK.lock().hidden_for_fullscreen = should_hide;
+                    let was_inside = {
+                        let mut st = DECK.lock();
+                        st.hidden_for_fullscreen = should_hide;
+                        if should_hide {
+                            std::mem::replace(&mut st.pointer_inside, false)
+                        } else {
+                            false
+                        }
+                    };
+                    if should_hide && was_inside {
+                        let _ = app.emit_to(
+                            DECK_WINDOW,
+                            events::NOTES_DECK_HOVER,
+                            DeckHoverPayload { inside: false, x: 0.0, y: 0.0 },
+                        );
+                    }
                     let ui = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         if let Some(win) = ui.get_webview_window(DECK_WINDOW) {
                             if should_hide {
                                 platform::hide_window(&win);
+                                platform::set_webview_memory_low(&win, true);
                             } else if crate::lifecycle::is_ready(DECK_WINDOW) {
+                                platform::set_webview_memory_low(&win, false);
                                 let _ = platform::show_without_activate(&win);
                             }
                         }
@@ -712,70 +774,102 @@ fn watcher_loop(app: AppHandle) {
             }
         }
 
+        // 先取光标坐标，再单次加锁 DECK 原地完成命中测试（零 Vec::clone 堆分配、消除双次加锁）
+        let cursor = platform::cursor_position();
         let (
             edge,
             origin,
             size,
             scale,
-            rects,
             dragging,
             prev_inside,
             suppressed,
             dock_hover,
             hidden_fs,
             hidden_cap,
+            hit,
         ) = {
             let st = DECK.lock();
+            let sc = st.scale.max(0.5);
+            let hit = if st.dragging {
+                true
+            } else if let Some((cx, cy)) = cursor {
+                let logical_w = f64::from(st.size.0) / sc;
+                let logical_h = f64::from(st.size.1) / sc;
+                st.rects.iter().any(|r| {
+                    let mut left = st.origin.0 + (r.x * sc).floor() as i32;
+                    let top = st.origin.1 + (r.y * sc).floor() as i32;
+                    let mut right = st.origin.0 + ((r.x + r.width) * sc).ceil() as i32;
+                    let mut bottom = st.origin.1 + ((r.y + r.height) * sc).ceil() as i32;
+                    // 贴靠屏幕边缘的矩形额外给 16px 容差，保证鼠标甩到屏幕最边缘也能百分百命中
+                    match st.edge {
+                        DockEdge::Right if r.x + r.width >= logical_w - 8.0 => right += 16,
+                        DockEdge::Left if r.x <= 8.0 => left -= 16,
+                        DockEdge::Bottom if r.y + r.height >= logical_h - 8.0 => bottom += 16,
+                        _ => {}
+                    }
+                    cx >= left && cx <= right && cy >= top && cy <= bottom
+                })
+            } else {
+                false
+            };
             (
                 st.edge,
                 st.origin,
                 st.size,
-                st.scale.max(0.5),
-                st.rects.clone(),
+                sc,
                 st.dragging,
                 st.pointer_inside,
                 st.suppress_until_leave,
                 st.dock_hover_active,
                 st.hidden_for_fullscreen,
                 st.hidden_for_capture,
+                hit,
             )
         };
+
+        // 防残留自愈：若 Alt+Tab/UAC 导致前端丢失 pointerup，左键已松开 >150ms 时强制解除 dragging / dock_hover 并缩紧 SetWindowRgn
+        if (dragging || dock_hover) && (platform::mouse_buttons() & 1) == 0 {
+            let since = *stuck_drag_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_millis(150) {
+                stuck_drag_since = None;
+                {
+                    let mut st = DECK.lock();
+                    st.dragging = false;
+                    st.dock_hover_active = false;
+                }
+                refresh_deck_region(&app);
+                let _ = app.emit_to(
+                    DECK_WINDOW,
+                    events::NOTES_DECK_DOCK_HOVER,
+                    DeckDockHoverPayload {
+                        active: false,
+                        note_id: String::new(),
+                        color: String::new(),
+                        y: 0.0,
+                        edge,
+                    },
+                );
+            }
+        } else {
+            stuck_drag_since = None;
+        }
 
         if hidden_fs || hidden_cap || dock_hover {
             outside_since = None;
             suppress_clear_since = None;
+            idle_ticks = 0;
             std::thread::sleep(Duration::from_millis(if dock_hover { 40 } else { 160 }));
             continue;
         }
 
-        let Some((cx, cy)) = platform::cursor_position() else {
+        let Some((cx, cy)) = cursor else {
             std::thread::sleep(Duration::from_millis(120));
             continue;
         };
 
-        let logical_w = f64::from(size.0) / scale;
-        let logical_h = f64::from(size.1) / scale;
         let right_edge = origin.0 + size.0 as i32;
         let bottom_edge = origin.1 + size.1 as i32;
-
-        let hit = if dragging {
-            true
-        } else {
-            rects.iter().any(|r| {
-                let mut left = origin.0 + (r.x * scale).floor() as i32;
-                let top = origin.1 + (r.y * scale).floor() as i32;
-                let mut right = origin.0 + ((r.x + r.width) * scale).ceil() as i32;
-                let mut bottom = origin.1 + ((r.y + r.height) * scale).ceil() as i32;
-                // 贴靠屏幕边缘的矩形额外给 16px 容差，保证鼠标甩到屏幕最边缘也能百分百命中
-                match edge {
-                    DockEdge::Right if r.x + r.width >= logical_w - 8.0 => right += 16,
-                    DockEdge::Left if r.x <= 8.0 => left -= 16,
-                    DockEdge::Bottom if r.y + r.height >= logical_h - 8.0 => bottom += 16,
-                    _ => {}
-                }
-                cx >= left && cx <= right && cy >= top && cy <= bottom
-            })
-        };
 
         // 点击/撕离后处于防二次展开锁定期：只有当鼠标真正离开吸附边 56dp 区域且持续 70ms 后才解锁
         if suppressed {
@@ -796,6 +890,7 @@ fn watcher_loop(app: AppHandle) {
                 suppress_clear_since = None;
             }
             outside_since = None;
+            idle_ticks = 0;
             std::thread::sleep(Duration::from_millis(24));
             continue;
         } else {
@@ -828,14 +923,33 @@ fn watcher_loop(app: AppHandle) {
             }
         }
 
-        let near_edge = hit
-            || prev_inside
-            || match edge {
-                DockEdge::Right => (right_edge - cx).abs() <= (420.0 * scale) as i32,
-                DockEdge::Left => (cx - origin.0).abs() <= (420.0 * scale) as i32,
-                DockEdge::Bottom => (bottom_edge - cy).abs() <= (360.0 * scale) as i32,
+        // 自适应轮询节流：交互中与靠近吸附边 180dp 移动时保持 16ms（60Hz）零延迟，
+        // 光标静止时平滑退避到 40ms / 110ms，显著降低后台空闲 CPU 占用
+        let cursor_moved = last_cursor != Some((cx, cy));
+        last_cursor = Some((cx, cy));
+        if cursor_moved || hit || prev_inside || dragging {
+            idle_ticks = 0;
+        } else {
+            idle_ticks = idle_ticks.saturating_add(1);
+        }
+
+        let sleep_ms = if hit || prev_inside || dragging {
+            16
+        } else {
+            let dist_to_edge = match edge {
+                DockEdge::Right => (right_edge - cx).abs(),
+                DockEdge::Left => (cx - origin.0).abs(),
+                DockEdge::Bottom => (bottom_edge - cy).abs(),
             };
-        std::thread::sleep(Duration::from_millis(if near_edge { 16 } else { 90 }));
+            if dist_to_edge <= (180.0 * scale) as i32 {
+                if idle_ticks < 20 { 16 } else { 40 }
+            } else if idle_ticks < 10 {
+                75
+            } else {
+                110
+            }
+        };
+        std::thread::sleep(Duration::from_millis(sleep_ms));
     }
 }
 
@@ -861,6 +975,7 @@ fn emit_editor_motion(
         label,
         events::NOTES_EDITOR_MOTION,
         EditorMotionPayload {
+            target_label: label.to_string(),
             phase: phase.to_string(),
             scale_x,
             scale_y,
@@ -904,7 +1019,7 @@ fn move_window_sync(app: &AppHandle, label: &str, x: i32, y: i32) {
     let _ = rx.recv_timeout(Duration::from_millis(60));
 }
 
-/// 120Hz `EaseOutQuint` 窗口位移动画（可被新交互随时打断，严格遵守 Redirectable UI）。
+/// 120Hz 窗口位移动画（支持 `spring` 轻欠阻尼入场与 `EaseOutQuint` 利落退场，可随时打断）。
 fn animate_window_flight(
     app: &AppHandle,
     label: &str,
@@ -912,6 +1027,7 @@ fn animate_window_flight(
     from: (i32, i32),
     to: (i32, i32),
     duration_ms: u64,
+    spring: bool,
 ) -> bool {
     if duration_ms == 0 || (from.0 == to.0 && from.1 == to.1) {
         if is_anim_gen(label, gen) {
@@ -925,14 +1041,38 @@ fn animate_window_flight(
     let total = Duration::from_millis(duration_ms);
     let in_flight = Arc::new(AtomicBool::new(false));
     let mut last = from;
+    let mut focus_verified = false;
 
     loop {
         if !is_anim_gen(label, gen) {
             return false;
         }
         let elapsed = start.elapsed();
+        // 入场飞行早期（~48ms）兜底复核一次前景焦点：防止刚点完 WS_EX_NOACTIVATE 牌组、
+        // 上一个前台窗口仍在处理鼠标抬起时系统延后交出前台权导致编辑窗未获焦
+        if spring && !focus_verified && elapsed >= Duration::from_millis(48) {
+            focus_verified = true;
+            if !is_editor_closing(label) && (platform::mouse_buttons() & 1) == 0 {
+                let ui = app.clone();
+                let lbl = label.to_string();
+                let _ = app.run_on_main_thread(move || {
+                    if is_anim_gen(&lbl, gen) && !is_editor_closing(&lbl) {
+                        if let Some(win) = ui.get_webview_window(&lbl) {
+                            if platform::is_window_visible(&win) && !win.is_focused().unwrap_or(false)
+                            {
+                                let _ = platform::take_focus(&win);
+                            }
+                        }
+                    }
+                });
+            }
+        }
         let t = (elapsed.as_secs_f64() / total.as_secs_f64()).min(1.0);
-        let e = ease_out_quint(t);
+        let e = if spring {
+            spring_ease_out(t)
+        } else {
+            ease_out_quint(t)
+        };
         let nx = (f64::from(from.0) + f64::from(to.0 - from.0) * e).round() as i32;
         let ny = (f64::from(from.1) + f64::from(to.1 - from.1) * e).round() as i32;
 
@@ -1018,25 +1158,59 @@ fn build_hidden_editor(
     title: &str,
     pinned: bool,
 ) -> Option<WebviewWindow> {
+    // 同步清空旧窗的就绪/关闭残留状态，避免同 label 快速重开时 when_ready 误以为新页面已报到
+    crate::lifecycle::forget(label);
+    clear_editor_closing(label);
     let builder = wm::builder(app, label)
         .title(title)
         .transparent(true)
         .shadow(false)
         .resizable(true)
-        .min_inner_size(292.0, 270.0)
+        .min_inner_size(316.0, 294.0)
         .always_on_top(pinned)
-        .skip_taskbar(false)
+        // 贴纸编辑弹窗/桌面小组件与贴图一致不进任务栏，避免 Windows 任务栏缩略图出现透明空白窗口卡片
+        .skip_taskbar(true)
         .visible(false);
 
     match builder.build() {
         Ok(win) => {
             platform::set_rounded(&win, false);
+            platform::allow_webview_microphone(&win);
             Some(win)
         }
         Err(err) => {
             tracing::error!(label, "创建贴纸编辑窗失败：{err}");
             None
         }
+    }
+}
+
+/// 打开新的临时编辑窗前，平滑收回其他未固定（非桌面常驻小组件）的临时编辑窗，
+/// 避免快速连点多张扇开便签时旧窗在加载途中被抢走焦点而滞留屏幕；已固定（pinned）便签不受影响。
+fn close_other_unpinned_editors(app: &AppHandle, keep_label: &str) {
+    let bindings = editor_bindings().lock().clone();
+    let targets: Vec<(String, String, bool)> = app
+        .webview_windows()
+        .into_iter()
+        .filter_map(|(lbl, win)| {
+            if !lbl.starts_with(EDITOR_PREFIX) || lbl == keep_label || is_editor_closing(&lbl) {
+                return None;
+            }
+            if win.is_always_on_top().unwrap_or(false) {
+                return None;
+            }
+            let note_id = bindings
+                .get(&lbl)
+                .cloned()
+                .or_else(|| lbl.strip_prefix(EDITOR_PREFIX).map(str::to_string))
+                .unwrap_or_default();
+            let visible = platform::is_window_visible(&win);
+            Some((lbl, note_id, visible))
+        })
+        .collect();
+
+    for (other_lbl, other_note_id, visible) in targets {
+        close_editor_window(app, Some(&other_lbl), &other_note_id, visible);
     }
 }
 
@@ -1051,10 +1225,30 @@ pub fn open_editor(
     let note = state(app).db.with(|c| store::get(c, note_id))?;
     record_last_worked_note(&note.id);
     let existing_label = find_live_editor_label_for_note(app, &note.id);
-    let label = existing_label.unwrap_or_else(|| editor_label(&note.id));
+    let label = existing_label
+        .clone()
+        .unwrap_or_else(|| editor_label(&note.id));
     let edge = current_edge(app);
+    // 单击打开新编辑弹窗默认以“临时编辑态（未固定）”打开，点击空白处自动收回；
+    // 若该便签已经作为常态小组件在桌面上打开，则保持其固定态并轻脉动聚焦。
+    let mut pinned = note.pinned;
+    if existing_label.is_none() && pinned {
+        pinned = false;
+        if let Ok(updated) = state(app).db.with(|c| {
+            store::update(
+                c,
+                &UpdateNoteInput {
+                    id: note.id.clone(),
+                    pinned: Some(false),
+                    ..Default::default()
+                },
+            )
+        }) {
+            crate::sync::on_note_changed(app, &updated);
+            let _ = app.emit(events::NOTES_CHANGED, &updated.id);
+        }
+    }
     let ui = app.clone();
-    let pinned = note.pinned;
     let nid = note.id.clone();
     let title = if note.title.trim().is_empty() {
         "Untitled note".to_string()
@@ -1067,13 +1261,42 @@ pub fn open_editor(
     }
 
     let _ = app.run_on_main_thread(move || {
+        close_other_unpinned_editors(&ui, &label);
         if let Some(existing) = ui.get_webview_window(&label) {
+            let was_closing = clear_editor_closing(&label);
             bind_editor_window(&label, &nid);
-            let _ = bump_anim_gen(&label);
+            // 若该窗口刚创建还在等首帧报到（尚未显示），忽略重复点击，交由进行中的入场动画自然完成
+            if !was_closing && !crate::lifecycle::is_ready(&label) {
+                return;
+            }
+            let gen = bump_anim_gen(&label);
+            if was_closing {
+                let _ = existing.set_always_on_top(pinned);
+            }
             let _ = existing.unminimize();
             let _ = existing.show();
-            let _ = existing.set_focus();
-            emit_editor_motion(&ui, &label, "focus-pulse", 1.0, 1.0, 180, 0.0, false, edge);
+            let _ = platform::take_focus(&existing);
+            if was_closing {
+                // 退场动画途中再次被点开：立即拉回居中并重置前端形态，绝不残留 opacity:0 的缩小僵尸窗
+                emit_editor_motion(&ui, &label, "pop-in", 1.0, 1.0, 220, 0.0, false, edge);
+                if let (Ok(pos), Ok(size), Some(monitor)) = (
+                    existing.outer_position(),
+                    existing.outer_size(),
+                    primary_monitor().or_else(wm::monitor_under_cursor),
+                ) {
+                    let from = (pos.x, pos.y);
+                    let target = compute_center_target(&monitor, size.width, size.height);
+                    let app_bg = ui.clone();
+                    let lbl = label.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("notes-editor-revive".into())
+                        .spawn(move || {
+                            animate_window_flight(&app_bg, &lbl, gen, from, target, 220, true);
+                        });
+                }
+            } else {
+                emit_editor_motion(&ui, &label, "focus-pulse", 1.0, 1.0, 180, 0.0, false, edge);
+            }
             return;
         }
         bind_editor_window(&label, &nid);
@@ -1168,7 +1391,7 @@ fn create_and_animate_editor(
     let monitor = primary_monitor().or_else(wm::monitor_under_cursor);
     let Some(monitor) = monitor else {
         let _ = win.show();
-        let _ = win.set_focus();
+        let _ = platform::take_focus(&win);
         return;
     };
 
@@ -1235,6 +1458,9 @@ fn create_and_animate_editor(
         label,
         |_| {},
         move |app, _window| {
+            if !is_anim_gen(&label_owned, gen) || is_editor_closing(&label_owned) {
+                return;
+            }
             emit_editor_motion(
                 app,
                 &label_owned,
@@ -1252,16 +1478,20 @@ fn create_and_animate_editor(
                 .name("notes-editor-morph-in".into())
                 .spawn(move || {
                     std::thread::sleep(Duration::from_millis(24));
-                    if !is_anim_gen(&lbl, gen) {
+                    if !is_anim_gen(&lbl, gen) || is_editor_closing(&lbl) {
                         return;
                     }
                     let (tx, rx) = std::sync::mpsc::channel();
                     let ui = app_bg.clone();
                     let lbl_ui = lbl.clone();
                     let _ = app_bg.run_on_main_thread(move || {
+                        if !is_anim_gen(&lbl_ui, gen) || is_editor_closing(&lbl_ui) {
+                            let _ = tx.send(());
+                            return;
+                        }
                         if let Some(w) = ui.get_webview_window(&lbl_ui) {
                             let _ = w.show();
-                            let _ = w.set_focus();
+                            let _ = platform::take_focus(&w);
                         }
                         emit_editor_motion(
                             &ui,
@@ -1277,7 +1507,7 @@ fn create_and_animate_editor(
                         let _ = tx.send(());
                     });
                     let _ = rx.recv_timeout(Duration::from_millis(80));
-                    animate_window_flight(&app_bg, &lbl, gen, start, target, u64::from(duration_ms));
+                    animate_window_flight(&app_bg, &lbl, gen, start, target, u64::from(duration_ms), true);
                 });
         },
     );
@@ -1336,13 +1566,14 @@ pub fn tear_off_start(
 
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
+        clear_editor_closing(&label);
         let gen = bump_anim_gen(&label);
         if let Some(existing) = ui.get_webview_window(&label) {
             let _ = existing.set_always_on_top(true);
             let _ = platform::move_window(&existing, init_x, init_y);
             let _ = existing.unminimize();
             let _ = existing.show();
-            let _ = existing.set_focus();
+            let _ = platform::take_focus(&existing);
             emit_editor_motion(&ui, &label, "tear-off", 1.0, 1.0, 160, 0.0, false, edge);
             spawn_drag_follow(
                 ui.clone(),
@@ -1374,7 +1605,7 @@ pub fn tear_off_start(
                 let _ =
                     platform::move_window(&window, cur_x - offset_phys.0, cur_y - offset_phys.1);
                 let _ = window.show();
-                let _ = window.set_focus();
+                let _ = platform::take_focus(&window);
                 emit_editor_motion(app, &lbl_ready, "tear-off", 1.0, 1.0, 170, 0.0, false, edge);
                 spawn_drag_follow(
                     app.clone(),
@@ -1398,28 +1629,38 @@ pub fn start_editor_drag(
     window_label: Option<&str>,
     note_id: &str,
 ) -> AppResult<()> {
-    if (platform::mouse_buttons() & 1) == 0 {
-        return Ok(());
-    }
-    let note = state(app).db.with(|c| store::get(c, note_id))?;
     let edge = current_edge(app);
     let label = window_label
         .map(str::to_string)
-        .or_else(|| find_live_editor_label_for_note(app, &note.id))
-        .unwrap_or_else(|| editor_label(&note.id));
+        .or_else(|| find_live_editor_label_for_note(app, note_id))
+        .unwrap_or_else(|| editor_label(note_id));
+    if is_editor_closing(&label) {
+        return Ok(());
+    }
+    if (platform::mouse_buttons() & 1) == 0 {
+        // 快速轻点标题栏（松手早于 IPC 到达）时立刻回发 settle，防止前端拖拽保护锁永久残留
+        emit_editor_motion(app, &label, "settle", 1.0, 1.0, 0, 0.0, false, edge);
+        return Ok(());
+    }
+    let note = state(app).db.with(|c| store::get(c, note_id))?;
     bind_editor_window(&label, &note.id);
     let note_id_owned = note.id.clone();
     let color = note.color.clone();
 
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
+        if is_editor_closing(&label) {
+            return;
+        }
         let Some(win) = ui.get_webview_window(&label) else {
             return;
         };
         let Some((cx, cy)) = platform::cursor_position() else {
+            emit_editor_motion(&ui, &label, "settle", 1.0, 1.0, 0, 0.0, false, edge);
             return;
         };
         let Ok(pos) = win.outer_position() else {
+            emit_editor_motion(&ui, &label, "settle", 1.0, 1.0, 0, 0.0, false, edge);
             return;
         };
         let offset_phys = (cx - pos.x, cy - pos.y);
@@ -1639,6 +1880,10 @@ fn run_drag_follow(
     let should_dock = armed_for_dock && check_dock(cur_win, vx, vy, 380.0);
 
     if should_dock {
+        // 仅将当前被拖回的这一条便签取消固定并收回边缘牌组，同时锁定边缘避免松手瞬间误触发整组扇开
+        mark_editor_closing(&label);
+        unbind_editor_window(&label);
+        suppress_deck_until_leave(&app);
         if let Ok(updated) = state(&app).db.with(|c| {
             store::update(
                 c,
@@ -1665,7 +1910,7 @@ fn run_drag_follow(
             edge == DockEdge::Right,
             edge,
         );
-        if animate_window_flight(&app, &label, gen, cur_win, dest, 220) {
+        if animate_window_flight(&app, &label, gen, cur_win, dest, 220, false) {
             emit_deck_pulse(&app, &color);
             destroy_editor_now(&app, &label);
         }
@@ -1708,7 +1953,7 @@ fn run_drag_follow(
     let ty = (cur_win.1 + dy.round() as i32).clamp(min_y, max_y);
 
     if f64::from(tx - cur_win.0).hypot(f64::from(ty - cur_win.1)) >= 3.0 {
-        animate_window_flight(&app, &label, gen, cur_win, (tx, ty), 180);
+        animate_window_flight(&app, &label, gen, cur_win, (tx, ty), 180, false);
     }
 }
 
@@ -1723,12 +1968,24 @@ pub fn set_editor_pinned(app: &AppHandle, note_id: &str, pinned: bool) {
     });
 }
 
+/// 若该便签当前有打开且可见的独立贴片编辑窗，返回其窗口 label（供触发器优先在贴片本体轻叩提醒）。
+pub fn live_editor_label_if_visible(app: &AppHandle, note_id: &str) -> Option<String> {
+    let label = find_live_editor_label_for_note(app, note_id)?;
+    let win = app.get_webview_window(&label)?;
+    let visible = win.is_visible().unwrap_or(false);
+    let minimized = win.is_minimized().unwrap_or(false);
+    (visible && !minimized).then_some(label)
+}
+
 fn destroy_editor_now(app: &AppHandle, label: &str) {
+    clear_editor_closing(label);
     clear_anim_gen(label);
     unbind_editor_window(label);
     let ui = app.clone();
     let lbl = label.to_string();
     let _ = app.run_on_main_thread(move || {
+        // 同步清除 lifecycle 就绪标记，防止随后立即以同 label 重建时误跳过页面初始化等待
+        crate::lifecycle::forget(&lbl);
         if let Some(win) = ui.get_webview_window(&lbl) {
             let _ = win.destroy();
         }
@@ -1750,9 +2007,43 @@ pub fn close_editor_window(
         .map(str::to_string)
         .or_else(|| find_live_editor_label_for_note(app, note_id))
         .unwrap_or_else(|| editor_label(note_id));
+
+    // 先解绑当前窗口，仅当没有其他活跃编辑窗绑定同一 note_id 时才清除桌面固定态，杜绝误取消其他置顶贴纸
+    unbind_editor_window(&label);
+    let held_elsewhere = {
+        let map = editor_bindings().lock();
+        map.iter()
+            .any(|(lbl, nid)| lbl != &label && nid == note_id && app.get_webview_window(lbl).is_some())
+    };
+    if !held_elsewhere {
+        if let Ok(cur) = state(app).db.with(|c| store::get(c, note_id)) {
+            if cur.pinned {
+                if let Ok(updated) = state(app).db.with(|c| {
+                    store::update(
+                        c,
+                        &UpdateNoteInput {
+                            id: note_id.to_string(),
+                            pinned: Some(false),
+                            ..Default::default()
+                        },
+                    )
+                }) {
+                    crate::sync::on_note_changed(app, &updated);
+                    let _ = app.emit(events::NOTES_CHANGED, &updated.id);
+                }
+            }
+        }
+    }
+
     if !animated {
+        mark_editor_closing(&label);
         let _ = bump_anim_gen(&label);
         destroy_editor_now(app, &label);
+        return;
+    }
+
+    // 同一窗口已在执行 morph-out 退场时忽略重复触发，避免从半途坐标反复重置动画
+    if !mark_editor_closing(&label) {
         return;
     }
 
@@ -1766,6 +2057,7 @@ pub fn close_editor_window(
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(win) = ui.get_webview_window(&label) else {
+            clear_editor_closing(&label);
             return;
         };
         let Ok(pos) = win.outer_position() else {
@@ -1796,7 +2088,7 @@ pub fn close_editor_window(
         let _ = std::thread::Builder::new()
             .name("notes-editor-morph-out".into())
             .spawn(move || {
-                if animate_window_flight(&app_bg, &lbl, gen, from, dest, 230) {
+                if animate_window_flight(&app_bg, &lbl, gen, from, dest, 230, false) {
                     emit_deck_pulse(&app_bg, &color);
                     destroy_editor_now(&app_bg, &lbl);
                 }
@@ -1844,7 +2136,7 @@ pub fn open_manager(app: &AppHandle, focus_note_id: Option<&str>) {
         crate::lifecycle::when_ready(&ui, MANAGER_WINDOW, create_manager, move |app, window| {
             let _ = window.unminimize();
             let _ = window.show();
-            let _ = window.set_focus();
+            let _ = platform::take_focus(&window);
             if let Some(id) = focus {
                 let _ = app.emit_to(MANAGER_WINDOW, events::NOTES_SELECT, id);
             }
@@ -1865,6 +2157,7 @@ fn create_manager(app: &AppHandle) {
     match builder.build() {
         Ok(window) => {
             wm::apply_window_effects(app, &window);
+            platform::allow_webview_microphone(&window);
             if let Some(monitor) = wm::monitor_under_cursor().or_else(primary_monitor) {
                 let _ = wm::place_on_monitor(&window, &monitor, 880.0, 580.0, wm::Anchor::Center);
             }

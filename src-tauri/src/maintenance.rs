@@ -33,6 +33,9 @@ fn run(app: &AppHandle) -> AppResult<()> {
     if let Err(err) = upgrade_app_icons(app) {
         tracing::warn!("升级来源图标失败：{err}");
     }
+    if let Err(err) = crate::input_stats::prune_old_data(app) {
+        tracing::warn!("清理过期输入统计失败：{err}");
+    }
     let st = state(app);
     let mut referenced: HashSet<String> = HashSet::new();
     st.db.with(|c| {

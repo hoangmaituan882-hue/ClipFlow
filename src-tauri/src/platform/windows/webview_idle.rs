@@ -12,14 +12,15 @@
 use std::time::Duration;
 
 use tauri::WebviewWindow;
-use webview2_com::GetProcessExtendedInfosCompletedHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller, ICoreWebView2Environment13, ICoreWebView2FrameInfo2,
     ICoreWebView2ProcessExtendedInfoCollection, ICoreWebView2_19, ICoreWebView2_2,
     ICoreWebView2_20, COREWEBVIEW2_FRAME_KIND, COREWEBVIEW2_FRAME_KIND_MAIN_FRAME,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_PROCESS_KIND_RENDERER,
 };
+use webview2_com::{GetProcessExtendedInfosCompletedHandler, PermissionRequestedEventHandler};
 use windows::core::{Interface, BOOL};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
@@ -67,6 +68,32 @@ impl State {
             }
         }
     }
+}
+
+/// 自动放行本机便签窗口的 WebView2 麦克风权限请求，避免无边框贴纸窗弹出系统浏览器权限条或静默拒绝。
+pub fn allow_microphone(window: &WebviewWindow) {
+    let _ = window.with_webview(move |webview| {
+        // SAFETY: 回调在事件循环 UI 线程执行，CoreWebView2 句柄存活。
+        unsafe {
+            if let Ok(core) = webview.controller().CoreWebView2() {
+                let handler = PermissionRequestedEventHandler::create(Box::new(
+                    |_sender, args| {
+                        if let Some(args) = args {
+                            let mut kind = Default::default();
+                            if args.PermissionKind(&mut kind).is_ok()
+                                && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                            {
+                                let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                            }
+                        }
+                        Ok(())
+                    },
+                ));
+                let mut token = 0i64;
+                let _ = core.add_PermissionRequested(&handler, &mut token);
+            }
+        }
+    });
 }
 
 /// 只调网页的内存目标，不动可见性（截图遮罩收起时用，见 `effects::park_overlay`）。

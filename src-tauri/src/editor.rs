@@ -39,6 +39,37 @@ pub fn attach_screenshot(doc_id: &str, screenshot_id: i64) {
     }
 }
 
+fn place_for_doc(window: &tauri::WebviewWindow, doc: &EditorDoc) {
+    if let Some(monitor) = wm::monitor_under_cursor() {
+        let s = monitor.scale_factor.max(0.5);
+        let max_w = f64::from(monitor.work_area.width) / s * 0.8;
+        let max_h = f64::from(monitor.work_area.height) / s * 0.88;
+        let ww = (f64::from(doc.width) / s + 64.0).clamp(640.0, max_w.max(640.0));
+        let wh = (f64::from(doc.height) / s + 160.0).clamp(420.0, max_h.max(420.0));
+        let _ = wm::place_on_monitor(window, &monitor, ww, wh, wm::Anchor::Center);
+    }
+}
+
+fn create_editor_window(app: &AppHandle) {
+    match wm::framed_builder(app, WINDOW)
+        .title(crate::i18n::localize("编辑图片 - ClipFlow"))
+        .resizable(true)
+        .transparent(true)
+        .shadow(true)
+        .min_inner_size(640.0, 420.0)
+        .inner_size(960.0, 720.0)
+        .build()
+    {
+        Ok(w) => {
+            wm::apply_window_effects(app, &w);
+            if let Some(doc) = current() {
+                place_for_doc(&w, &doc);
+            }
+        }
+        Err(err) => tracing::error!("创建编辑窗口失败：{err}"),
+    }
+}
+
 /// 打开编辑窗口，返回文档 id。
 pub fn open(app: &AppHandle, image: RgbaImage, screenshot_id: Option<i64>) -> AppResult<String> {
     let st = state(app);
@@ -59,39 +90,17 @@ pub fn open(app: &AppHandle, image: RgbaImage, screenshot_id: Option<i64>) -> Ap
 
     let ui_app = app.clone();
     app.run_on_main_thread(move || {
-        let window = match ui_app.get_webview_window(WINDOW) {
-            Some(w) => w,
-            None => match wm::framed_builder(&ui_app, WINDOW)
-                .title(crate::i18n::localize("编辑图片 - ClipFlow"))
-                .resizable(true)
-                .transparent(true)
-                .shadow(true)
-                .min_inner_size(640.0, 420.0)
-                .inner_size(960.0, 720.0)
-                .build()
-            {
-                Ok(w) => {
-                    wm::apply_window_effects(&ui_app, &w);
-                    w
-                }
-                Err(err) => {
-                    tracing::error!("创建编辑窗口失败：{err}");
-                    return;
-                }
-            },
-        };
-        if let Some(monitor) = wm::monitor_under_cursor() {
-            let s = monitor.scale_factor.max(0.5);
-            let max_w = f64::from(monitor.work_area.width) / s * 0.8;
-            let max_h = f64::from(monitor.work_area.height) / s * 0.88;
-            let ww = (f64::from(w) / s + 64.0).clamp(640.0, max_w.max(640.0));
-            let wh = (f64::from(h) / s + 160.0).clamp(420.0, max_h.max(420.0));
-            let _ = wm::place_on_monitor(&window, &monitor, ww, wh, wm::Anchor::Center);
-        }
-        let _ = ui_app.emit_to(WINDOW, events::EDITOR_OPEN, &doc);
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        // 首次建窗等前端报到再显示，避免 WebView 初始化期白屏与尺寸跳闪
+        crate::lifecycle::when_ready(&ui_app, WINDOW, create_editor_window, move |app, window| {
+            let Some(latest) = current() else {
+                return;
+            };
+            place_for_doc(&window, &latest);
+            let _ = app.emit_to(WINDOW, events::EDITOR_OPEN, &latest);
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        });
     })?;
     Ok(doc_id)
 }
@@ -182,4 +191,6 @@ pub fn close(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(WINDOW) {
         let _ = w.hide();
     }
+    // 窗口隐藏后重置前端文档，避免下次复用编辑窗时先闪现上一张图 1-2 帧
+    let _ = app.emit_to(WINDOW, events::EDITOR_OPEN, Option::<EditorDoc>::None);
 }

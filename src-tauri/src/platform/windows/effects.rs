@@ -2,7 +2,7 @@
 
 use tauri::WebviewWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowDisplayAffinity, GetWindowLongPtrW, IsWindowVisible, IsZoomed,
+    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, IsWindowVisible, IsZoomed,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
     HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
     SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_NOACTIVATE,
@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use super::util::{handle_of, hwnd};
 use crate::error::AppResult;
 pub use crate::platform::generic::{
-    apply_theme, build_floating, cursor_in_window, frame_window, is_foreground, place_window, set_above_dock, start_resize_drag, take_focus, window_effects, window_placement,
+    apply_theme, build_floating, cursor_in_window, frame_window, is_foreground, place_window, set_above_dock, start_resize_drag, window_effects, window_placement,
     OVER_DOCK_GAP,
 };
 use crate::platform::PhysicalRect;
@@ -957,13 +957,69 @@ pub fn unpark_overlay(window: &WebviewWindow) {
 /// WebView2 的页面本来就按屏幕刷新率刷新。
 pub fn unlock_frame_rate(_window: &WebviewWindow) {}
 
+/// 允许迷你无边框浮窗（如划词翻译悬浮球）突破 Windows 默认的 `SM_CXMINTRACK`（约 136~204px）最小宽度限制，
+/// 避免 `SetWindowPos` 把正方形悬浮球窗口强行拉宽成横向椭圆。
+const TINY_WINDOW_MIN_TRACK_ID: usize = 0x544E;
+
+unsafe extern "system" fn allow_tiny_track_proc(
+    h: HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{MINMAXINFO, WM_GETMINMAXINFO, WM_NCDESTROY};
+
+    if msg == WM_NCDESTROY {
+        // SAFETY: 窗口销毁前卸载子类。
+        unsafe {
+            let _ = RemoveWindowSubclass(h, Some(allow_tiny_track_proc), id);
+            return DefSubclassProc(h, msg, wparam, lparam);
+        }
+    }
+    // SAFETY: 先执行默认过程与 tao 过程，再将 ptMinTrackSize 放宽到 1×1，彻底解除 SM_CXMINTRACK 钳制。
+    let res = unsafe { DefSubclassProc(h, msg, wparam, lparam) };
+    if msg == WM_GETMINMAXINFO && lparam.0 != 0 {
+        unsafe {
+            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            mmi.ptMinTrackSize.x = 1;
+            mmi.ptMinTrackSize.y = 1;
+        }
+        return windows::Win32::Foundation::LRESULT(0);
+    }
+    res
+}
+
 pub fn set_no_activate(window: &WebviewWindow) {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+
     let Ok(h) = window.hwnd() else { return };
-    // SAFETY: h 是存活的 Tauri 窗口；只追加一个扩展样式位。
+    // SAFETY: h 是存活的 Tauri 窗口；追加 WS_EX_NOACTIVATE 并放宽最小窗口追踪尺寸。
     unsafe {
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
+        let _ = SetWindowSubclass(h, Some(allow_tiny_track_proc), TINY_WINDOW_MIN_TRACK_ID, 0);
     }
+}
+
+/// 把键盘焦点可靠交给窗口：
+/// Windows 上非前台进程（如从 `WS_EX_NOACTIVATE` 的边缘便签牌组 / 划词按钮点击弹出窗口）
+/// 直接调 `window.set_focus()`（底层 `SetForegroundWindow`）常被系统前台锁静默拦截，
+/// 导致窗口弹出后未获焦、旋即触发失焦自动收起。先试 `window.set_focus()`，若未成为前台窗口，
+/// 则通过 `focus_window`（`AttachThreadInput` + `BringWindowToTop` + `SetForegroundWindow`）
+/// 提权激活，再补一次 `window.set_focus()` 让 WebView2 将 DOM 焦点切入页面。
+pub fn take_focus(window: &WebviewWindow) -> AppResult<()> {
+    let _ = window.set_focus();
+    let h = hwnd(native_handle(window)?);
+    // SAFETY: GetForegroundWindow 为纯只读查询。
+    let is_fg = unsafe { GetForegroundWindow() == h };
+    if !is_fg {
+        let _ = super::input::focus_window(crate::platform::WindowHandle(handle_of(h)));
+        let _ = window.set_focus();
+    }
+    Ok(())
 }
 
 /// 置顶显示但不激活（toast 不能抢走用户正在打字的窗口的焦点）。

@@ -5,11 +5,12 @@
 import { LogicalSize } from '@tauri-apps/api/dpi';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Check, ChevronUp, Copy, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { formatColor } from '@/lib/format';
 import { capture } from '@/lib/ipc';
+import { isReducedMotion } from '@/lib/motion';
 import { windowLabel } from '@/lib/platform';
 
 import './color-pin.css';
@@ -27,6 +28,8 @@ export default function ColorPinView() {
   const { t } = useTranslation();
   const [rgb] = useState(() => colorFromLabel(windowLabel()));
   const [open, setOpen] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
   const [copied, setCopied] = useState<string | null>(null);
   const hex = formatColor(rgb, 'hex').toUpperCase();
   const css = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
@@ -36,7 +39,12 @@ export default function ColorPinView() {
     { key: 'HSL', text: formatColor(rgb, 'hsl').replace(/^hsl\((.*)\)$/, '$1') },
   ];
 
-  const close = () => void getCurrentWindow().close();
+  const close = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setClosing(true);
+    window.setTimeout(() => void getCurrentWindow().close(), isReducedMotion() ? 70 : 120);
+  }, []);
   const toggle = (next: boolean) => {
     setOpen(next);
     const size = next ? EXPANDED : COLLAPSED;
@@ -54,7 +62,7 @@ export default function ColorPinView() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [close]);
 
   // 按在卡片空白处拖动窗口（按钮、色块除外）
   const drag = (e: React.PointerEvent) => {
@@ -66,9 +74,9 @@ export default function ColorPinView() {
     copied === text ? <Check size={12} strokeWidth={2} /> : <Copy size={12} strokeWidth={1.75} />;
 
   return (
-    <div className="cpin" onPointerDown={drag}>
+    <div className="cpin" data-closing={closing || undefined} onPointerDown={drag}>
       {open ? (
-        <div className="cpin__card cpin__card--open cn-glass">
+        <div key="open" className="cpin__card cpin__card--open cn-glass">
           <div className="cpin__head">
             <span className="cpin__label">{t('pin.color.title')}</span>
             <span className="cpin__swatch" style={{ background: css }} />
@@ -91,7 +99,7 @@ export default function ColorPinView() {
           ))}
         </div>
       ) : (
-        <div className="cpin__card cn-glass">
+        <div key="closed" className="cpin__card cn-glass">
           <button type="button" className="cpin__swatch cpin__swatch--btn" style={{ background: css }} aria-label={t('pin.color.expand')} title={t('pin.color.expand')} onClick={() => toggle(true)} />
           <span className="cpin__value cn-numeric">{hex}</span>
           <button type="button" className="cpin__icon" aria-label={t('pin.color.copy')} title={t('pin.color.copy')} onClick={() => copy(hex)}>

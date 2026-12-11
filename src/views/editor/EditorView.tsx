@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { useEvent } from '@/lib/events';
 import { useElementSize } from '@/lib/hooks';
 import { editor } from '@/lib/ipc';
+import { isReducedMotion, useMotionStore } from '@/lib/motion';
 import { shotUrl } from '@/lib/platform';
 import { useSettings } from '@/lib/settings';
 import { DEFAULT_GROUPS, MID_ACTIONS, TAIL_ACTIONS, type EditorAction, type EditorDoc } from '@/lib/types';
@@ -51,8 +52,12 @@ export default function EditorView() {
   }, [options.watermark]);
   const [ready, setReady] = useState(false);
   const [shown, setShown] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const activeDocIdRef = useRef<string | null>(null);
+  const openGenRef = useRef(0);
   const [busy, setBusy] = useState(false);
-  const [box, setBox] = useState({ width: 800, height: 600 });
+  const [box, setBox] = useState<{ width: number; height: number } | null>(null);
   /** 悬停时的指针；'tool' = 当前工具自己的指针 */
   const [hoverCursor, setHoverCursor] = useState('tool');
   const [view, setView] = useState({ left: 0, top: 0, width: 0, height: 0 });
@@ -60,11 +65,41 @@ export default function EditorView() {
   const committed = useRef<HTMLCanvasElement>(null);
   const drafting = useRef<HTMLCanvasElement>(null);
 
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    };
+  }, []);
+
+  const closeWindow = useCallback(() => {
+    if (closeTimerRef.current !== null) return;
+    setClosing(true);
+    const { config, playbackRate } = useMotionStore.getState();
+    const waitMs = isReducedMotion() ? 80 : Math.min(240, Math.max(100, Math.round((130 * config.previewSpeed) / playbackRate)));
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      void getCurrentWindow().close();
+    }, waitMs);
+  }, []);
+
   const adopt = useCallback((d: EditorDoc | null) => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    // 防止首次打开时 editor.current() 与 editor-open 事件同时投递同一 doc.id，导致二次重置 shown 引发闪烁
+    if (d && activeDocIdRef.current === d.id) {
+      setClosing(false);
+      return;
+    }
+    activeDocIdRef.current = d?.id ?? null;
+    const gen = ++openGenRef.current;
     engine.reset();
     setDoc(d);
     setReady(false);
     setShown(false);
+    setClosing(false);
+    setOpenGroup(null);
     setTool(null);
     if (!d) return;
     engine.setClip({ x: 0, y: 0, width: d.width, height: d.height });
@@ -72,6 +107,10 @@ export default function EditorView() {
       .then((r) => r.blob())
       .then((b) => createImageBitmap(b, { colorSpaceConversion: 'none' }))
       .then((bitmap) => {
+        if (openGenRef.current !== gen) {
+          bitmap.close();
+          return;
+        }
         engine.setBackdrop({ pixels: bitmapSource(bitmap), bitmap });
         setReady(true);
       })
@@ -85,18 +124,34 @@ export default function EditorView() {
 
   // 默认按物理像素 1:1 显示（150% 屏上就是截图时看到的样子），宽了再缩小
   const dpr = window.devicePixelRatio;
-  const ds = doc ? Math.max(dpr, doc.width / Math.max(200, box.width - PAD * 2)) : dpr;
+  const boxW = box?.width ?? 800;
+  const ds = doc ? Math.max(dpr, doc.width / Math.max(200, boxW - PAD * 2)) : dpr;
   engine.scale = dpr;
   const stageW = doc ? doc.width / ds : 0;
   const stageH = doc ? doc.height / ds : 0;
+  const visible = Boolean(doc && shown && box);
+
+  const measureBox = useCallback(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const w = el.clientWidth;
+    const h = el.clientHeight;
+    if (w <= 0 || h <= 0) return;
+    setBox((prev) => (prev && prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+  }, []);
 
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setBox({ width: el.clientWidth, height: el.clientHeight }));
+    measureBox();
+    const ro = new ResizeObserver(measureBox);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [measureBox]);
+
+  useLayoutEffect(() => {
+    measureBox();
+  }, [doc?.id, measureBox]);
 
   /** 画布只覆盖可见区域：滚动时移动画布并重画（超长图整张建画布太费显存）。 */
   const syncView = useCallback(() => {
@@ -105,17 +160,16 @@ export default function EditorView() {
     const offsetX = Math.max(PAD, (el.clientWidth - stageW) / 2);
     const left = Math.max(0, el.scrollLeft - offsetX);
     const top = Math.max(0, el.scrollTop - PAD);
-    const width = Math.min(stageW - left, el.clientWidth);
-    const height = Math.min(stageH - top, el.clientHeight);
-    setView({
-      left,
-      top,
-      width: Math.max(1, width),
-      height: Math.max(1, height),
-    });
+    const width = Math.max(1, Math.min(stageW - left, el.clientWidth));
+    const height = Math.max(1, Math.min(stageH - top, el.clientHeight));
+    setView((prev) =>
+      prev.left === left && prev.top === top && prev.width === width && prev.height === height
+        ? prev
+        : { left, top, width, height },
+    );
   }, [doc, stageW, stageH]);
 
-  useEffect(() => syncView(), [syncView, box]);
+  useLayoutEffect(() => syncView(), [syncView, box]);
 
   useLayoutEffect(() => {
     const c1 = committed.current;
@@ -179,12 +233,12 @@ export default function EditorView() {
       notify.info(t('editor.tooLongSave'));
       void finish('save');
     } else if (await finish('copy')) {
-      void getCurrentWindow().close();
+      closeWindow();
     }
-  }, [doc, finish, t]);
+  }, [doc, finish, closeWindow, t]);
 
   const onAction = (id: ActionId) => {
-    if (id === 'cancel') void getCurrentWindow().close();
+    if (id === 'cancel') closeWindow();
     else if (id === 'done') void done();
     else if (id !== 'longshot' && id !== 'record' && id !== 'undo' && id !== 'qr' && id !== 'table' && id !== 'formula') void finish(id);
   };
@@ -212,7 +266,7 @@ export default function EditorView() {
       if (ctrl && k === 's') return void (e.preventDefault(), finish('save'));
       if (ctrl && k === 'p') return void (e.preventDefault(), finish('pin'));
       if (ctrl && k === 't') return void (e.preventDefault(), finish('translate'));
-      if (ctrl && k === 'w') return void (e.preventDefault(), getCurrentWindow().close());
+      if (ctrl && k === 'w') return void (e.preventDefault(), closeWindow());
       if (!ctrl && !e.altKey) {
         const next = (Object.keys(TOOL_KEYS) as Tool[]).find((x) => TOOL_KEYS[x] === e.key.toUpperCase());
         if (next) {
@@ -223,14 +277,14 @@ export default function EditorView() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [finish, done]);
+  }, [finish, done, closeWindow]);
 
   return (
-    <div className="ed-root">
+    <div className="ed-root" data-closing={closing || undefined}>
       <TitleBar title={doc ? `${t('editor.title')}  ·  ${doc.width} × ${doc.height}` : t('editor.title')} />
       <div className="ed-main">
-        {doc && !shown && (
-          <div className="ed-loading">
+        {doc && (
+          <div className="ed-loading" data-hidden={visible || undefined}>
             <Spinner size={20} />
           </div>
         )}
@@ -238,11 +292,13 @@ export default function EditorView() {
           {doc && (
             <div
               className="ed-stage-wrap"
-              style={{ width: Math.max(stageW + PAD * 2, box.width), minHeight: stageH + PAD * 2 }}
+              style={{ width: Math.max(stageW + PAD * 2, boxW), minHeight: stageH + PAD * 2 }}
             >
               <div
+                key={doc.id}
                 className="ed-stage"
-                data-loading={!shown || undefined}
+                data-loading={!visible ? 'true' : undefined}
+                data-shown={visible || undefined}
                 style={{ width: stageW, height: stageH, cursor: hoverCursor === 'tool' ? toolCursor(tool, options) : hoverCursor }}
                 onPointerDown={(e) => {
                   if (e.button !== 0) return;
@@ -300,7 +356,18 @@ export default function EditorView() {
                   alt=""
                   draggable={false}
                   style={{ width: stageW, height: stageH }}
-                  onLoad={() => setShown(true)}
+                  onLoad={(e) => {
+                    const img = e.currentTarget;
+                    const gen = openGenRef.current;
+                    const reveal = () => {
+                      if (openGenRef.current === gen) setShown(true);
+                    };
+                    if (typeof img.decode === 'function') {
+                      void img.decode().then(reveal, reveal);
+                    } else {
+                      reveal();
+                    }
+                  }}
                   onError={() => setShown(true)}
                 />
                 <canvas
@@ -331,65 +398,68 @@ export default function EditorView() {
             : undefined
         }
       >
-        {openGroup && groups.find((g) => g.id === openGroup) && (
-          <GroupBar
-            style={{ position: 'static' }}
-            group={groups.find((g) => g.id === openGroup)!}
+        <div key={doc?.id ?? 'empty'} className="ed-dock__inner" data-loading={doc && !visible ? 'true' : undefined} data-shown={visible || undefined}>
+          {openGroup && groups.find((g) => g.id === openGroup) && (
+            <GroupBar
+              style={{ position: 'static' }}
+              group={groups.find((g) => g.id === openGroup)!}
+              tool={tool}
+              hidden={editorHidden}
+              onTool={(next) => {
+                if (engine.text) engine.commitText();
+                engine.select(null);
+                setTool(next);
+              }}
+              onAction={onAction}
+              onClose={() => setOpenGroup(null)}
+            />
+          )}
+          {!openGroup && (pickedTool ?? tool) && (
+            <div className="ed-sub-pos" style={{ transform: `translateX(${subShift}px)` }}>
+              <SubToolbar
+                ref={subRef}
+                className="ed-sub"
+                tool={(pickedTool ?? tool)!}
+                options={picked && pickedTool ? engine.optionsOf(picked, options) : options}
+                onSaveTemplate={() => {
+                  const saved = saveTemplate(engine.annotations, engine.scale);
+                  if (!saved) notify.info(t('tools.templateNothing'));
+                  else {
+                    setOptions((o) => ({ ...o, template: { selected: saved.id } }));
+                    notify.success(t('tools.templateSaved'));
+                  }
+                  return !!saved;
+                }}
+                onChange={(o) => {
+                  if (picked && pickedTool) engine.applyOptions(o);
+                  setOptions(o);
+                }}
+              />
+            </div>
+          )}
+          <Toolbar
+            ref={barRef}
+            className={cfg?.toolbarStyle === 'frosted' ? 'an-toolbar--frosted' : undefined}
             tool={tool}
-            hidden={editorHidden}
             onTool={(next) => {
               if (engine.text) engine.commitText();
               engine.select(null);
               setTool(next);
             }}
+            canUndo={engine.canUndo}
+            onUndo={() => engine.undo()}
+            // 顺序跟截图工具条用同一份设置；这里没有长截图和 GIF
+            tools={cfg?.toolbarTools}
+            hidden={editorHidden}
+            groups={groups}
+            openGroup={openGroup}
+            onGroup={setOpenGroup}
+            actions={[cfg?.toolbarActions?.length ? cfg.toolbarActions : MID_ACTIONS, cfg?.toolbarOrder?.length ? cfg.toolbarOrder : TAIL_ACTIONS]}
             onAction={onAction}
-            onClose={() => setOpenGroup(null)}
+            disabledTools={{ mosaic: !ready }}
+            disabledActions={{ done: busy, save: busy }}
           />
-        )}
-        {!openGroup && (pickedTool ?? tool) && (
-          <SubToolbar
-            ref={subRef}
-            style={{ transform: `translateX(${subShift}px)` }}
-            className="ed-sub"
-            tool={(pickedTool ?? tool)!}
-            options={picked && pickedTool ? engine.optionsOf(picked, options) : options}
-            onSaveTemplate={() => {
-              const saved = saveTemplate(engine.annotations, engine.scale);
-              if (!saved) notify.info(t('tools.templateNothing'));
-              else {
-                setOptions((o) => ({ ...o, template: { selected: saved.id } }));
-                notify.success(t('tools.templateSaved'));
-              }
-              return !!saved;
-            }}
-            onChange={(o) => {
-              if (picked && pickedTool) engine.applyOptions(o);
-              setOptions(o);
-            }}
-          />
-        )}
-        <Toolbar
-          ref={barRef}
-          className={cfg?.toolbarStyle === 'frosted' ? 'an-toolbar--frosted' : undefined}
-          tool={tool}
-          onTool={(next) => {
-            if (engine.text) engine.commitText();
-            engine.select(null);
-            setTool(next);
-          }}
-          canUndo={engine.canUndo}
-          onUndo={() => engine.undo()}
-          // 顺序跟截图工具条用同一份设置；这里没有长截图和 GIF
-          tools={cfg?.toolbarTools}
-          hidden={editorHidden}
-          groups={groups}
-          openGroup={openGroup}
-          onGroup={setOpenGroup}
-          actions={[cfg?.toolbarActions?.length ? cfg.toolbarActions : MID_ACTIONS, cfg?.toolbarOrder?.length ? cfg.toolbarOrder : TAIL_ACTIONS]}
-          onAction={onAction}
-          disabledTools={{ mosaic: !ready }}
-          disabledActions={{ done: busy, save: busy }}
-        />
+        </div>
       </footer>
     </div>
   );

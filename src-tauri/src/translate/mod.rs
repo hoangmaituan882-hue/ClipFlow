@@ -92,6 +92,16 @@ pub struct TranslateResult {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TranslateProbeResult {
+    pub provider: String,
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub sample: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProviderInfo {
     pub id: String,
     pub name: String,
@@ -273,6 +283,151 @@ fn cache_key(text: &str, to: &str, provider: &str) -> String {
     format!("{hex}:{to}:{provider}")
 }
 
+async fn dispatch_provider(
+    app: &AppHandle,
+    settings: &crate::settings::TranslateSettings,
+    http: &reqwest::Client,
+    provider: &str,
+    text: &str,
+    from: Option<&str>,
+    detected: &str,
+    to: &str,
+) -> AppResult<providers::Output> {
+    let ctx = Ctx {
+        client: http,
+        text,
+        from,
+        to,
+    };
+    match provider {
+        "bing" => providers::bing(&ctx).await,
+        "transmart" => providers::transmart(&ctx, detected).await,
+        "youdao" => providers::youdao(&ctx).await,
+        "indextranslate" => {
+            // 35B MoE 大模型翻译长段可能需要 5~15 秒，不用 5 秒超时的短连接客户端
+            let ai_http = crate::net::client(app, crate::net::Purpose::Ai);
+            let ai_ctx = Ctx {
+                client: &ai_http,
+                text,
+                from,
+                to,
+            };
+            providers::index_translate(&ai_ctx).await
+        }
+        "google" => providers::google(&ctx).await,
+        "deepl" => match secret(app, SECRET_DEEPL) {
+            Some(k) => providers::deepl(&ctx, &k).await,
+            None => Err(AppError::msg("未填写 DeepL 密钥")),
+        },
+        "openai" => match secret(app, SECRET_OPENAI) {
+            Some(k) => {
+                providers::openai(
+                    &ctx,
+                    &settings.custom_base_url,
+                    &settings.custom_model,
+                    &k,
+                    "",
+                )
+                .await
+            }
+            None => Err(AppError::msg("未填写 AI 接口密钥")),
+        },
+        id @ ("baidu" | "caiyun" | "niutrans" | "azure" | "tencentcloud" | "volcengine") => {
+            let get = |name: &str| field(app, id, name);
+            let missing = more::builtin(id)
+                .is_some_and(|b| b.fields.iter().any(|f| f.required && get(f.key).is_empty()));
+            if missing {
+                Err(AppError::msg("这个翻译源的密钥还没填全"))
+            } else {
+                match id {
+                    "baidu" => more::baidu(&ctx, &get("appid"), &get("key")).await,
+                    "caiyun" => more::caiyun(&ctx, &get("token")).await,
+                    "niutrans" => more::niutrans(&ctx, &get("apikey")).await,
+                    "azure" => more::azure(&ctx, &get("key"), &get("region")).await,
+                    "tencentcloud" => {
+                        more::tencent_cloud(
+                            &ctx,
+                            &get("secretId"),
+                            &get("secretKey"),
+                            &get("region"),
+                        )
+                        .await
+                    }
+                    _ => more::volcengine(&ctx, &get("accessKey"), &get("secretKey")).await,
+                }
+            }
+        }
+        other => match settings.custom.iter().find(|c| c.id == other) {
+            Some(c) => {
+                let key = field(app, &c.id, "key");
+                match c.kind.as_str() {
+                    "ai" => providers::openai(&ctx, &c.url, &c.model, &key, &c.prompt).await,
+                    "deeplx" => more::deeplx(&ctx, &c.url, &key).await,
+                    _ => {
+                        more::http_template(&ctx, &c.url, &c.headers, &c.body, &c.path, &key).await
+                    }
+                }
+            }
+            None => Err(AppError::msg(format!("未知翻译源 {other}"))),
+        },
+    }
+}
+
+/// 翻译源真实网络延迟检测：跳过 3 秒免费源限流等待与缓存，精确计时一次真实请求，且不污染降级黑名单。
+pub async fn probe(app: &AppHandle, provider: String) -> TranslateProbeResult {
+    let (settings, offline) = {
+        let st = state(app);
+        let s = st.settings.read();
+        (s.translate.clone(), s.general.offline_mode)
+    };
+    if offline {
+        return TranslateProbeResult {
+            provider,
+            ok: false,
+            latency_ms: 0,
+            sample: None,
+            error: Some("已开启离线模式".into()),
+        };
+    }
+    let http = crate::net::client(app, crate::net::Purpose::Translate);
+    let started = Instant::now();
+    let res = dispatch_provider(
+        app,
+        &settings,
+        &http,
+        &provider,
+        "Hello, world.",
+        Some("en"),
+        "en",
+        "zh",
+    )
+    .await;
+    let latency_ms = started.elapsed().as_millis() as u64;
+    match res {
+        Ok(out) if !out.text.trim().is_empty() => TranslateProbeResult {
+            provider,
+            ok: true,
+            latency_ms,
+            sample: Some(out.text.trim().chars().take(48).collect()),
+            error: None,
+        },
+        Ok(_) => TranslateProbeResult {
+            provider,
+            ok: false,
+            latency_ms,
+            sample: None,
+            error: Some("翻译结果为空".into()),
+        },
+        Err(err) => TranslateProbeResult {
+            provider,
+            ok: false,
+            latency_ms,
+            sample: None,
+            error: Some(err.to_string()),
+        },
+    }
+}
+
 pub async fn translate(app: &AppHandle, req: TranslateRequest) -> AppResult<TranslateResult> {
     let text = req.text.trim();
     if text.is_empty() {
@@ -328,85 +483,17 @@ pub async fn translate(app: &AppHandle, req: TranslateRequest) -> AppResult<Tran
         if is_free(&provider) {
             throttle(app, &provider).await;
         }
-        let ctx = Ctx {
-            client: &http,
-            text: &text,
-            from: from.as_deref(),
-            to: &to,
-        };
-        let result = match provider.as_str() {
-            "bing" => providers::bing(&ctx).await,
-            "transmart" => providers::transmart(&ctx, &detected).await,
-            "youdao" => providers::youdao(&ctx).await,
-            "indextranslate" => {
-                // 35B MoE 大模型翻译长段可能需要 5~15 秒，不用 5 秒超时的短连接客户端
-                let ai_http = crate::net::client(app, crate::net::Purpose::Ai);
-                let ai_ctx = Ctx {
-                    client: &ai_http,
-                    text: &text,
-                    from: from.as_deref(),
-                    to: &to,
-                };
-                providers::index_translate(&ai_ctx).await
-            }
-            "google" => providers::google(&ctx).await,
-            "deepl" => match secret(app, SECRET_DEEPL) {
-                Some(k) => providers::deepl(&ctx, &k).await,
-                None => Err(AppError::msg("未填写 DeepL 密钥")),
-            },
-            "openai" => match secret(app, SECRET_OPENAI) {
-                Some(k) => {
-                    providers::openai(
-                        &ctx,
-                        &settings.custom_base_url,
-                        &settings.custom_model,
-                        &k,
-                        "",
-                    )
-                    .await
-                }
-                None => Err(AppError::msg("未填写 AI 接口密钥")),
-            },
-            id @ ("baidu" | "caiyun" | "niutrans" | "azure" | "tencentcloud" | "volcengine") => {
-                let get = |name: &str| field(app, id, name);
-                let missing = more::builtin(id)
-                    .is_some_and(|b| b.fields.iter().any(|f| f.required && get(f.key).is_empty()));
-                if missing {
-                    Err(AppError::msg("这个翻译源的密钥还没填全"))
-                } else {
-                    match id {
-                        "baidu" => more::baidu(&ctx, &get("appid"), &get("key")).await,
-                        "caiyun" => more::caiyun(&ctx, &get("token")).await,
-                        "niutrans" => more::niutrans(&ctx, &get("apikey")).await,
-                        "azure" => more::azure(&ctx, &get("key"), &get("region")).await,
-                        "tencentcloud" => {
-                            more::tencent_cloud(
-                                &ctx,
-                                &get("secretId"),
-                                &get("secretKey"),
-                                &get("region"),
-                            )
-                            .await
-                        }
-                        _ => more::volcengine(&ctx, &get("accessKey"), &get("secretKey")).await,
-                    }
-                }
-            }
-            other => match settings.custom.iter().find(|c| c.id == other) {
-                Some(c) => {
-                    let key = field(app, &c.id, "key");
-                    match c.kind.as_str() {
-                        "ai" => providers::openai(&ctx, &c.url, &c.model, &key, &c.prompt).await,
-                        "deeplx" => more::deeplx(&ctx, &c.url, &key).await,
-                        _ => {
-                            more::http_template(&ctx, &c.url, &c.headers, &c.body, &c.path, &key)
-                                .await
-                        }
-                    }
-                }
-                None => Err(AppError::msg(format!("未知翻译源 {other}"))),
-            },
-        };
+        let result = dispatch_provider(
+            app,
+            &settings,
+            &http,
+            &provider,
+            &text,
+            from.as_deref(),
+            &detected,
+            &to,
+        )
+        .await;
         match result {
             Ok(out) if !out.text.trim().is_empty() => {
                 let value = TranslateResult {

@@ -478,6 +478,9 @@ fn create_toast(app: &AppHandle) {
 /// 屏幕右下角的轻提示（规格 06 §4.7）。不是系统通知：系统通知有延迟还会进通知中心。
 pub fn toast(app: &AppHandle, kind: &'static str, message: impl Into<String>) {
     let message = crate::i18n::text(message.into());
+    if crate::island::try_notice(app, kind, &message) {
+        return;
+    }
     let app = app.clone();
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {

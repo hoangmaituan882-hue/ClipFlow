@@ -37,8 +37,8 @@ html[data-view='clipboard'] body {
   background: var(--cn-glass-bg-chrome);
   box-shadow: var(--panel-shadow), 0 0 0 0.5px var(--cn-separator);
   transition:
-    transform 280ms var(--cn-ease-sheet),
-    opacity 200ms var(--cn-ease-out);
+    transform var(--cn-m-sheet-dur) var(--cn-m-ease-out),
+    opacity var(--cn-m-tab-op-dur) ease-out;
 }
 [data-theme='light'] .panel {
   background: rgba(246, 246, 248, 0.975);
@@ -48,8 +48,8 @@ html[data-view='clipboard'] body {
 }
 .panel-root--bottom[data-visible='false'] .panel {
   transform: translateY(105%);
-  transition-duration: 200ms;
-  transition-timing-function: var(--cn-ease-in);
+  transition-duration: var(--cn-m-sheet-exit-dur);
+  transition-timing-function: var(--cn-m-ease-exit);
 }
 .panel-root--vertical .panel {
   transform-origin: top left;
@@ -61,7 +61,8 @@ html[data-view='clipboard'] body {
 .panel-root--vertical[data-visible='false'] .panel {
   transform: scale(0.96);
   opacity: 0;
-  transition-duration: 130ms;
+  transition-duration: var(--cn-m-sheet-exit-dur);
+  transition-timing-function: var(--cn-m-ease-exit);
 }
 
 /* 贴边：直角、紧贴屏幕底部，只在上沿投一点阴影（上面只有 8px 透明边，同样要装得下） */
@@ -473,19 +474,25 @@ html[data-snapshot][data-theme='dark'] .panel-root--blur .panel {
   pointer-events: none;
 }
 .panel-root--fx.panel-root--entering[data-visible='true'] .panel__cell {
-  animation: card-enter 340ms var(--cn-ease-out) both;
-  animation-delay: var(--enter-delay, 0ms);
+  animation:
+    card-enter var(--cn-m-list-dur) var(--cn-m-ease-out) backwards,
+    cn-fade-in var(--cn-m-list-op-dur) ease-out backwards;
+  animation-delay: min(var(--enter-delay, 0ms), calc(8 * var(--cn-m-list-stagger)));
 }
-/* 只动透明度和缩放：位置由虚拟列表的 transform 管，不能动 */
+/* 只动独立 translate 和 scale：位置由虚拟列表的 transform 管，不能动 */
 @keyframes card-enter {
   from {
-    opacity: 0;
-    scale: 0.94;
+    translate: 0 var(--cn-m-list-offset);
+    scale: 0.96;
   }
-  to {
-    opacity: 1;
-    scale: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel-root--fx.panel-root--entering[data-visible='true'] .panel__cell {
+    animation: cn-fade-in 120ms ease-out both;
   }
+}
+[data-reduced-motion='true'] .panel-root--fx.panel-root--entering[data-visible='true'] .panel__cell {
+  animation: cn-fade-in 120ms ease-out both;
 }
 /* 智能推荐挑中的：一圈暖色描边，左下角一个"✨ 推荐" */
 .clip-card--suggested,
@@ -1564,7 +1571,7 @@ html:not([data-platform='mac']) .clip-card__appicon {
 .clip-card__url {
   font: var(--cn-text-footnote);
   color: var(--cn-label-tertiary);
-  word-break: break-all;
+  overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -1766,7 +1773,8 @@ html[data-drag-snap] .clip-card:active {
 .panel__preview-trans {
   min-width: 260px;
   max-height: 230px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   white-space: pre-wrap;
   word-break: break-word;
   font: var(--cn-text-body);

@@ -11,16 +11,29 @@ html[data-view='clip-peek'] body {
   overflow: hidden;
   background: var(--cn-bg-elevated);
   box-shadow: inset 0 0 0 0.5px var(--cn-separator);
-  animation: peek-in 140ms var(--cn-ease-out);
+  transform-origin: bottom center;
+  animation:
+    peek-in-tf var(--cn-m-tooltip-dur) var(--cn-m-ease-out) both,
+    cn-fade-in var(--cn-m-tooltip-op-dur) ease-out both;
 }
 .peek:empty {
   display: none;
 }
-@keyframes peek-in {
+@keyframes peek-in-tf {
   from {
-    opacity: 0;
-    transform: translateY(6px) scale(0.98);
+    transform: translate3d(0, var(--cn-m-tooltip-offset), 0) scale(var(--cn-m-tooltip-scale));
   }
+  to {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .peek {
+    animation: cn-fade-in 100ms ease-out both;
+  }
+}
+[data-reduced-motion='true'] .peek {
+  animation: cn-fade-in 100ms ease-out both;
 }
 .peek--image {
   background: repeating-conic-gradient(var(--cn-fill-quaternary) 0% 25%, transparent 0% 50%) 50% / 14px 14px, var(--cn-bg-elevated);
@@ -55,7 +68,7 @@ html[data-view='clip-peek'] body {
   gap: 8px;
   align-items: flex-start;
   color: var(--cn-accent);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 .peek__color {
   height: 100%;

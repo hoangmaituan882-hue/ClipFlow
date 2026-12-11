@@ -3,7 +3,9 @@
 use tauri::AppHandle;
 
 use crate::error::AppResult;
-use crate::translate::{self, detect, selection, ProviderInfo, TranslateRequest, TranslateResult};
+use crate::translate::{
+    self, detect, selection, ProviderInfo, TranslateProbeResult, TranslateRequest, TranslateResult,
+};
 
 #[tauri::command]
 pub async fn translate_text(
@@ -16,6 +18,14 @@ pub async fn translate_text(
 #[tauri::command]
 pub async fn translate_providers(app: AppHandle) -> AppResult<Vec<ProviderInfo>> {
     Ok(translate::list_providers(&app))
+}
+
+#[tauri::command]
+pub async fn translate_probe(
+    app: AppHandle,
+    provider: String,
+) -> AppResult<TranslateProbeResult> {
+    Ok(translate::probe(&app, provider).await)
 }
 
 #[tauri::command]

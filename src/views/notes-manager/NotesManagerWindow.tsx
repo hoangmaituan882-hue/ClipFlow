@@ -34,21 +34,21 @@ export default function NotesManagerWindow() {
           <button
             type="button"
             className="hmn-traffic__btn hmn-traffic__btn--close"
-            title={t('notes.close')}
+            data-tip={t('notes.close')}
             aria-label={t('notes.close')}
             onClick={() => void win.close()}
           />
           <button
             type="button"
             className="hmn-traffic__btn hmn-traffic__btn--min"
-            title={t('window.minimize')}
+            data-tip={t('window.minimize')}
             aria-label={t('window.minimize')}
             onClick={() => void win.minimize()}
           />
           <button
             type="button"
             className="hmn-traffic__btn hmn-traffic__btn--max"
-            title={t('window.maximize')}
+            data-tip={t('window.maximize')}
             aria-label={t('window.maximize')}
             onClick={() => void win.toggleMaximize()}
           />

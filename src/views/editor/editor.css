@@ -7,7 +7,8 @@
   position: relative;
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   background: repeating-conic-gradient(var(--cn-fill-quaternary) 0% 25%, transparent 0% 50%) 50% / 16px 16px;
   box-shadow: inset 0 0.5px 0 var(--cn-separator), inset 0 -0.5px 0 var(--cn-separator);
 }
@@ -20,7 +21,26 @@
   position: relative;
   flex: none;
   box-shadow: 0 2px 16px rgba(0, 0, 0, 0.2), 0 0 0 0.5px var(--cn-separator);
-  background: #fff;
+  background: transparent;
+  transform-origin: center center;
+}
+.ed-stage[data-loading='true'] {
+  opacity: 0;
+  pointer-events: none;
+}
+.ed-stage[data-shown='true'] {
+  /* macOS 预览窗式落位：零过冲减速（不触发滚动条与 ResizeObserver 抖动），透明度前半程先显清 */
+  animation:
+    ed-stage-in calc(var(--cn-m-preview-dur, 540ms) * 0.48) var(--cn-m-ease-out) backwards,
+    cn-fade-in var(--cn-m-preview-op-dur, 110ms) ease-out backwards;
+}
+@keyframes ed-stage-in {
+  from {
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
+  to {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
 }
 .ed-stage img {
   display: block;
@@ -43,13 +63,45 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
   padding: 10px 12px 12px;
   flex: none;
+}
+.ed-dock__inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.ed-dock__inner[data-loading='true'] {
+  opacity: 0;
+  pointer-events: none;
+}
+/* 原则 1e / 2d：画布主体领先，底部标注工具条滞后 ~55ms 从下轻抬跟进 */
+.ed-dock__inner[data-shown='true'] {
+  animation:
+    ed-dock-in var(--cn-m-toolbar-dur, 240ms) var(--cn-m-ease-out) 55ms backwards,
+    cn-fade-in var(--cn-m-toolbar-op-dur, 140ms) ease-out 55ms backwards;
+}
+@keyframes ed-dock-in {
+  from {
+    transform: translate3d(0, 12px, 0) scale(0.96);
+  }
+  to {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+.ed-sub-pos {
+  display: flex;
+  justify-content: center;
+  transition: transform 180ms var(--cn-m-ease-out);
 }
 .ed-dock .an-toolbar,
 .ed-dock .an-subtoolbar {
   position: static;
+}
+/* 在编辑器里让内层工具条不重复叠加第二次浮条动画，由 .ed-dock__inner 统一编排；切出二级条仍保留 2e 展开 */
+.ed-dock .an-toolbar {
+  animation: none;
 }
 [data-glass='on'] .ed-dock .an-toolbar,
 [data-glass='on'] .ed-dock .an-subtoolbar {
@@ -69,14 +121,54 @@
   display: grid;
   place-items: center;
   pointer-events: none;
+  opacity: 0;
+  /* 本地图片通常 <35ms 解码完成；延迟 150ms 再显现加载圈，避免每次打开闪一下转圈图标 */
+  animation: cn-fade-in 160ms ease-out 150ms forwards;
 }
-.ed-stage[data-loading] {
-  background: transparent;
-  box-shadow: none;
-}
-.ed-stage[data-loading] img {
+.ed-loading[data-hidden='true'] {
+  animation: none;
   opacity: 0;
 }
-.ed-stage img {
-  transition: opacity 160ms var(--cn-ease-out, ease-out);
+/* 退出动效：比入场更短且无回弹（原则 1c） */
+.ed-root[data-closing='true'] .ed-stage {
+  animation: none;
+  opacity: 0;
+  transform: translate3d(0, 6px, 0) scale(0.95);
+  transition:
+    transform 130ms var(--cn-m-ease-exit, ease-in),
+    opacity 110ms ease-in;
+}
+.ed-root[data-closing='true'] .ed-dock__inner {
+  animation: none;
+  opacity: 0;
+  transform: translate3d(0, 8px, 0) scale(0.97);
+  transition:
+    transform 120ms var(--cn-m-ease-exit, ease-in),
+    opacity 100ms ease-in;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ed-stage[data-shown='true'],
+  .ed-dock__inner[data-shown='true'] {
+    animation: cn-fade-in 120ms ease-out backwards;
+  }
+  .ed-root[data-closing='true'] .ed-stage,
+  .ed-root[data-closing='true'] .ed-dock__inner {
+    transform: none;
+    transition: opacity 80ms ease-in;
+  }
+  .ed-sub-pos {
+    transition: none;
+  }
+}
+[data-reduced-motion='true'] .ed-stage[data-shown='true'],
+[data-reduced-motion='true'] .ed-dock__inner[data-shown='true'] {
+  animation: cn-fade-in 120ms ease-out backwards;
+}
+[data-reduced-motion='true'] .ed-root[data-closing='true'] .ed-stage,
+[data-reduced-motion='true'] .ed-root[data-closing='true'] .ed-dock__inner {
+  transform: none;
+  transition: opacity 80ms ease-in;
+}
+[data-reduced-motion='true'] .ed-sub-pos {
+  transition: none;
 }

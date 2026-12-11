@@ -37,6 +37,8 @@ pub enum HotkeyAction {
     NotesToggleDeck,
     /// 打开最近编辑过的那条便签
     NotesOpenLast,
+    /// 呼出灵动岛悬浮问答 / 速算 / 翻译胶囊
+    IslandAsk,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -65,6 +67,7 @@ impl HotkeyAction {
             "notesNew" => Self::NotesNew,
             "notesToggleDeck" => Self::NotesToggleDeck,
             "notesOpenLast" => Self::NotesOpenLast,
+            "islandAsk" => Self::IslandAsk,
             _ => return None,
         })
     }
@@ -125,6 +128,7 @@ pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
         }
         HotkeyAction::NotesToggleDeck => crate::notes::toggle_deck_enabled(app),
         HotkeyAction::NotesOpenLast => crate::notes::open_last_note(app),
+        HotkeyAction::IslandAsk => crate::island::toggle_ask(app),
     }
 }
 
@@ -161,6 +165,7 @@ pub fn register_all(app: &AppHandle) -> Vec<HotkeyStatus> {
         (HotkeyAction::NotesNew, hk.notes_new),
         (HotkeyAction::NotesToggleDeck, hk.notes_toggle_deck),
         (HotkeyAction::NotesOpenLast, hk.notes_open_last),
+        (HotkeyAction::IslandAsk, hk.island_ask),
     ];
     for (action, accel) in wanted {
         let accel = accel.trim().to_string();

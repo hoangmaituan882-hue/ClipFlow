@@ -5,7 +5,7 @@ type Overrides = { [key: string]: string | Overrides };
 export const macZhCN: Overrides = {
   sync: {
     lan: {
-      note: '第一次打开时 macOS 会询问是否允许 ClipFlow 查找本地网络上的设备（开着系统防火墙的还会问是否接受传入连接），都要允许，其他设备才连得进来。',
+      note: '第一次打开时macOS会询问是否允许ClipFlow查找本地网络上的设备（开着系统防火墙的还会问是否接受传入连接），都要允许，其他设备才连得进来。',
     },
     options: {
       autoWriteDesc: '其他设备刚复制的内容，在本机按 ⌘V 就能粘贴；关掉的话只进历史记录',
@@ -24,11 +24,11 @@ export const macZhCN: Overrides = {
     },
     capture: {
       snapDesc: '拖动选区边缘靠近窗口边界时自动吸附，按住 ⌥ 临时关闭',
-      gifFpsDesc: 'GIF、APNG 动图的帧率（截图后点工具条上的"录制"，⌘G）。帧率越高越流畅，文件也越大；录屏幕操作 10 帧就很顺。最长录 60 秒',
+      gifFpsDesc: 'GIF、APNG动图的帧率（截图后点工具条上的"录制"，⌘G）。帧率越高越流畅，文件也越大；录屏幕操作10帧就很顺。最长录60秒',
     },
     ocr: {
       system: '系统自带识字',
-      rapidMissing: 'macOS 版用系统自带的识字引擎（Vision），完全离线，识别内容不会上传。',
+      rapidMissing: 'macOS版用系统自带的识字引擎（Vision），完全离线，识别内容不会上传。',
     },
     translate: {
       enterKey: '输入密钥（加密保存，主密钥放在钥匙串里）',
@@ -37,10 +37,10 @@ export const macZhCN: Overrides = {
       blurDesc: '面板后面的内容模糊着透出来',
     },
     ai: {
-      note: '提问内容（包括选中的文字、截图）会发给你配置的 AI 服务。密钥加密保存在本机，主密钥放在钥匙串里。',
+      note: '提问内容（包括选中的文字、截图）会发给你配置的AI服务。密钥加密保存在本机，主密钥放在钥匙串里。',
     },
     network: {
-      note: '翻译和 AI 对话会联网。系统代理会读取 macOS 的代理设置，Clash 等软件开启"系统代理"后自动生效。',
+      note: '翻译和AI对话会联网。系统代理会读取macOS的代理设置，Clash等软件开启"系统代理"后自动生效。',
     },
     clipboard: {
       panelStyle: '面板样式',
@@ -55,8 +55,8 @@ export const macZhCN: Overrides = {
       privacy: '剪贴板历史、截图和识字记录以明文保存在本机数据目录中，不做加密、不上传；翻译密钥加密保存，主密钥放在钥匙串里。',
     },
     record: {
-      deniedDesc: '没有权限：到 系统设置 → 隐私与安全性 里允许 ClipFlow 后再打开',
-      denied: '没有{{name}}权限，到 系统设置 → 隐私与安全性 里允许 ClipFlow 后再打开',
+      deniedDesc: '没有权限：到 系统设置 → 隐私与安全性 里允许ClipFlow后再打开',
+      denied: '没有{{name}}权限，到 系统设置 → 隐私与安全性 里允许ClipFlow后再打开',
     },
   },
 };
@@ -83,7 +83,7 @@ export const macEnUS: Overrides = {
     },
     capture: {
       snapDesc: 'Selection edges snap to window borders. Hold ⌥ to disable',
-      gifFpsDesc: 'Frame rate for GIF and APNG ("Record" on the capture toolbar, ⌘G). Higher is smoother but bigger; 10 fps is smooth enough for screen actions. Up to 60 seconds',
+      gifFpsDesc: 'Frame rate for GIF and APNG ("Record" on the capture toolbar, ⌘G). Higher is smoother but bigger; 10\u00A0fps is smooth enough for screen actions. Up to 60\u00A0seconds',
     },
     ocr: {
       system: 'Built-in OCR',

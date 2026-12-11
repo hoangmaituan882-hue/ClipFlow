@@ -93,6 +93,8 @@ hmac = "0.12"
 xcap = { version = "0.9", features = ["wgc"] }
 windows = { version = "0.62", features = [
   "Win32_Devices_Display",
+  "Win32_Devices_FunctionDiscovery",
+  "Win32_Devices_HumanInterfaceDevice",
   "Win32_Foundation",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
@@ -117,15 +119,21 @@ windows = { version = "0.62", features = [
   "Win32_System_SystemServices",
   "Win32_System_Threading",
   "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
   "Win32_Media_KernelStreaming",
   "Win32_Media_MediaFoundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_NetworkManagement_WiFi",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
+  "Win32_System_Wmi",
   "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
   "Foundation",
   "Foundation_Collections",
@@ -137,12 +145,18 @@ windows = { version = "0.62", features = [
   "Win32_System_WinRT",
   "Win32_System_WinRT_Composition",
   "Globalization",
+  "Devices",
+  "Devices_Bluetooth",
+  "Devices_Enumeration",
+  "Devices_Radios",
   "Graphics_Imaging",
   "Media_Core",
+  "Media_Control",
   "Media_Ocr",
   "Media_Playback",
   "Media_SpeechSynthesis",
   "Storage_Streams",
+  "System_Power",
 ] }
 
 # 二维码 / 条码识别（ZXing 的 Rust 移植，Apache-2.0）：一维码、二维码、Data Matrix、PDF417、Aztec 都认。
@@ -152,8 +166,10 @@ rxing = { version = "0.9", default-features = false, features = ["decoders", "mu
 # WebView2 的控制器：窗口藏起来时告诉它"看不见了"、把内存目标调低（和 wry 用同一个版本，类型才对得上）
 webview2-com = "0.39"
 
-# 毛玻璃背板用到的 Vector2（windows 0.62 把数值类型拆成了单独的包）
+# 毛玻璃背板用到的 Vector2 及事件驱动 COM 回调（windows 0.62 把核心宏、数值类型与集合拆成了独立包，已在依赖树中）
+windows-core = "0.62"
 windows-numerics = "0.3"
+windows-collections = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # 系统框架绑定，版本跟 tao / wry 用的保持一致（都是 MIT / Apache-2.0）
@@ -179,13 +195,15 @@ security-framework = "3"
 aes-gcm = "0.10"
 
 # 调试版也开优化：不开的话抓屏和图像处理慢二三十倍（4K 屏连续抓屏一秒只有 3 帧），
-# `tauri dev` 里长截图、GIF 一滚就跟丢，试不出真实效果。依赖只编一次，开到 3；自己的代码开到 1，
-# 重编还是快的。
+# `tauri dev` 里长截图、GIF 一滚就跟丢，试不出真实效果。依赖只编一次，开到 3 且关掉调试符号（debug = 0）避免 target 膨胀到几十 GB；
+# 自己的代码开到 1 并保留行号表（line-tables-only），报错回溯清晰、链接快且体积精简。
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = 0
 
 [profile.release]
 opt-level = "s"

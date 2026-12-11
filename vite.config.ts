@@ -9,7 +9,12 @@ const root = dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   plugins: [react()],
   resolve: {
-    alias: { '@': resolve(root, 'src') },
+    alias: {
+      '@': resolve(root, 'src'),
+      // 仅按需引入 BudouX 的纯解析器与简体中文模型，避免打包未使用的日/繁/泰模型与 linkedom
+      'budoux-parser': resolve(root, 'node_modules/budoux/module/parser.js'),
+      'budoux-zh-hans': resolve(root, 'node_modules/budoux/module/data/models/zh-hans.js'),
+    },
   },
   clearScreen: false,
   server: {

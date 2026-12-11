@@ -230,7 +230,7 @@ export function NoteFontSettings({ settings, set }: NoteFontSettingsProps) {
                   key={w}
                   type="button"
                   className={`hmn-weight-chip${active ? ' is-active' : ''}`}
-                  title={
+                  data-tip={
                     isRec
                       ? `${w} · ${t(weightNameKey(w))} (${t('settings.notes.weightRecommended')})`
                       : `${w} · ${t(weightNameKey(w))}`

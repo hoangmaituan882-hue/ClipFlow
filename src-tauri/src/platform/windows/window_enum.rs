@@ -157,6 +157,19 @@ pub fn foreground_window() -> Option<WindowHandle> {
     (!h.is_invalid()).then(|| WindowHandle(handle_of(h)))
 }
 
+/// 按进程 PID 查询应用显示名与可执行文件路径（供分轨混音器等非窗口句柄场景复用 PE FileDescription 缓存）。
+pub fn app_info_of_pid(pid: u32) -> Option<AppInfo> {
+    if pid == 0 {
+        return None;
+    }
+    let path = process_path(pid)?;
+    let name = describe_exe(&path);
+    Some(AppInfo {
+        name,
+        exe_path: Some(path),
+    })
+}
+
 /// 窗口所属应用：可执行文件路径 + 文件描述（"微信"、"Google Chrome"）。
 pub fn app_info_of(window: WindowHandle) -> Option<AppInfo> {
     let h = hwnd(window.0);

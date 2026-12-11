@@ -4,9 +4,13 @@
 import './notes-markdown.css';
 
 import { Check } from 'lucide-react';
-import React from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 
 import { system } from '@/lib/ipc';
+import { renderChineseBreaks, zhHeadingProps } from '@/lib/typography';
+
+import { syncCanvasTextAvoidance, type CanvasObstacleBox } from './notePretextWrap';
+import { syncTodoScribbleOverlays } from './noteSketchStrike';
 
 const TODO_RE = /^(\s*)[-*+]\s+\[([ xX])\]\s*(.*)$/;
 const BULLET_RE = /^(\s*)[-*+]\s+(.*)$/;
@@ -94,6 +98,7 @@ export interface NoteMarkdownProps {
   fontSize?: number;
   fontWeight?: number;
   emptyPlaceholder?: string;
+  canvasObstacles?: CanvasObstacleBox[];
   onToggleTodo?: (lineIndex: number) => void;
   onDoubleClick?: () => void;
 }
@@ -104,9 +109,30 @@ export function NoteMarkdown({
   fontSize = 17,
   fontWeight = 400,
   emptyPlaceholder,
+  canvasObstacles,
   onToggleTodo,
   onDoubleClick,
 }: NoteMarkdownProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const sync = () => {
+      syncCanvasTextAvoidance(el, canvasObstacles ?? [], ':scope > *');
+      syncTodoScribbleOverlays(el, null, {
+        rowSelector: '.hmn-md__todo',
+        bodySelector: '.hmn-md__todo-text',
+        isDone: (r) => r.classList.contains('is-done'),
+      });
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [body, canvasObstacles, fontFamily, fontSize, fontWeight]);
+
   if (!body.trim()) {
     return (
       <div
@@ -159,9 +185,16 @@ export function NoteMarkdown({
     const heading = line.match(HEADING_RE);
     if (heading) {
       const level = heading[1]!.length;
+      const rawHeading = heading[2]!;
+      const plainHeading = !INLINE_RE.test(rawHeading);
+      INLINE_RE.lastIndex = 0;
       nodes.push(
-        <div key={`h-${i}`} className={`hmn-md__h hmn-md__h${level}`}>
-          {renderInline(heading[2]!)}
+        <div
+          key={`h-${i}`}
+          className={`hmn-md__h hmn-md__h${level}`}
+          {...(plainHeading ? zhHeadingProps(rawHeading) : {})}
+        >
+          {plainHeading ? renderChineseBreaks(rawHeading) : renderInline(rawHeading)}
         </div>,
       );
       i += 1;
@@ -246,7 +279,7 @@ export function NoteMarkdown({
   }
 
   return (
-    <div className="hmn-md" style={{ fontFamily, fontSize, fontWeight }} onDoubleClick={onDoubleClick}>
+    <div ref={rootRef} className="hmn-md" style={{ fontFamily, fontSize, fontWeight }} onDoubleClick={onDoubleClick}>
       {nodes}
     </div>
   );

@@ -17,8 +17,9 @@ import i18n from '@/i18n';
 import { ai, capture, system } from '@/lib/ipc';
 import { assetUrl, shotUrl } from '@/lib/platform';
 import { useSettings, useSettingsStore } from '@/lib/settings';
+import { ZhHeading } from '@/lib/typography';
 import { THINKING_LEVELS, type ChatImage, type ChatMessage, type ChatTurn, type ThinkingLevel } from '@/lib/types';
-import { Button, EmptyState, IconButton, Select, Slider } from '@/ui/controls';
+import { Button, Collapsible, EmptyState, IconButton, Select, Slider } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
 import { type OrbColor, ORB_COLORS, WaterOrb } from '@/views/clipboard-panel/WaterOrb';
 import '@/views/clipboard-panel/orb.css';
@@ -164,16 +165,16 @@ function Thought({ text, active }: { text: string; active: boolean }) {
   }, [text, active]);
   return (
     <div className={`ai-think${shown ? ' is-open' : ''}${active ? ' is-active' : ''}`}>
-      <button type="button" className="ai-think__head" onClick={() => setOpen(!shown)}>
+      <button type="button" className="ai-think__head" aria-expanded={shown} onClick={() => setOpen(!shown)}>
         <Brain size={13} strokeWidth={1.75} />
         <span>{active ? t('ai.thinkingNow') : t('ai.thought')}</span>
         <ChevronRight size={12} className="ai-think__chev" />
       </button>
-      {shown && (
+      <Collapsible open={shown}>
         <div ref={bodyRef} className="ai-think__body cn-selectable">
           {text}
         </div>
-      )}
+      </Collapsible>
     </div>
   );
 }
@@ -410,7 +411,9 @@ export function AiChat({
   const hero = (
     <div className="ai-hero">
       <WaterOrb color={orb} size={58} interactive />
-      <h2 className="ai-hero__title">{hasContext ? t('ai.heroContext') : t('ai.heroTitle')}</h2>
+      <ZhHeading as="h2" className="ai-hero__title">
+        {hasContext ? t('ai.heroContext') : t('ai.heroTitle')}
+      </ZhHeading>
       <p className="ai-hero__sub">{hasContext ? t('ai.heroContextSub') : t('ai.heroSub')}</p>
       {hasContext && (
         <div className="ai-hero__ctx">

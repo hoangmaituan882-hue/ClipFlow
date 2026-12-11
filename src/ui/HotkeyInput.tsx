@@ -110,7 +110,16 @@ export function HotkeyInput({
       onClick={() => setRecording((r) => !r)}
       onBlur={() => setRecording(false)}
     >
-      {recording ? t('hotkey.recording') : value ? <Kbd keys={value} /> : t('hotkey.none')}
+      {recording ? (
+        <span className="cn-hotkey__rec">
+          <span className="cn-hotkey__dot" aria-hidden="true" />
+          <span>{t('hotkey.recording')}</span>
+        </span>
+      ) : value ? (
+        <Kbd keys={value} />
+      ) : (
+        <span className="cn-hotkey__empty">{t('hotkey.none')}</span>
+      )}
     </button>
   );
 }

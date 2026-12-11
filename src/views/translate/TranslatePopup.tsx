@@ -936,9 +936,17 @@ html[data-view='translate'], html[data-view='translate'] body { background: tran
    桌面，不开毛玻璃时默认不透明；不透明度可在设置里调 */
 /* overflow: clip 而不是 hidden：hidden 的元素还能被滚动（聚焦藏在外面的输入框时浏览器会自动滚），一滚整块内容就跳 */
 .pop-shell { position: relative; flex: 1; min-width: 0; display: flex; border-radius: var(--pop-radius); overflow: clip;
-             box-shadow: 0 4px 12px rgba(0,0,0,0.22), 0 0 0 0.5px rgba(0,0,0,0.28); animation: cn-pop-in 160ms var(--cn-ease-out);
+             box-shadow: 0 4px 12px rgba(0,0,0,0.22), 0 0 0 0.5px rgba(0,0,0,0.28);
+             transform-origin: center center;
+             animation:
+               pop-shell-tf var(--cn-m-panel-dur) var(--cn-m-panel-curve) backwards,
+               cn-fade-in var(--cn-m-panel-op-dur) ease-out backwards;
              --pop-hi: rgba(252,252,254,var(--pop-alpha)); --pop-lo: rgba(236,236,241,var(--pop-alpha));
              --r: min(var(--pop-radius), 16px); }
+@keyframes pop-shell-tf {
+  from { transform: translate3d(0, var(--cn-m-panel-offset), 0) scale(var(--cn-m-panel-scale)); }
+  to { transform: translate3d(0, 0, 0) scale(1); }
+}
 [data-theme='dark'] .pop-shell { --pop-hi: rgba(46,46,48,var(--pop-alpha)); --pop-lo: rgba(30,30,32,var(--pop-alpha)); }
 /* 毛玻璃：系统亚克力在窗口背后，圆角和阴影都是系统的，这里只铺一层半透明的色调 */
 /* 毛玻璃：系统模糊背板挂在窗口最底下、按同样的圆角裁好（Rust 的 set_glass），
@@ -1072,11 +1080,37 @@ html[data-snapshot] .pop-shell.is-blur, html[data-snapshot] .pop-shell.is-blur *
 .pop-pane--translate .tr-card:hover .tr-card__tools,
 .pop-pane--translate .tr-card__tools:focus-within,
 .pop-pane--translate .tr-card__tools:has(.tr-card__copied) { opacity: 1; }
-.pop-ask { animation: tr-card-in 320ms var(--cn-ease-out) 120ms both; transition: box-shadow 160ms var(--cn-ease-out), transform 160ms var(--cn-ease-out); }
+.pop-ask { animation: tr-card-in 320ms var(--cn-m-ease-out) 120ms backwards; transition: box-shadow 160ms var(--cn-m-ease-out), transform 160ms var(--cn-m-ease-out); }
 .pop-ask:focus-within { transform: translateY(-1px); }
-/* 开了毛玻璃的面板也要有出场：系统的背板没法跟着缩放，只让里面的内容淡入 */
-.pop-shell.is-blur > .pop-pane--translate { animation: pop-fade-in 180ms var(--cn-ease-out); }
+/* 开了毛玻璃的面板也要有出场：系统的背板没法跟着缩放，只让里面的内容按 2c 透明度先导节奏淡入 */
+.pop-shell.is-blur > .pop-pane--translate { animation: pop-fade-in var(--cn-m-panel-op-dur) ease-out both; }
 @keyframes pop-fade-in { from { opacity: 0; } }
+/* 2j 侧栏/抽屉展开时，容器先到，AI 内部内容延后 --cn-m-tab-lag 滑入 */
+.pop-pane--ai > .pop-inner {
+  animation:
+    pop-ai-side-in var(--cn-m-tab-dur) var(--cn-m-ease-out) var(--cn-m-tab-lag) both,
+    cn-fade-in var(--cn-m-tab-op-dur) ease-out var(--cn-m-tab-lag) both;
+}
+.pop-drawer > .pop-inner {
+  animation:
+    pop-ai-drawer-in var(--cn-m-tab-dur) var(--cn-m-ease-out) var(--cn-m-tab-lag) both,
+    cn-fade-in var(--cn-m-tab-op-dur) ease-out var(--cn-m-tab-lag) both;
+}
+@keyframes pop-ai-side-in {
+  from { transform: translate3d(var(--cn-m-tab-offset), 0, 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
+@keyframes pop-ai-drawer-in {
+  from { transform: translate3d(0, var(--cn-m-tab-offset), 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pop-shell { animation: cn-fade-in 120ms ease-out both; }
+  .pop-pane--ai > .pop-inner, .pop-drawer > .pop-inner { animation: cn-fade-in 120ms ease-out both; }
+}
+[data-reduced-motion='true'] .pop-shell { animation: cn-fade-in 120ms ease-out both; }
+[data-reduced-motion='true'] .pop-pane--ai > .pop-inner,
+[data-reduced-motion='true'] .pop-drawer > .pop-inner { animation: cn-fade-in 120ms ease-out both; }
 .pop-ask { flex: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px 0 11px; pointer-events: auto;
            border-radius: 16px; background: rgba(255,255,255,0.94); color: var(--cn-accent);
            -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);

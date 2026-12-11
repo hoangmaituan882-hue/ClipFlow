@@ -10,9 +10,12 @@ import { invoke } from '@tauri-apps/api/core';
 
 import { setLanguage } from '@/i18n';
 import { reportError } from '@/lib/ipc';
+import { initMotionSync } from '@/lib/motion';
 import { isMac, loadDataDir, modKey, windowLabel } from '@/lib/platform';
 import { initSettingsSync, useSettingsStore } from '@/lib/settings';
 import { initTheme } from '@/lib/theme';
+import { GlobalTooltip } from '@/ui/GlobalTooltip';
+import { MotionTuningPanel } from '@/ui/MotionTuningPanel';
 import { DialogHost, Toaster, TooltipProvider } from '@/ui/overlays';
 
 type ViewModule = { default: ComponentType };
@@ -37,6 +40,7 @@ const views: [match: (label: string) => boolean, name: string, load: () => Promi
   [(l) => l === 'notes-deck', 'notes-deck', () => import('@/views/notes-deck/NotesDeckView')],
   [(l) => l.startsWith('notes-editor-'), 'notes-editor', () => import('@/views/notes-editor/NoteEditorView')],
   [(l) => l === 'notes-manager', 'notes-manager', () => import('@/views/notes-manager/NotesManagerWindow')],
+  [(l) => l === 'island', 'island', () => import('@/views/island/IslandView')],
   [() => true, 'main', () => import('@/views/main/MainView')],
 ];
 
@@ -106,6 +110,7 @@ async function boot() {
   document.documentElement.dataset.platform = isMac ? 'mac' : 'win';
   lockBrowserDefaults();
   initSettingsSync();
+  initMotionSync();
 
   const [mod, settings] = await Promise.all([
     load(),
@@ -123,14 +128,23 @@ async function boot() {
   const container = document.getElementById('root');
   if (!container) throw new Error('missing #root');
 
+  const recedable = ['main', 'notes-editor', 'notes-manager', 'ocr', 'ai', 'editor', 'recedit', 'translate'].includes(name);
   const tree = (
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
-          <View />
+          {recedable ? (
+            <div className="cn-recede-root" style={{ height: '100%' }}>
+              <View />
+            </div>
+          ) : (
+            <View />
+          )}
           <ReadySignal />
           <DialogHost />
           <Toaster />
+          <GlobalTooltip />
+          {name === 'main' && <MotionTuningPanel />}
         </TooltipProvider>
       </QueryClientProvider>
     </ErrorBoundary>

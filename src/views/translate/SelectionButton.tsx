@@ -93,7 +93,10 @@ export function GlassDot({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liquid, backdrop, size, paramsKey]);
   // 自定义：淡色、高光按滑块（深色底上淡色是黑的，浓一点才看得出）
-  const vars: Record<string, string> = {};
+  // 显式锁定 1:1 逻辑直径，永不因窗口短暂未缩放完或系统最小宽度约束被拉扁成椭圆
+  const vars: Record<string, string> = {
+    '--selbtn-size': `${size}px`,
+  };
   if (custom) {
     const a = custom.tint / 100;
     vars['--tint'] = tone === 'dark' ? `rgba(20, 20, 26, ${Math.min(1, a * 1.6).toFixed(3)})` : `rgba(255, 255, 255, ${a.toFixed(3)})`;
@@ -113,7 +116,14 @@ export function GlassDot({
   if (style === 'dot') {
     const pip = size;
     return (
-      <div key={replay} className="selbtn selbtn--dot" data-style="dot" title={title} onPointerDown={onPointerDown}>
+      <div
+        key={replay}
+        className="selbtn selbtn--dot"
+        data-style="dot"
+        title={title}
+        style={vars as React.CSSProperties}
+        onPointerDown={onPointerDown}
+      >
         <i
           className="selbtn__pip"
           data-border={plainDot?.border === false ? undefined : 'yes'}
@@ -150,19 +160,22 @@ export function GlassDot({
 export function GlassDotStyles() {
   return (
     <style>{`
-        /* 圆点比窗口小一圈（四周各 12px，和 Rust 的 BUTTON_INSET 一致），留给投影和悬停放大。
-           投影最远到 3 + 8 = 11px，整个落在这圈留边里；超出去的会被窗口的边切成一条直线 */
+        /* 圆点锁定严格 1:1 正圆直径（四周各 12px 留边给投影和悬停放大，和 Rust 的 BUTTON_INSET 一致）。
+           绝不依赖 100% 视口宽高推算，彻底杜绝窗口尺寸过渡帧或系统最小宽度导致小球拉扁变形 */
         .selbtn {
           --tint: rgba(255, 255, 255, 0.3);
           --hi: 0.95; --glow: 0.6; --rim: 0.9; --edge: rgba(0, 0, 0, 0.16); --drop: 0.18;
-          position: relative; isolation: isolate; overflow: hidden;
-          width: calc(100% - 24px); height: calc(100% - 24px); border-radius: 50%;
+          position: relative; isolation: isolate; overflow: hidden; flex: none;
+          width: var(--selbtn-size, 28px); height: var(--selbtn-size, 28px);
+          aspect-ratio: 1 / 1; border-radius: 50%;
           display: grid; place-items: center;
           color: rgba(50, 50, 56, 0.82);
           box-shadow: 0 0 0 var(--edge-w, 0.5px) var(--edge), 0 1px 2px rgba(0, 0, 0, calc(var(--drop) * 0.8)), 0 3px 8px rgba(0, 0, 0, var(--drop));
           transition: color 140ms var(--cn-ease-out), transform 160ms var(--cn-ease-out);
-          /* 出场要快：选完字眼睛就在找它 */
-          animation: selbtn-in 140ms var(--cn-ease-out);
+          /* 出场要快且无过冲（2e 选区悬浮入口：100ms 透明度先导 + 160ms 轻落；backwards 释放悬停放大） */
+          animation:
+            selbtn-in-tf var(--cn-m-toolbar-settle-dur) ease backwards,
+            cn-fade-in 100ms ease-out backwards;
         }
         .selbtn > svg { position: relative; z-index: 2; }
         /* 液态玻璃：图标再描一圈和它反色的柔光，压在什么画面上都认得出 */
@@ -227,7 +240,13 @@ export function GlassDotStyles() {
         }
         .selbtn__pip[data-border='yes'] { box-shadow: 0 0 0 2px #fff, 0 1px 4px rgba(0, 0, 0, 0.4); }
         .selbtn--dot:hover .selbtn__pip { transform: scale(1.2); }
-        @keyframes selbtn-in { from { opacity: 0; transform: scale(0.7); } }
+        @keyframes selbtn-in-tf {
+          from { transform: translate3d(0, -3px, 0) scale(0.92); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .selbtn { animation: cn-fade-in 100ms ease-out backwards; }
+        }
+        [data-reduced-motion='true'] .selbtn { animation: cn-fade-in 100ms ease-out backwards; }
 
     `}</style>
   );
@@ -236,9 +255,11 @@ export function GlassDotStyles() {
 export default function SelectionButton() {
   const { t } = useTranslation();
   const settings = useSettings();
-  const [shown, setShown] = useState<{ generation: number; dark: boolean | null; backdrop: string | null }>({ generation: 0, dark: null, backdrop: null });
+  const [shown, setShown] = useState<{ generation: number; dark: boolean | null; backdrop: string | null; size?: number }>({ generation: 0, dark: null, backdrop: null });
   useEvent('selection-button-show', setShown);
   const sel = settings?.translate.selection;
+  const fallbackSize = sel?.buttonStyle === 'dot' ? (sel.plainDot?.size ?? 10) : (sel?.buttonSize ?? 28);
+  const dotSize = shown.size && shown.size > 0 ? shown.size : fallbackSize;
   return (
     <div className="selbtn-root">
       <GlassDot
@@ -246,8 +267,8 @@ export default function SelectionButton() {
         tuning={sel?.glass}
         solid={sel?.solid}
         plainDot={sel?.plainDot}
-        // 圆点多大由设置定（窗口已经按它摆好了），里面的图标跟着按比例变
-        size={sel?.buttonStyle === 'dot' ? (sel.plainDot?.size ?? 10) : (sel?.buttonSize ?? 28)}
+        // 圆点直径优先取 Rust 本次摆窗传入的精确值，与物理窗口和抓屏底图严丝合缝
+        size={dotSize}
         backdrop={shown.backdrop}
         dark={shown.dark}
         replay={shown.generation}
@@ -258,7 +279,9 @@ export default function SelectionButton() {
       />
       <style>{`
         html[data-view='selbtn'], html[data-view='selbtn'] body { background: transparent !important; overflow: hidden; }
-        .selbtn-root { position: fixed; inset: 0; display: grid; place-items: center; }
+        /* 按 BUTTON_INSET = 12px 固定锚定在窗口左上 (12px, 12px)，正常正方形窗口下即严格居中，
+           且即使极端情况下窗口尺寸短暂偏大，视觉圆点也与 Rust 命中框 dot_rect 严丝合缝不偏移 */
+        .selbtn-root { position: fixed; inset: 0; padding: 12px; box-sizing: border-box; display: block; }
       `}</style>
       <GlassDotStyles />
     </div>

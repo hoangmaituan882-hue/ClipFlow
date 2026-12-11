@@ -20,7 +20,9 @@
     "baseUrl": ".",
     "types": ["vitest/importMeta"],
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["src/*"],
+      "budoux-parser": ["node_modules/budoux/module/parser.d.ts"],
+      "budoux-zh-hans": ["node_modules/budoux/module/data/models/zh-hans.d.ts"]
     }
   },
   "include": ["src"]

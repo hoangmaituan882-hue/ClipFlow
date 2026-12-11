@@ -7,6 +7,7 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { system } from '@/lib/ipc';
+import { Collapsible } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
 
 /** 注册 / 登录，登录完直接到 API Keys 页面 */
@@ -47,7 +48,7 @@ export function AiGuide({ hasProvider }: { hasProvider: boolean }) {
         <span className="ai-guide__sub">{t('settings.ai.guide.sub')}</span>
         <ChevronDown size={14} className="ai-guide__chev" />
       </button>
-      {open && (
+      <Collapsible open={open}>
         <div className="ai-guide__body">
           <p className="ai-guide__intro">{t('settings.ai.guide.intro')}</p>
           <ol className="ai-guide__steps">
@@ -81,7 +82,7 @@ export function AiGuide({ hasProvider }: { hasProvider: boolean }) {
             <Link href={DOCS_URL}>{t('settings.ai.guide.docs')}</Link>
           </p>
         </div>
-      )}
+      </Collapsible>
     </div>
   );
 }

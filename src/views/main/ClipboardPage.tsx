@@ -3,15 +3,16 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Check, Clipboard, Copy, File, FolderPlus, Globe, Image as ImageIcon, KeyRound, Languages, MoreHorizontal, Palette, Pin, ScanText, Star, Trash2, Type } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { formatBytes, formatDateTime, relativeTime } from '@/lib/format';
 import { clipboard, ocr, system } from '@/lib/ipc';
+import { playEntranceAnimation, staggerDelayMs, useMotionStore } from '@/lib/motion';
 import { assetUrl, modKey } from '@/lib/platform';
 import { useClipItems } from '@/lib/queries';
 import type { ClipItem, ClipType } from '@/lib/types';
-import { Button, EmptyState, IconButton, SearchField, Select, Spinner } from '@/ui/controls';
+import { Button, Collapsible, EmptyState, IconButton, SearchField, Select, Spinner } from '@/ui/controls';
 import { ContextMenu, DropdownMenu, confirmDialog, notify, promptDialog, type MenuItemSpec } from '@/ui/overlays';
 import { clipMenu } from '@/views/clipboard-panel/actions';
 import { useCardDrag, useKeyHeld, useMultiPick } from '@/views/clipboard-panel/cardGestures';
@@ -89,6 +90,48 @@ export function ClipboardPage() {
   useEffect(() => {
     if (last >= items.length - 10 && query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
   }, [last, items.length, query]);
+
+  // 切换分类/分组/搜索词时滚回顶部，避免新分类卡在旧滚动位置
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [filter, group, debounced]);
+
+  // 首次加载或切换筛选/分组时，对当前视口内所有可见行用 WAAPI composite:'add' 叠加 2h 入场：
+  // 前 8 行逐行错峰，第 9 行起一起落位（不再截断只播前 8 行），并等真实数据取代 placeholderData 后再播
+  const batchKey = `${filter}:${group}:${debounced}:${items.length > 0 && !query.isPlaceholderData ? '1' : '0'}`;
+  const lastBatchRef = useRef('');
+  useLayoutEffect(() => {
+    if (query.isPlaceholderData) return;
+    if (!items.length) {
+      lastBatchRef.current = batchKey;
+      return;
+    }
+    if (batchKey === lastBatchRef.current) return;
+    lastBatchRef.current = batchKey;
+    const container = listRef.current;
+    if (!container) return;
+    const { config, playbackRate } = useMotionStore.getState();
+    const dur = Math.round((config.listDuration * config.listSpeed) / playbackRate);
+    const step = Math.round((config.listStagger * config.listSpeed) / playbackRate);
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('.clip-row')).sort(
+      (a, b) => Number(a.dataset.vindex ?? 0) - Number(b.dataset.vindex ?? 0),
+    );
+    rows.forEach((row, idx) => {
+      playEntranceAnimation(
+        row,
+        [
+          { opacity: 0, transform: `translate3d(0, ${config.listOffset}px, 0)` },
+          { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+        ],
+        {
+          duration: dur,
+          delay: staggerDelayMs(idx, step, 8),
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          composite: 'add',
+        },
+      );
+    });
+  }, [batchKey, items.length, query.isPlaceholderData]);
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['clips'] });
@@ -223,6 +266,7 @@ export function ClipboardPage() {
                   <ContextMenu key={it.id} items={toMenuSpec(it)}>
                     <div
                       className="clip-row"
+                      data-vindex={v.index}
                       data-clip-id={it.id}
                       data-selected={it.id === selectedId}
                       data-picked={picked.has(it.id)}
@@ -319,6 +363,7 @@ function ClipDetailPane({ item, onChanged }: { item: ClipItem | undefined; onCha
   const run = (p: Promise<unknown>) => void p.then(onChanged).catch(notify.error);
   return (
     <aside className="clip-detail">
+      <div key={item.id} className="clip-detail__body">
       <div className="clip-detail__content cn-selectable">
         {item.type === 'image' ? (
           <img src={assetUrl(item.filePath)} alt="" />
@@ -331,11 +376,13 @@ function ClipDetailPane({ item, onChanged }: { item: ClipItem | undefined; onCha
         ) : (
           (d?.contentText ?? item.preview)
         )}
-        {translating && d?.contentText && (
-          <div style={{ marginTop: 12, borderTop: '0.5px solid var(--cn-separator)', minHeight: 180 }}>
-            <TranslateBox text={d.contentText} compact />
-          </div>
-        )}
+        <Collapsible open={translating && !!d?.contentText}>
+          {d?.contentText && (
+            <div style={{ marginTop: 12, borderTop: '0.5px solid var(--cn-separator)', minHeight: 180 }}>
+              <TranslateBox text={d.contentText} compact />
+            </div>
+          )}
+        </Collapsible>
       </div>
       <div className="clip-detail__meta">
         <dl>
@@ -402,6 +449,7 @@ function ClipDetailPane({ item, onChanged }: { item: ClipItem | undefined; onCha
         <Button size="sm" icon={Trash2} onClick={() => run(clipboard.remove([item.id]))}>
           {t('common.delete')}
         </Button>
+      </div>
       </div>
     </aside>
   );

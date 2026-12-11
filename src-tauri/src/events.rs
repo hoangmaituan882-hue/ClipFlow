@@ -84,3 +84,35 @@ pub const NOTES_DECK_DOCK_HOVER: &str = "notes-deck-dock-hover";
 pub const NOTES_DECK_PULSE: &str = "notes-deck-pulse";
 /// 贴纸编辑窗的物理运动阶段（morph-prep / morph-in / pop-in / tear-off / dragging / dock-hover / dock-leave / settle / morph-out / focus-pulse）
 pub const NOTES_EDITOR_MOTION: &str = "notes-editor-motion";
+/// 便签触发器列表发生变化（增删改/暂停/继续/推迟/完成/到期），同步牌组与编辑窗活字状态
+pub const NOTES_TRIGGERS_CHANGED: &str = "notes-triggers-changed";
+/// 单条定时/倒计时/番茄/软件触发器到期或命中，路由至贴片本体轻叩或边缘牌组轻弹滑出
+pub const NOTES_TRIGGER_FIRED: &str = "notes-trigger-fired";
+/// 键盘记录与鼠标里程实时心跳（每 2 秒节流广播今日按键总数与鼠标物理距离）
+pub const INPUT_STATS_TICK: &str = "input-stats-tick";
+/// 光标进出灵动岛当前画出来的区域（Rust 侧轮询判定，绕开 WebView2 在裁剪区变化时丢失 mouseenter/leave）
+pub const ISLAND_HOVER: &str = "island-hover";
+/// 系统里正在播放的媒体变了（歌名、播放状态、播放器推送了新进度）
+pub const ISLAND_MEDIA: &str = "island-media";
+/// 默认播放设备的实时音量峰值（只在灵动岛要画声波时推，约 25 帧/秒）
+pub const ISLAND_AUDIO_LEVEL: &str = "island-audio-level";
+/// 系统音量 / 静音变了
+pub const ISLAND_VOLUME: &str = "island-volume";
+/// 蓝牙设备连上 / 断开
+pub const ISLAND_DEVICE: &str = "island-device";
+/// 电源接入 / 拔出 / 低电量状态变化（笔记本）
+pub const ISLAND_POWER: &str = "island-power";
+/// 系统状态监控快照（仅在用户展开「系统状态」小组件时按 1Hz 推送）
+pub const ISLAND_SYSTEM: &str = "island-system";
+/// ClipFlow 的通知改从灵动岛弹出
+pub const ISLAND_NOTICE: &str = "island-notice";
+/// 全局热键切换灵动岛悬浮 AI 问答 / 速算 / 翻译胶囊
+pub const ISLAND_ASK_TOGGLE: &str = "island-ask-toggle";
+/// 灵动岛天气数据刷新完成（仅开启收起态天气或手动刷新时广播）
+pub const ISLAND_WEATHER: &str = "island-weather";
+/// 灵动岛天气主动提醒（2 小时短临降水 / 分级气象预警，单次去重）
+pub const ISLAND_WEATHER_ALERT: &str = "island-weather-alert";
+/// Wi-Fi 扫描完成或连接状态变化（命令中心事件驱动刷新）
+pub const ISLAND_WIFI_CHANGED: &str = "island-wifi-changed";
+/// 按应用分轨混音实时电平峰值（仅用户打开混音子页时 ~12Hz 推送，平时 0 唤醒）
+pub const ISLAND_MIXER_PEAKS: &str = "island-mixer-peaks";

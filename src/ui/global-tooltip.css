@@ -1,0 +1,183 @@
+/* 全局自定义悬浮气泡（取代 Windows WebView2 原生白底黑框 title 提示）
+   设计：深色磨砂胶囊 + 细微高光描边 + 触发点对齐小尖角 + 快捷键键帽 + 跨按钮顺滑滑移（transitions.dev 17-tooltip 节奏） */
+
+:root {
+  --gtt-in-dur: 150ms;
+  --gtt-out-dur: 70ms;
+  --gtt-move-dur: 160ms;
+  --gtt-move-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --gtt-bg: rgba(24, 25, 30, 0.91);
+  --gtt-fg: #f5f5f7;
+  --gtt-border: rgba(255, 255, 255, 0.14);
+  --gtt-kbd-bg: rgba(255, 255, 255, 0.14);
+  --gtt-kbd-border: rgba(255, 255, 255, 0.2);
+  --gtt-kbd-fg: rgba(255, 255, 255, 0.88);
+  --gtt-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.22),
+    0 2px 6px rgba(0, 0, 0, 0.14),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+}
+
+[data-theme='dark'] {
+  --gtt-bg: rgba(44, 45, 52, 0.95);
+  --gtt-fg: #f7f7f9;
+  --gtt-border: rgba(255, 255, 255, 0.18);
+  --gtt-kbd-bg: rgba(255, 255, 255, 0.13);
+  --gtt-kbd-border: rgba(255, 255, 255, 0.22);
+  --gtt-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.48),
+    0 2px 8px rgba(0, 0, 0, 0.28),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.18);
+}
+
+.cn-gtt {
+  /* 覆盖 UA popover 默认的 inset:0; margin:auto; border; background */
+  position: fixed;
+  inset: auto;
+  top: 0;
+  left: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  overflow: visible;
+  z-index: 2147483640;
+  pointer-events: none;
+  user-select: none;
+  max-width: min(268px, calc(100vw - 16px));
+
+  /* 位置平移通道（跨邻近按钮时平滑滑移；不常驻 will-change） */
+  translate: var(--gtt-x, -9999px) var(--gtt-y, -9999px);
+  transition: translate var(--cn-m-tooltip-dur) var(--cn-m-ease-out);
+}
+
+.cn-gtt.is-snap {
+  transition: none !important;
+}
+
+.cn-gtt__surface {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--gtt-bg);
+  color: var(--gtt-fg);
+  border: 0.5px solid var(--gtt-border);
+  box-shadow: var(--gtt-shadow);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+
+  opacity: 0;
+  transform: translate3d(0, var(--gtt-enter-y, calc(var(--cn-m-tooltip-offset) * -1)), 0) scale(var(--cn-m-tooltip-scale));
+  transform-origin: var(--gtt-arrow-x, 50%) var(--gtt-origin-y, 0%);
+  transition:
+    opacity var(--cn-m-tooltip-exit-dur) var(--cn-m-ease-exit),
+    transform var(--cn-m-tooltip-exit-dur) var(--cn-m-ease-exit);
+}
+
+[data-glass='off'] .cn-gtt__surface {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.cn-gtt[data-side='top'] .cn-gtt__surface {
+  --gtt-enter-y: var(--cn-m-tooltip-offset);
+  --gtt-origin-y: 100%;
+}
+
+.cn-gtt[data-side='bottom'] .cn-gtt__surface {
+  --gtt-enter-y: calc(var(--cn-m-tooltip-offset) * -1);
+  --gtt-origin-y: 0%;
+}
+
+/* 2f：触发侧 4px + scale(0.97)，140ms cubic-bezier(0.22, 1, 0.36, 1)，opacity 100ms，无回弹 */
+.cn-gtt[data-show='true'] .cn-gtt__surface {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    opacity var(--cn-m-tooltip-op-dur) ease-out,
+    transform var(--cn-m-tooltip-dur) var(--cn-m-ease-out);
+}
+
+@starting-style {
+  .cn-gtt[data-show='true'] .cn-gtt__surface {
+    opacity: 0;
+    transform: translate3d(0, var(--gtt-enter-y, calc(var(--cn-m-tooltip-offset) * -1)), 0) scale(var(--cn-m-tooltip-scale));
+  }
+}
+
+/* 细微指示小尖角（即便气泡贴近窗口边缘被钳制，小尖角仍精准对准触发按钮中心） */
+.cn-gtt__surface::before {
+  content: '';
+  position: absolute;
+  left: var(--gtt-arrow-x, 50%);
+  width: 7px;
+  height: 7px;
+  background: var(--gtt-bg);
+  transform: translateX(-50%) rotate(45deg);
+  pointer-events: none;
+}
+
+.cn-gtt[data-side='bottom'] .cn-gtt__surface::before {
+  top: -3.5px;
+  border-top: 0.5px solid var(--gtt-border);
+  border-left: 0.5px solid var(--gtt-border);
+  border-top-left-radius: 1.5px;
+}
+
+.cn-gtt[data-side='top'] .cn-gtt__surface::before {
+  bottom: -3.5px;
+  border-right: 0.5px solid var(--gtt-border);
+  border-bottom: 0.5px solid var(--gtt-border);
+  border-bottom-right-radius: 1.5px;
+}
+
+.cn-gtt__label {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cn-gtt__kbd {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 1px 4.5px;
+  border-radius: 4px;
+  background: var(--gtt-kbd-bg);
+  border: 0.5px solid var(--gtt-kbd-border);
+  color: var(--gtt-kbd-fg);
+  font-family: ui-monospace, 'SF Mono', 'Segoe UI', Consolas, monospace;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.cn-gtt__kbd:empty {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cn-gtt {
+    transition: none;
+  }
+  .cn-gtt__surface {
+    transform: none !important;
+    transition: opacity 100ms ease-out !important;
+  }
+}
+[data-reduced-motion='true'] .cn-gtt {
+  transition: none;
+}
+[data-reduced-motion='true'] .cn-gtt__surface {
+  transform: none !important;
+  transition: opacity 100ms ease-out !important;
+}

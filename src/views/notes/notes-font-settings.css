@@ -299,6 +299,10 @@
   font-size-adjust: from-font;
 }
 
+.hmn-font-preview-input:focus-visible {
+  outline: none;
+}
+
 .hmn-font-preview-footer {
   margin-top: 6px;
   padding-top: 6px;

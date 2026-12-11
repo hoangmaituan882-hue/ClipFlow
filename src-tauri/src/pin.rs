@@ -24,6 +24,8 @@ pub const LABEL_PREFIX: &str = "pin-";
 pub struct PinEntry {
     pub image: Arc<RgbaImage>,
     pub scale: f64,
+    /// 是否直接从截图选区原地贴出（用来区分原地轻浮落位 vs 截图库/剪贴板弹出）
+    pub from_capture: bool,
 }
 
 /// 贴图窗口画好第一帧时要做的事（截图遮罩等到这时才收）
@@ -70,6 +72,8 @@ pub struct PinInfo {
     /// 创建时所在屏的缩放
     pub scale: f64,
     pub margin: f64,
+    /// 是否来自截图选区原地贴图
+    pub from_capture: bool,
 }
 
 /// 贴图里的一段文字：识别出来的四边形取外接框，图片物理像素坐标。
@@ -103,12 +107,14 @@ pub fn create(
     let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
     let label = format!("{LABEL_PREFIX}{id}");
     let scale = if scale > 0.0 { scale } else { 1.0 };
+    let from_capture = on_ready.is_some();
     st.images.put(label.clone(), image.clone());
     st.pins.pins.lock().insert(
         label.clone(),
         PinEntry {
             image: image.clone(),
             scale,
+            from_capture,
         },
     );
 
@@ -177,6 +183,7 @@ pub fn info(app: &AppHandle, label: &str) -> AppResult<PinInfo> {
         height: entry.image.height(),
         scale: entry.scale,
         margin: MARGIN,
+        from_capture: entry.from_capture,
     })
 }
 

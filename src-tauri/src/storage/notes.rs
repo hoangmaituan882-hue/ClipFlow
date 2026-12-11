@@ -288,6 +288,10 @@ pub fn create(conn: &Connection, input: &NewNoteInput) -> AppResult<NoteItem> {
 }
 
 pub fn update(conn: &Connection, input: &UpdateNoteInput) -> AppResult<NoteItem> {
+    Ok(update_checked(conn, input)?.0)
+}
+
+pub fn update_checked(conn: &Connection, input: &UpdateNoteInput) -> AppResult<(NoteItem, bool)> {
     let existing: (i64, NoteItem) = conn
         .query_row(
             "SELECT rowid_id, id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at
@@ -355,7 +359,7 @@ pub fn update(conn: &Connection, input: &UpdateNoteInput) -> AppResult<NoteItem>
     }
 
     if !changed {
-        return Ok(note);
+        return Ok((note, false));
     }
 
     note.updated_at = now_ms();
@@ -374,7 +378,7 @@ pub fn update(conn: &Connection, input: &UpdateNoteInput) -> AppResult<NoteItem>
     if text_changed {
         fts_upsert(conn, "notes_fts", rowid, &fts_text(&note.title, &note.body))?;
     }
-    Ok(note)
+    Ok((note, true))
 }
 
 pub fn set_status(conn: &Connection, ids: &[String], status: &str) -> AppResult<usize> {

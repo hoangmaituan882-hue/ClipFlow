@@ -9,7 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { formatBytes } from '@/lib/format';
 import { system } from '@/lib/ipc';
 import type { Settings, StorageTarget } from '@/lib/types';
-import { Button, Select, Switch } from '@/ui/controls';
+import { Button, Collapsible, Select, Switch } from '@/ui/controls';
 import { confirmDialog, notify } from '@/ui/overlays';
 
 import { Row } from './settingsParts';
@@ -63,10 +63,17 @@ export function StorageCleanRows({ settings, set }: { settings: Settings; set: (
           onClick={() => setOpen((v) => !v)}
         >
           {t('settings.storage.cleanEach')}
-          <ChevronDown size={14} strokeWidth={2} style={{ transform: open ? 'rotate(180deg)' : undefined, transition: 'transform 160ms' }} />
+          <ChevronDown
+            size={14}
+            strokeWidth={2}
+            style={{
+              transform: open ? 'rotate(180deg)' : undefined,
+              transition: 'transform var(--cn-m-accordion-dur) var(--cn-m-ease-out)',
+            }}
+          />
         </Button>
       </Row>
-      {open && (
+      <Collapsible open={open}>
         <div className="set-sub">
           {TARGETS.map((k) => {
             const u = usage.data?.find((x) => x.key === k);
@@ -83,7 +90,7 @@ export function StorageCleanRows({ settings, set }: { settings: Settings; set: (
             );
           })}
         </div>
-      )}
+      </Collapsible>
       <Row title={t('settings.storage.auto')} desc={t('settings.storage.autoDesc')}>
         <Select
           value={String(auto.autoCleanDays)}
@@ -91,7 +98,7 @@ export function StorageCleanRows({ settings, set }: { settings: Settings; set: (
           onChange={(v) => set((d) => void (d.storage = { ...auto, ...d.storage, autoCleanDays: Number(v) }))}
         />
       </Row>
-      {auto.autoCleanDays > 0 && (
+      <Collapsible open={auto.autoCleanDays > 0}>
         <div className="set-sub">
           {TARGETS.map((k) => (
             <Row key={k} title={t(`settings.storage.target.${k}`)}>
@@ -107,7 +114,7 @@ export function StorageCleanRows({ settings, set }: { settings: Settings; set: (
             </Row>
           ))}
         </div>
-      )}
+      </Collapsible>
     </>
   );
 }

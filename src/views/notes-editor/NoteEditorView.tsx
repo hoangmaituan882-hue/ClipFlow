@@ -16,7 +16,9 @@ import {
   CheckCircle2,
   Eye,
   Grip,
+  ImagePlus,
   ListTodo,
+  Mic,
   Palette,
   Pencil,
   Pin,
@@ -26,20 +28,55 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { useEvent } from '@/lib/events';
+import { useEvent, useWindowEvent } from '@/lib/events';
 import { notes } from '@/lib/ipc';
 import { windowLabel } from '@/lib/platform';
 import { useSettingsStore } from '@/lib/settings';
-import type { EditorMotionPayload, NoteColor, NoteDockEdge, NoteItem, NotePresetColor } from '@/lib/types';
+import type {
+  EditorMotionPayload,
+  KnownAppEntry,
+  NoteColor,
+  NoteDockEdge,
+  NoteItem,
+  NotePresetColor,
+  NoteTrigger,
+} from '@/lib/types';
 
 import { NoteFormatToolbar } from '../notes/NoteFormatToolbar';
 import { NoteMarkdown } from '../notes/NoteMarkdownView';
+import { NotePhotoDeck } from '../notes/NotePhotoDeck';
 import {
   NoteRichEditor,
   type NoteRichEditorHandle,
   type RichFormatState,
 } from '../notes/NoteRichEditor';
+import { NoteVoiceDeck } from '../notes/NoteVoiceDeck';
+import { NoteVoiceRecorder } from '../notes/NoteVoiceRecorder';
+import {
+  composeNoteBodyWithAudio,
+  splitNoteBodyAndAudio,
+  type NoteAudioItem,
+} from '../notes/noteAudio';
+import type { RecordedVoiceClip } from '../notes/voiceRecorder';
+import {
+  composeNoteBodyWithImages,
+  extFromImageMime,
+  isSupportedImagePath,
+  splitNoteBodyAndImages,
+  type NoteImageItem,
+  type NoteImagePlacement,
+} from '../notes/noteImages';
 import { parseTodoStats, toggleTodoLine } from '../notes/noteMarkdown';
+import {
+  computeSmartFloatWidthPct,
+  type CanvasObstacleBox,
+} from '../notes/notePretextWrap';
+import { playNoteReminderChime } from '../notes/noteSound';
+import {
+  extractNoteTriggerSpecs,
+  formatCountdownDigits,
+  formatOverdueElapsed,
+} from '../notes/noteTriggers';
 import {
   buildPaletteList,
   isHexColor,
@@ -76,23 +113,71 @@ export default function NoteEditorView() {
   const [color, setColor] = useState<NoteColor>('green');
   const [noteFont, setNoteFont] = useState('');
   const [pinned, setPinned] = useState(false);
+  const markdownMode = Boolean(settings?.notes?.markdownPreview);
   const [previewMode, setPreviewMode] = useState(false);
+  useEffect(() => {
+    if (!markdownMode) setPreviewMode(false);
+  }, [markdownMode]);
   const [formatBarOpen, setFormatBarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [formatState, setFormatState] = useState<RichFormatState>(EMPTY_FMT);
   const [motion, setMotion] = useState<EditorMotionPayload | null>(null);
   const [focusPulse, setFocusPulse] = useState(false);
+  const [widgetTap, setWidgetTap] = useState(false);
   const [cycleSlide, setCycleSlide] = useState<{ dir: 1 | -1; seq: number } | null>(null);
+  const [triggers, setTriggers] = useState<NoteTrigger[]>([]);
+  const [knownApps, setKnownApps] = useState<KnownAppEntry[]>([]);
+  const [firedBanner, setFiredBanner] = useState<NoteTrigger | null>(null);
+  const [tickerNow, setTickerNow] = useState(() => Date.now());
+  const [dropVeil, setDropVeil] = useState<{ active: boolean; tiltX: number; tiltY: number }>({
+    active: false,
+    tiltX: 0,
+    tiltY: 0,
+  });
+  const [freshImagePaths, setFreshImagePaths] = useState<Set<string>>(() => new Set());
+  const [photoPlacementHint, setPhotoPlacementHint] = useState<NoteImagePlacement | null>(null);
+  const [photoFreeObstacle, setPhotoFreeObstacle] = useState<CanvasObstacleBox | null>(null);
+  const [voiceFreeObstacles, setVoiceFreeObstacles] = useState<CanvasObstacleBox[]>([]);
+  const [voiceRecorderOpen, setVoiceRecorderOpen] = useState(false);
+  const [transcribingPaths, setTranscribingPaths] = useState<Set<string>>(() => new Set());
+  const [transcribeErrors, setTranscribeErrors] = useState<Record<string, string>>({});
+  const [autoExpandVoicePath, setAutoExpandVoicePath] = useState<string | null>(null);
 
   const titleRef = useRef<HTMLInputElement>(null);
   const richRef = useRef<NoteRichEditorHandle>(null);
   const paletteWrapRef = useRef<HTMLDivElement>(null);
+  const bodyWrapRef = useRef<HTMLDivElement>(null);
+  const freshImgTimerRef = useRef<number | null>(null);
+  const htmlDragDepthRef = useRef(0);
+  const imagesRef = useRef<NoteImageItem[]>([]);
+  const audiosRef = useRef<NoteAudioItem[]>([]);
+  const textBodyRef = useRef('');
+  const placementRef = useRef<NoteImagePlacement>('bottom');
   const dirtyRef = useRef(false);
+  const flushSaveRef = useRef<() => Promise<void>>(async () => undefined);
   const saveTimerRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
+  const widgetTapTimerRef = useRef<number | null>(null);
+  const autoCloseTimerRef = useRef<number | null>(null);
+  const closeWatchdogRef = useRef<number | null>(null);
+  const motionRef = useRef<EditorMotionPayload | null>(null);
+  motionRef.current = motion;
+  const knownAppsRef = useRef<KnownAppEntry[]>([]);
+  knownAppsRef.current = knownApps;
+  const knownAppsRequestedRef = useRef(false);
+  const openedAtRef = useRef(performance.now());
+  const hasReceivedFocusRef = useRef(false);
+  const pinnedRef = useRef(false);
+  const closingRef = useRef(false);
+  const draggingRef = useRef(false);
+  const pickingColorRef = useRef(false);
   const selfSaveRef = useRef<{ id: string; at: number }>({ id: '', at: 0 });
+  const lastTriggerSigRef = useRef<string>('');
+  const triggersRef = useRef<NoteTrigger[]>(triggers);
+  triggersRef.current = triggers;
   const activeNoteIdRef = useRef(activeNoteId);
   activeNoteIdRef.current = activeNoteId;
+  pinnedRef.current = pinned;
   const draftRef = useRef({
     title: '',
     body: '',
@@ -130,6 +215,100 @@ export default function NoteEditorView() {
     loadOpenNotes();
   }, [loadOpenNotes]);
 
+  const loadTriggers = useCallback((noteId: string) => {
+    void notes
+      .listTriggers(noteId)
+      .then((list) => {
+        if (activeNoteIdRef.current !== noteId) return;
+        setTriggers(list);
+        const latestFired = list.find((item) => item.status === 'fired') ?? null;
+        setFiredBanner(latestFired);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  // 打开编辑窗时先读一次纯缓存记忆应用（0 系统调用），首次敲 `@` 时再按需快照一次运行窗口
+  useEffect(() => {
+    void notes
+      .knownApps(false)
+      .then((list) => setKnownApps(list))
+      .catch(() => undefined);
+  }, []);
+
+  const handleRequestKnownApps = useCallback(() => {
+    if (knownAppsRequestedRef.current) return;
+    knownAppsRequestedRef.current = true;
+    void notes
+      .knownApps(true)
+      .then((list) => setKnownApps(list))
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    loadTriggers(activeNoteId);
+  }, [activeNoteId, loadTriggers]);
+
+  useEvent('notes-triggers-changed', () => {
+    loadTriggers(activeNoteIdRef.current);
+  });
+
+  useEvent('notes-trigger-fired', (payload) => {
+    if (payload.trigger.noteId !== activeNoteIdRef.current) return;
+    setFiredBanner(payload.trigger);
+    loadTriggers(activeNoteIdRef.current);
+    if (payload.target === 'widget') {
+      // 贴片便签常态显示在桌面时：不重复从边缘弹出，本体做一次轻柔物理「纸张轻叩」
+      setWidgetTap(true);
+      if (widgetTapTimerRef.current !== null) window.clearTimeout(widgetTapTimerRef.current);
+      widgetTapTimerRef.current = window.setTimeout(() => {
+        widgetTapTimerRef.current = null;
+        setWidgetTap(false);
+      }, 480);
+      if (payload.playSound && (!payload.targetLabel || payload.targetLabel === windowLabel())) {
+        playNoteReminderChime();
+      }
+    }
+  });
+
+  const handleTriggerAction = useCallback(
+    (
+      id: string,
+      action: 'pause' | 'resume' | 'snooze' | 'complete' | 'rearm' | 'dismiss',
+      deltaMs?: number,
+    ) => {
+      void notes
+        .triggerAction(id, action, deltaMs)
+        .then(() => {
+          if (action === 'complete' || action === 'snooze' || action === 'rearm' || action === 'dismiss') {
+            setFiredBanner((prev) => (prev?.id === id ? null : prev));
+          }
+          loadTriggers(activeNoteIdRef.current);
+        })
+        .catch(() => undefined);
+    },
+    [loadTriggers],
+  );
+
+  // 贴片/编辑窗顶栏极轻活字倒计时（有运行中倒计时或逾期未打勾提醒时跑 1s ticker）
+  const activeHeaderCountdown = useMemo(
+    () =>
+      triggers.find(
+        (tr) =>
+          (tr.kind === 'countdown' || tr.kind === 'pomodoro') &&
+          (tr.status === 'armed' || tr.status === 'snoozed') &&
+          !tr.paused &&
+          tr.fireAtMs !== null,
+      ) ?? null,
+    [triggers],
+  );
+
+  useEffect(() => {
+    if (!activeHeaderCountdown && !firedBanner) return;
+    setTickerNow(Date.now());
+    const id = window.setInterval(() => setTickerNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [activeHeaderCountdown, firedBanner]);
+
   useEffect(() => {
     if (!paletteOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -148,6 +327,10 @@ export default function NoteEditorView() {
     setColor(item.color);
     setNoteFont(item.font ?? '');
     setPinned(item.pinned);
+    setPhotoPlacementHint(null);
+    setPhotoFreeObstacle(null);
+    setVoiceFreeObstacles([]);
+    lastTriggerSigRef.current = '';
     draftRef.current = {
       title: item.title,
       body: item.body,
@@ -155,11 +338,8 @@ export default function NoteEditorView() {
       font: item.font ?? '',
       pinned: item.pinned,
     };
-    const wantPreview =
-      Boolean(useSettingsStore.getState().settings?.notes?.markdownPreview) &&
-      item.body.trim().length > 0;
-    setPreviewMode(wantPreview);
-    if (autoFocus && !wantPreview) {
+    setPreviewMode(false);
+    if (autoFocus) {
       window.requestAnimationFrame(() => {
         if (!item.title && !item.body) {
           titleRef.current?.focus();
@@ -186,8 +366,48 @@ export default function NoteEditorView() {
     };
   }, [hydrateFromNote, initialNoteId]);
 
-  useEvent('notes-editor-motion', (payload) => {
+  const myWindowLabel = useMemo(() => windowLabel(), []);
+
+  const clearAutoCloseTimer = useCallback(() => {
+    if (autoCloseTimerRef.current !== null) {
+      window.clearTimeout(autoCloseTimerRef.current);
+      autoCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const syncInitialFocusFlag = useCallback(() => {
+    if (document.hasFocus()) {
+      hasReceivedFocusRef.current = true;
+      return;
+    }
+    void getCurrentWindow()
+      .isFocused()
+      .then((focused) => {
+        if (focused) hasReceivedFocusRef.current = true;
+      })
+      .catch(() => undefined);
+  }, []);
+
+  // 按当前窗口隔离运动阶段事件，避免多张贴纸窗之间串台
+  useWindowEvent('notes-editor-motion', (payload) => {
+    if (payload.targetLabel && payload.targetLabel !== myWindowLabel) return;
     if (payload.phase === 'focus-pulse') {
+      closingRef.current = false;
+      clearAutoCloseTimer();
+      openedAtRef.current = performance.now();
+      syncInitialFocusFlag();
+      if (closeWatchdogRef.current !== null) {
+        window.clearTimeout(closeWatchdogRef.current);
+        closeWatchdogRef.current = null;
+      }
+      if (
+        motionRef.current &&
+        (motionRef.current.phase === 'morph-out' ||
+          motionRef.current.phase === 'morph-prep' ||
+          motionRef.current.phase === 'pop-prep')
+      ) {
+        setMotion(null);
+      }
       setFocusPulse(true);
       if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
       pulseTimerRef.current = window.setTimeout(() => {
@@ -195,6 +415,41 @@ export default function NoteEditorView() {
         setFocusPulse(false);
       }, 240);
       return;
+    }
+    if (
+      payload.phase === 'dragging' ||
+      payload.phase === 'tear-off' ||
+      payload.phase === 'dock-hover'
+    ) {
+      closingRef.current = false;
+      clearAutoCloseTimer();
+      draggingRef.current = true;
+    } else if (payload.phase === 'morph-prep' || payload.phase === 'pop-prep') {
+      closingRef.current = false;
+      clearAutoCloseTimer();
+      openedAtRef.current = performance.now();
+    } else if (
+      payload.phase === 'settle' ||
+      payload.phase === 'dock-leave' ||
+      payload.phase === 'morph-in' ||
+      payload.phase === 'pop-in'
+    ) {
+      closingRef.current = false;
+      clearAutoCloseTimer();
+      if (closeWatchdogRef.current !== null) {
+        window.clearTimeout(closeWatchdogRef.current);
+        closeWatchdogRef.current = null;
+      }
+      draggingRef.current = false;
+      if (payload.phase === 'morph-in' || payload.phase === 'pop-in') {
+        openedAtRef.current = performance.now();
+        syncInitialFocusFlag();
+      }
+    } else if (payload.phase === 'morph-out') {
+      closingRef.current = true;
+      clearAutoCloseTimer();
+      // Rust 主动发起退场（如切开另一张便签或热键收起）时，趁 230ms 飞回动画同步落盘未保存草稿
+      void flushSaveRef.current();
     }
     setMotion(payload);
   });
@@ -254,10 +509,28 @@ export default function NoteEditorView() {
       if (activeNoteIdRef.current === id) {
         setNote(updated);
       }
+      const specs = d.body.includes('@') ? extractNoteTriggerSpecs(d.body, knownAppsRef.current) : [];
+      const specSig = `${id}:${specs
+        .map((s) => `${s.tokenKey}|${s.rawToken}|${s.linePreview}`)
+        .join('§')}`;
+      // 无 `@` 提醒且库里也没旧触发器，或触发器签名未变化时彻底跳过 IPC 与全局广播
+      if (
+        (specs.length > 0 || triggersRef.current.length > 0) &&
+        specSig !== lastTriggerSigRef.current
+      ) {
+        lastTriggerSigRef.current = specSig;
+        void notes
+          .syncTriggers(id, specs)
+          .then((synced) => {
+            if (activeNoteIdRef.current === id) setTriggers(synced);
+          })
+          .catch(() => undefined);
+      }
     } catch {
       // ignore
     }
   }, []);
+  flushSaveRef.current = flushSave;
 
   const scheduleSave = useCallback(() => {
     dirtyRef.current = true;
@@ -268,6 +541,30 @@ export default function NoteEditorView() {
     }, AUTOSAVE_MS);
   }, [flushSave]);
 
+  const { textBody, images, placement, audios } = useMemo(() => {
+    const { bodyWithoutAudio, audios: parsedAudios } = splitNoteBodyAndAudio(body);
+    const { textBody: txt, images: imgs, placement: place } = splitNoteBodyAndImages(bodyWithoutAudio);
+    return { textBody: txt, images: imgs, placement: place, audios: parsedAudios };
+  }, [body]);
+  textBodyRef.current = textBody;
+  imagesRef.current = images;
+  placementRef.current = placement;
+  audiosRef.current = audios;
+
+  const composeFullBody = useCallback(
+    (
+      nextText: string,
+      nextImages: NoteImageItem[],
+      nextPlacement: NoteImagePlacement,
+      nextAudios: NoteAudioItem[],
+    ) =>
+      composeNoteBodyWithAudio(
+        composeNoteBodyWithImages(nextText, nextImages, nextPlacement),
+        nextAudios,
+      ),
+    [],
+  );
+
   const applyBodyChange = useCallback(
     (next: string) => {
       setBody(next);
@@ -277,16 +574,483 @@ export default function NoteEditorView() {
     [scheduleSave],
   );
 
-  const handleToggleTodoPreview = useCallback(
-    (lineIndex: number) => {
-      const next = toggleTodoLine(draftRef.current.body, lineIndex);
-      if (next === draftRef.current.body) return;
-      setBody(next);
-      draftRef.current.body = next;
+  const applyTextBodyChange = useCallback(
+    (nextText: string) => {
+      const merged = composeFullBody(
+        nextText,
+        imagesRef.current,
+        placementRef.current,
+        audiosRef.current,
+      );
+      applyBodyChange(merged);
+    },
+    [applyBodyChange, composeFullBody],
+  );
+
+  const commitImagesUpdate = useCallback(
+    (nextImages: NoteImageItem[], nextPlacement: NoteImagePlacement = placementRef.current) => {
+      const merged = composeFullBody(
+        textBodyRef.current,
+        nextImages,
+        nextPlacement,
+        audiosRef.current,
+      );
+      setBody(merged);
+      draftRef.current.body = merged;
       dirtyRef.current = true;
       void flushSave();
     },
-    [flushSave],
+    [composeFullBody, flushSave],
+  );
+
+  const commitAudiosUpdate = useCallback(
+    (nextAudios: NoteAudioItem[]) => {
+      const merged = composeFullBody(
+        textBodyRef.current,
+        imagesRef.current,
+        placementRef.current,
+        nextAudios,
+      );
+      setBody(merged);
+      draftRef.current.body = merged;
+      dirtyRef.current = true;
+      void flushSave();
+    },
+    [composeFullBody, flushSave],
+  );
+
+  const runTranscribe = useCallback(
+    (relPath: string) => {
+      const targetNoteId = activeNoteIdRef.current;
+      setTranscribingPaths((prev) => {
+        const next = new Set(prev);
+        next.add(relPath);
+        return next;
+      });
+      setTranscribeErrors((prev) => {
+        if (!(relPath in prev)) return prev;
+        const next = { ...prev };
+        delete next[relPath];
+        return next;
+      });
+      void notes
+        .transcribeAudio(relPath)
+        .then((res) => {
+          if (activeNoteIdRef.current !== targetNoteId) return;
+          const nextAudios = audiosRef.current.map((a) =>
+            a.relPath === relPath ? { ...a, transcript: res.text, polished: false } : a,
+          );
+          commitAudiosUpdate(nextAudios);
+          if (res.text.trim().length > 0) {
+            setAutoExpandVoicePath(relPath);
+          }
+        })
+        .catch((err) => {
+          if (activeNoteIdRef.current !== targetNoteId) return;
+          setTranscribeErrors((prev) => ({
+            ...prev,
+            [relPath]: err instanceof Error ? err.message : String(err),
+          }));
+        })
+        .finally(() => {
+          setTranscribingPaths((prev) => {
+            if (!prev.has(relPath)) return prev;
+            const next = new Set(prev);
+            next.delete(relPath);
+            return next;
+          });
+        });
+    },
+    [commitAudiosUpdate],
+  );
+
+  const handleCommitVoiceClip = useCallback(
+    (clip: RecordedVoiceClip) => {
+      setVoiceRecorderOpen(false);
+      void notes
+        .saveAudioBytes(clip.wavBytes, 'wav')
+        .then((relPath) => {
+          const item: NoteAudioItem = {
+            relPath,
+            durationSec: clip.durationSec,
+            peaks: clip.peaks,
+            transcript: '',
+          };
+          const nextAudios = [...audiosRef.current, item];
+          commitAudiosUpdate(nextAudios);
+          window.requestAnimationFrame(() => {
+            const wrap = bodyWrapRef.current;
+            if (wrap) wrap.scrollTo({ top: wrap.scrollHeight, behavior: 'smooth' });
+          });
+          if (useSettingsStore.getState().settings?.notes?.voiceAutoTranscribe !== false) {
+            runTranscribe(relPath);
+          }
+        })
+        .catch(() => undefined);
+    },
+    [commitAudiosUpdate, runTranscribe],
+  );
+
+  const handleDismissTranscribeError = useCallback((relPath: string) => {
+    setTranscribeErrors((prev) => {
+      if (!(relPath in prev)) return prev;
+      const next = { ...prev };
+      delete next[relPath];
+      return next;
+    });
+  }, []);
+
+  const handleUpdateAudio = useCallback(
+    (relPath: string, patch: Partial<NoteAudioItem>) => {
+      const nextAudios = audiosRef.current.map((a) =>
+        a.relPath === relPath ? { ...a, ...patch } : a,
+      );
+      const isAttachedEditOnly =
+        'noteBelow' in patch && Object.keys(patch).length === 1;
+      if (isAttachedEditOnly) {
+        const merged = composeFullBody(
+          textBodyRef.current,
+          imagesRef.current,
+          placementRef.current,
+          nextAudios,
+        );
+        applyBodyChange(merged);
+      } else {
+        commitAudiosUpdate(nextAudios);
+      }
+    },
+    [applyBodyChange, commitAudiosUpdate, composeFullBody],
+  );
+
+  const handleDeleteAudio = useCallback(
+    (relPath: string) => {
+      const list = audiosRef.current;
+      const idx = list.findIndex((a) => a.relPath === relPath);
+      const removed = idx >= 0 ? list[idx] : undefined;
+      const rescued = removed?.noteBelow?.trim() ?? '';
+      let nextText = textBodyRef.current;
+      const nextAudios = list
+        .filter((a) => a.relPath !== relPath)
+        .map((a) => ({ ...a }));
+
+      // 删除语音时保留用户已写入下方的正文，归并到前一条语音下方或主正文，避免误丢文字
+      if (rescued) {
+        if (idx > 0 && nextAudios[idx - 1]) {
+          const prevBelow = (nextAudios[idx - 1]!.noteBelow ?? '').replace(/\s+$/, '');
+          nextAudios[idx - 1]!.noteBelow = prevBelow ? `${prevBelow}\n${rescued}` : rescued;
+        } else {
+          const base = nextText.replace(/\s+$/, '');
+          nextText = base ? `${base}\n${rescued}` : rescued;
+        }
+      }
+
+      const merged = composeFullBody(nextText, imagesRef.current, placementRef.current, nextAudios);
+      setBody(merged);
+      draftRef.current.body = merged;
+      dirtyRef.current = true;
+      void flushSave();
+      handleDismissTranscribeError(relPath);
+      void notes.deleteAudio(relPath).catch(() => undefined);
+    },
+    [composeFullBody, flushSave, handleDismissTranscribeError],
+  );
+
+  const appendLinesToBody = useCallback(
+    (extra: string) => {
+      const trimmed = extra.trim();
+      if (!trimmed) return;
+      const cur = textBodyRef.current.replace(/\s+$/, '');
+      const nextText = cur ? `${cur}\n${trimmed}` : trimmed;
+      const merged = composeFullBody(
+        nextText,
+        imagesRef.current,
+        placementRef.current,
+        audiosRef.current,
+      );
+      setBody(merged);
+      draftRef.current.body = merged;
+      dirtyRef.current = true;
+      void flushSave();
+    },
+    [composeFullBody, flushSave],
+  );
+
+  // 录音/试听确认期间锁定失焦自动收回，防止未固定弹窗误关丢掉录音
+  useEffect(() => {
+    pickingColorRef.current = voiceRecorderOpen;
+  }, [voiceRecorderOpen]);
+
+  const appendSavedImages = useCallback(
+    (relPaths: string[]) => {
+      const unique = relPaths.filter(
+        (p) => p && !imagesRef.current.some((existing) => existing.relPath === p),
+      );
+      if (unique.length === 0) return;
+      const baseH = imagesRef.current[0]?.heightPx;
+      const nextImages: NoteImageItem[] = [
+        ...imagesRef.current,
+        ...unique.map((relPath) => ({ relPath, alt: '', heightPx: baseH })),
+      ];
+      commitImagesUpdate(nextImages, placementRef.current);
+      setFreshImagePaths(new Set(unique));
+      if (freshImgTimerRef.current !== null) window.clearTimeout(freshImgTimerRef.current);
+      freshImgTimerRef.current = window.setTimeout(() => {
+        freshImgTimerRef.current = null;
+        setFreshImagePaths(new Set());
+      }, 720);
+      window.requestAnimationFrame(() => {
+        const wrap = bodyWrapRef.current;
+        if (wrap) {
+          const atTop =
+            placementRef.current === 'top' ||
+            placementRef.current === 'right' ||
+            placementRef.current === 'left';
+          wrap.scrollTo({
+            top: atTop ? 0 : wrap.scrollHeight,
+            behavior: 'smooth',
+          });
+        }
+      });
+    },
+    [commitImagesUpdate],
+  );
+
+  const handleRemoveImage = useCallback(
+    (relPath: string) => {
+      const nextImages = imagesRef.current.filter((img) => img.relPath !== relPath);
+      commitImagesUpdate(nextImages, placementRef.current);
+      void notes.deleteImage(relPath).catch(() => undefined);
+    },
+    [commitImagesUpdate],
+  );
+
+  const handleReorderImages = useCallback(
+    (fromIdx: number, toIdx: number) => {
+      const list = [...imagesRef.current];
+      if (fromIdx < 0 || toIdx < 0 || fromIdx >= list.length || toIdx >= list.length || fromIdx === toIdx) {
+        return;
+      }
+      const [moved] = list.splice(fromIdx, 1);
+      if (!moved) return;
+      list.splice(toIdx, 0, moved);
+      commitImagesUpdate(list, placementRef.current);
+    },
+    [commitImagesUpdate],
+  );
+
+  const smartFloatWidthPct = useMemo(
+    () =>
+      images.length === 0
+        ? 46
+        : computeSmartFloatWidthPct(
+            textBody,
+            `${bodyWeight} ${bodySize}px ${bodyFont}`,
+            Math.max(180, (bodyWrapRef.current?.clientWidth ?? 312) - 32),
+          ),
+    [bodyFont, bodySize, bodyWeight, images.length, textBody],
+  );
+
+  const handlePlacementChange = useCallback(
+    (next: NoteImagePlacement) => {
+      if (next === placementRef.current) return;
+      const curImgs = imagesRef.current;
+      const enteringFloat = next === 'right' || next === 'left';
+      const leavingSide =
+        (placementRef.current === 'right' ||
+          placementRef.current === 'left' ||
+          placementRef.current === 'free') &&
+        !enteringFloat &&
+        next !== 'free';
+      let nextImgs = curImgs;
+      if (enteringFloat && curImgs.length > 0) {
+        const curW = curImgs[0]?.widthPct;
+        const innerW = Math.max(180, (bodyWrapRef.current?.clientWidth ?? 312) - 32);
+        const smartW =
+          !curW || curW > 64
+            ? computeSmartFloatWidthPct(
+                textBodyRef.current,
+                `${bodyWeight} ${bodySize}px ${bodyFont}`,
+                innerW,
+              )
+            : curW;
+        nextImgs = curImgs.map((img, i) =>
+          i === 0 ? { ...img, widthPct: smartW, xPct: undefined, yPx: undefined } : img,
+        );
+      } else if (leavingSide && curImgs.length > 0) {
+        const curW = curImgs[0]?.widthPct;
+        nextImgs = curImgs.map((img, i) =>
+          i === 0
+            ? {
+                ...img,
+                widthPct: curW && curW <= 68 ? undefined : curW,
+                xPct: undefined,
+                yPx: undefined,
+              }
+            : img,
+        );
+      }
+      commitImagesUpdate(nextImgs, next);
+    },
+    [bodyFont, bodySize, bodyWeight, commitImagesUpdate],
+  );
+
+  const handlePhotoFreeMove = useCallback(
+    (pos: { xPct: number; yPx: number; widthPct?: number; heightPx?: number }) => {
+      const curImgs = imagesRef.current;
+      if (curImgs.length === 0) return;
+      const nextImgs = curImgs.map((img, i) =>
+        i === 0
+          ? {
+              ...img,
+              xPct: pos.xPct,
+              yPx: pos.yPx,
+              ...(pos.widthPct !== undefined ? { widthPct: pos.widthPct } : {}),
+              ...(pos.heightPx !== undefined ? { heightPx: pos.heightPx } : {}),
+            }
+          : img,
+      );
+      commitImagesUpdate(nextImgs, 'free');
+    },
+    [commitImagesUpdate],
+  );
+
+  const canvasObstacles = useMemo<CanvasObstacleBox[]>(
+    () => [
+      ...(photoFreeObstacle ? [photoFreeObstacle] : []),
+      ...voiceFreeObstacles,
+    ],
+    [photoFreeObstacle, voiceFreeObstacles],
+  );
+
+  const canvasMinHeight = useMemo(
+    () => canvasObstacles.reduce((maxH, ob) => Math.max(maxH, ob.top + ob.height + 16), 0),
+    [canvasObstacles],
+  );
+
+  const handleResizeImages = useCallback(
+    (heightPx: number, widthPct?: number) => {
+      const nextImages = imagesRef.current.map((img, idx) =>
+        idx === 0 ? { ...img, heightPx, widthPct } : { ...img, heightPx },
+      );
+      commitImagesUpdate(nextImages, placementRef.current);
+    },
+    [commitImagesUpdate],
+  );
+
+  const handlePhotoDragActive = useCallback((active: boolean) => {
+    pickingColorRef.current = active;
+  }, []);
+
+  const handlePasteImages = useCallback(
+    (files: File[]) => {
+      void (async () => {
+        const saved: string[] = [];
+        for (const f of files) {
+          try {
+            const buf = new Uint8Array(await f.arrayBuffer());
+            if (buf.byteLength === 0) continue;
+            const ext = extFromImageMime(f.type || f.name);
+            const rel = await notes.saveImageBytes(buf, ext);
+            saved.push(rel);
+          } catch {
+            // ignore individual bad image
+          }
+        }
+        if (saved.length > 0) appendSavedImages(saved);
+      })();
+    },
+    [appendSavedImages],
+  );
+
+  const handlePickImages = useCallback(() => {
+    pickingColorRef.current = true;
+    void notes
+      .pickImages()
+      .then((saved) => {
+        if (saved.length > 0) appendSavedImages(saved);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        window.setTimeout(() => {
+          pickingColorRef.current = false;
+        }, 120);
+      });
+  }, [appendSavedImages]);
+
+  // 监听原生 OS 文件拖拽（资源管理器/桌面直接把图片拖到便签纸上，带磁吸轻倾与落纸动画）
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    const win = getCurrentWindow();
+
+    void win
+      .onDragDropEvent((event) => {
+        if (!alive) return;
+        const p = event.payload;
+        if (p.type === 'enter' || p.type === 'over') {
+          if (p.type === 'enter' && p.paths.length > 0 && !p.paths.some(isSupportedImagePath)) {
+            return;
+          }
+          pickingColorRef.current = true;
+          const dpr = window.devicePixelRatio || 1;
+          const cx = window.innerWidth / 2;
+          const cy = window.innerHeight / 2;
+          const lx = p.position.x / dpr;
+          const ly = p.position.y / dpr;
+          const nx = Math.max(-1, Math.min(1, (lx - cx) / Math.max(80, cx)));
+          const ny = Math.max(-1, Math.min(1, (ly - cy) / Math.max(80, cy)));
+          setDropVeil({ active: true, tiltX: nx * 6, tiltY: ny * 4 });
+        } else if (p.type === 'leave') {
+          setDropVeil({ active: false, tiltX: 0, tiltY: 0 });
+          pickingColorRef.current = false;
+        } else if (p.type === 'drop') {
+          setDropVeil({ active: false, tiltX: 0, tiltY: 0 });
+          const imagePaths = p.paths.filter(isSupportedImagePath);
+          if (imagePaths.length > 0) {
+            void notes
+              .saveImageFiles(imagePaths)
+              .then((saved) => {
+                if (saved.length > 0) appendSavedImages(saved);
+              })
+              .catch(() => undefined)
+              .finally(() => {
+                window.setTimeout(() => {
+                  pickingColorRef.current = false;
+                }, 140);
+              });
+          } else {
+            pickingColorRef.current = false;
+          }
+        }
+      })
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => undefined);
+
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [appendSavedImages]);
+
+  const handleToggleTodoPreview = useCallback(
+    (lineIndex: number) => {
+      const nextText = toggleTodoLine(textBodyRef.current, lineIndex);
+      if (nextText === textBodyRef.current) return;
+      const merged = composeFullBody(
+        nextText,
+        imagesRef.current,
+        placementRef.current,
+        audiosRef.current,
+      );
+      setBody(merged);
+      draftRef.current.body = merged;
+      dirtyRef.current = true;
+      void flushSave();
+    },
+    [composeFullBody, flushSave],
   );
 
   const ensureEditThen = useCallback(
@@ -334,6 +1098,7 @@ export default function NoteEditorView() {
         activeNoteIdRef.current = switched.id;
         setActiveNoteId(switched.id);
         setPaletteOpen(false);
+        setVoiceRecorderOpen(false);
         setCycleSlide((prev) => ({ dir, seq: (prev?.seq ?? 0) + 1 }));
         hydrateFromNote(switched, false);
       } catch {
@@ -352,18 +1117,165 @@ export default function NoteEditorView() {
       window.removeEventListener('beforeunload', onBeforeUnload);
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+      if (widgetTapTimerRef.current !== null) window.clearTimeout(widgetTapTimerRef.current);
+      if (freshImgTimerRef.current !== null) window.clearTimeout(freshImgTimerRef.current);
+      if (closeWatchdogRef.current !== null) window.clearTimeout(closeWatchdogRef.current);
     };
   }, [flushSave]);
 
   const handleClose = useCallback(async () => {
-    await flushSave();
-    await notes.closeEditor(activeNoteIdRef.current, true);
+    if (closingRef.current) return;
+    closingRef.current = true;
+    if (autoCloseTimerRef.current !== null) {
+      window.clearTimeout(autoCloseTimerRef.current);
+      autoCloseTimerRef.current = null;
+    }
+    if (closeWatchdogRef.current !== null) {
+      window.clearTimeout(closeWatchdogRef.current);
+    }
+    closeWatchdogRef.current = window.setTimeout(() => {
+      closeWatchdogRef.current = null;
+      closingRef.current = false;
+      setMotion((prev) => (prev?.phase === 'morph-out' ? null : prev));
+    }, 1400);
+    try {
+      await flushSave();
+      // 若落盘等待期间被重新点击唤醒（focus-pulse / pop-in），中止过期的关闭请求
+      if (!closingRef.current) return;
+      await notes.closeEditor(activeNoteIdRef.current, true);
+    } catch {
+      closingRef.current = false;
+      if (closeWatchdogRef.current !== null) {
+        window.clearTimeout(closeWatchdogRef.current);
+        closeWatchdogRef.current = null;
+      }
+    }
   }, [flushSave]);
+
+  // 未点击固定（📌）的临时编辑弹窗：点击外部空白/切换到其他窗口时自动保存并平滑收回牌组；
+  // 一旦固定（pinned === true）或通过撕离方式常驻桌面，则保持常态小组件显示，不会因失焦收回。
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let alive = true;
+    const win = getCurrentWindow();
+    const OPEN_GRACE_MS = 520;
+
+    const scheduleAutoClose = () => {
+      // 仅在窗口确实曾获得过焦点后才响应失焦自动收回：
+      // 防止刚从 WS_EX_NOACTIVATE 牌组点开时，因 Windows 前台锁延迟或 WebView2 启动抖动
+      // 触发虚假 blur，导致弹窗刚飞出又立刻缩回边缘。
+      if (
+        !hasReceivedFocusRef.current ||
+        pinnedRef.current ||
+        closingRef.current ||
+        draggingRef.current ||
+        pickingColorRef.current
+      ) {
+        return;
+      }
+      if (document.querySelector('dialog[open]')) return;
+
+      // 入场形变保护期内失焦先延后到保护期结束再复核真实焦点，避免动画中途瞬时焦点抖动误关
+      const elapsed = performance.now() - openedAtRef.current;
+      const delay = Math.max(
+        120,
+        elapsed < OPEN_GRACE_MS ? Math.ceil(OPEN_GRACE_MS - elapsed) + 120 : 120,
+      );
+
+      clearAutoCloseTimer();
+      autoCloseTimerRef.current = window.setTimeout(() => {
+        autoCloseTimerRef.current = null;
+        const phase = motionRef.current?.phase;
+        if (
+          !alive ||
+          !hasReceivedFocusRef.current ||
+          pinnedRef.current ||
+          closingRef.current ||
+          draggingRef.current ||
+          pickingColorRef.current ||
+          phase === 'morph-prep' ||
+          phase === 'pop-prep' ||
+          document.hasFocus() ||
+          document.querySelector('dialog[open]')
+        ) {
+          return;
+        }
+        void win
+          .isFocused()
+          .then((focused) => {
+            if (
+              focused ||
+              document.hasFocus() ||
+              !alive ||
+              pinnedRef.current ||
+              closingRef.current ||
+              draggingRef.current ||
+              pickingColorRef.current
+            ) {
+              return;
+            }
+            void handleClose();
+          })
+          .catch(() => undefined);
+      }, delay);
+    };
+
+    const onWindowFocus = () => {
+      if (!alive) return;
+      hasReceivedFocusRef.current = true;
+      pickingColorRef.current = false;
+      clearAutoCloseTimer();
+    };
+    window.addEventListener('focus', onWindowFocus);
+
+    void win
+      .onFocusChanged(({ payload: focused }) => {
+        if (!alive) return;
+        if (focused) {
+          hasReceivedFocusRef.current = true;
+          pickingColorRef.current = false;
+          clearAutoCloseTimer();
+        } else {
+          scheduleAutoClose();
+        }
+      })
+      .then((fn) => {
+        if (alive) {
+          unlisten = fn;
+          // 若监听器挂接前窗口已完成聚焦，补齐 hasReceivedFocusRef，确保之后点外部空白照常收回；
+          // 但绝不无条件安排自毁定时器，彻底杜绝弹出后自动缩回。
+          syncInitialFocusFlag();
+        } else {
+          fn();
+        }
+      })
+      .catch(() => undefined);
+
+    const onPointerEnd = () => {
+      draggingRef.current = false;
+    };
+    window.addEventListener('pointerup', onPointerEnd);
+    window.addEventListener('pointercancel', onPointerEnd);
+
+    return () => {
+      alive = false;
+      clearAutoCloseTimer();
+      unlisten?.();
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
+    };
+  }, [clearAutoCloseTimer, handleClose, syncInitialFocusFlag]);
 
   const handleTogglePin = useCallback(async () => {
     const next = !pinned;
+    pinnedRef.current = next;
     setPinned(next);
     draftRef.current.pinned = next;
+    if (next && autoCloseTimerRef.current !== null) {
+      window.clearTimeout(autoCloseTimerRef.current);
+      autoCloseTimerRef.current = null;
+    }
     try {
       const updated = await notes.update({ id: activeNoteIdRef.current, pinned: next });
       setNote(updated);
@@ -442,7 +1354,10 @@ export default function NoteEditorView() {
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, input, textarea, label, [contenteditable="true"], dialog')) return;
     e.preventDefault();
-    void notes.startEditorDrag(activeNoteIdRef.current).catch(() => undefined);
+    draggingRef.current = true;
+    void notes.startEditorDrag(activeNoteIdRef.current).catch(() => {
+      draggingRef.current = false;
+    });
   }, []);
 
   useEffect(() => {
@@ -451,7 +1366,9 @@ export default function NoteEditorView() {
       if (document.querySelector('dialog[open]')) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (paletteOpen) {
+        if (voiceRecorderOpen) {
+          setVoiceRecorderOpen(false);
+        } else if (paletteOpen) {
           setPaletteOpen(false);
         } else {
           void handleClose();
@@ -468,8 +1385,9 @@ export default function NoteEditorView() {
       ) {
         e.preventDefault();
         void cycleNote(1);
-      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'm') {
+      } else if (markdownMode && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
+        void flushSave();
         setPreviewMode((v) => !v);
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
         e.preventDefault();
@@ -478,7 +1396,7 @@ export default function NoteEditorView() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cycleNote, handleClose, handleMarkComplete, paletteOpen]);
+  }, [cycleNote, flushSave, handleClose, handleMarkComplete, markdownMode, paletteOpen, voiceRecorderOpen]);
 
   const pal = paletteOf(color);
   const todoStats = useMemo(() => parseTodoStats(body), [body]);
@@ -487,13 +1405,16 @@ export default function NoteEditorView() {
   const nextShortcut = isMac ? '⌘]' : 'Ctrl+]';
 
   const cardMotionStyle = useMemo<React.CSSProperties>(() => {
-    const base: React.CSSProperties = {
+    const base = {
       backgroundColor: pal.bg,
       color: pal.ink,
-    };
+      '--hmn-paper-bg': pal.bg,
+    } as React.CSSProperties;
     if (!motion) return base;
 
     const easeQuint = 'cubic-bezier(0.22, 1, 0.36, 1)';
+    const easeSpring = 'cubic-bezier(0.2, 0.92, 0.26, 1.03)';
+    const edgeTilt = motion.edge === 'left' ? '1.35deg' : motion.edge === 'bottom' ? '-0.85deg' : '-1.35deg';
     const edgeOrigin =
       motion.edge === 'left'
         ? 'top left'
@@ -514,17 +1435,17 @@ export default function NoteEditorView() {
           : 'right center';
     const dockHoverRadius =
       motion.edge === 'left'
-        ? '6px 14px 14px 6px'
+        ? '6px 16px 16px 6px'
         : motion.edge === 'bottom'
-          ? '14px 14px 6px 6px'
-          : '14px 6px 6px 14px';
+          ? '16px 16px 6px 6px'
+          : '16px 6px 6px 16px';
 
     switch (motion.phase) {
       case 'morph-prep':
         return {
           ...base,
           transformOrigin: edgeOrigin,
-          transform: `scale(${motion.scaleX}, ${motion.scaleY})`,
+          transform: `scale(${motion.scaleX}, ${motion.scaleY}) rotate(${edgeTilt})`,
           borderRadius: edgeRadius,
           opacity: 0.96,
           transition: 'none',
@@ -533,10 +1454,10 @@ export default function NoteEditorView() {
         return {
           ...base,
           transformOrigin: edgeOrigin,
-          transform: 'scale(1, 1)',
-          borderRadius: '16px',
+          transform: 'scale(1, 1) rotate(0deg)',
+          borderRadius: '18px',
           opacity: 1,
-          transition: `transform ${motion.durationMs}ms ${easeQuint}, border-radius ${motion.durationMs}ms ${easeQuint}, opacity 75ms ease-out, box-shadow 260ms ease, background-color 220ms ${easeQuint}`,
+          transition: `transform ${motion.durationMs}ms ${easeSpring}, border-radius ${motion.durationMs}ms ${easeQuint}, opacity 75ms ease-out, box-shadow 260ms ease, background-color 260ms ${easeQuint}`,
         };
       case 'pop-prep':
         return {
@@ -552,23 +1473,23 @@ export default function NoteEditorView() {
           transformOrigin: 'center center',
           transform: 'scale(1, 1)',
           opacity: 1,
-          transition: `transform ${motion.durationMs}ms ${easeQuint}, opacity 85ms ease-out, background-color 220ms ${easeQuint}`,
+          transition: `transform ${motion.durationMs}ms ${easeSpring}, opacity 85ms ease-out, background-color 260ms ${easeQuint}`,
         };
       case 'tear-off':
         return {
           ...base,
           transformOrigin: 'center top',
-          transform: 'scale(1.015)',
+          transform: 'scale(1.018)',
           opacity: 1,
-          transition: `transform 170ms ${easeQuint}, box-shadow 170ms ease, background-color 220ms ${easeQuint}`,
+          transition: `transform 180ms ${easeSpring}, box-shadow 170ms ease, background-color 260ms ${easeQuint}`,
         };
       case 'dragging':
         return {
           ...base,
           transformOrigin: 'center top',
-          transform: `scale(1.015) rotate(${motion.tiltDeg.toFixed(2)}deg)`,
+          transform: `scale(1.018) rotate(${motion.tiltDeg.toFixed(2)}deg)`,
           opacity: 1,
-          transition: `transform 105ms ${easeQuint}, box-shadow 150ms ease, background-color 220ms ${easeQuint}`,
+          transition: `transform 105ms ${easeQuint}, box-shadow 150ms ease, background-color 260ms ${easeQuint}`,
         };
       case 'dock-hover':
         return {
@@ -585,15 +1506,15 @@ export default function NoteEditorView() {
           ...base,
           transformOrigin: 'center center',
           transform: 'scale(1, 1) rotate(0deg)',
-          borderRadius: '16px',
+          borderRadius: '18px',
           opacity: 1,
-          transition: `transform ${motion.durationMs}ms ${easeQuint}, border-radius 160ms ease, box-shadow 180ms ease, background-color 220ms ${easeQuint}`,
+          transition: `transform ${motion.durationMs}ms ${easeSpring}, border-radius 160ms ease, box-shadow 180ms ease, background-color 260ms ${easeQuint}`,
         };
       case 'morph-out':
         return {
           ...base,
           transformOrigin: edgeOrigin,
-          transform: `scale(${motion.scaleX}, ${motion.scaleY})`,
+          transform: `scale(${motion.scaleX}, ${motion.scaleY}) rotate(${edgeTilt})`,
           borderRadius: edgeRadius,
           opacity: 0,
           transition: `transform ${motion.durationMs}ms ${easeQuint}, border-radius ${motion.durationMs}ms ease, opacity ${Math.max(
@@ -623,14 +1544,71 @@ export default function NoteEditorView() {
     : '';
 
   return (
-    <div className="hmn-editor-shell">
+    <div
+      className="hmn-editor-shell"
+      onPointerDown={(e) => {
+        // 点击卡片外围 24px 透明投影留白时，对未固定弹窗同样视为点击外部空白立即收回；
+        // 入场形变期间卡片本身处于缩放态、壳层透明区较大，忽略保护期内的误触以免刚弹出就收回
+        const phase = motionRef.current?.phase;
+        const inOpenGrace =
+          performance.now() - openedAtRef.current < 480 ||
+          phase === 'morph-prep' ||
+          phase === 'pop-prep';
+        if (e.target === e.currentTarget && !pinnedRef.current && !inOpenGrace) {
+          void handleClose();
+        }
+      }}
+    >
       <div
         className={`hmn-editor-card${pinned ? ' is-widget' : ''}${isLifted ? ' is-lifted' : ''}${
           isDockHover ? ' is-dock-hover' : ''
         }${isMorphing ? ' is-morphing' : ''}${focusPulse ? ' is-focus-pulse' : ''}${
-          pal.isDark ? ' is-dark-card' : ''
-        }`}
+          widgetTap ? ' is-paper-tap' : ''
+        }${dropVeil.active ? ' is-drop-hover' : ''}${pal.isDark ? ' is-dark-card' : ''}`}
         style={cardMotionStyle}
+        onPointerDown={() => {
+          hasReceivedFocusRef.current = true;
+          clearAutoCloseTimer();
+        }}
+        onKeyDown={() => {
+          hasReceivedFocusRef.current = true;
+          clearAutoCloseTimer();
+        }}
+        onDragEnter={(e) => {
+          if (Array.from(e.dataTransfer.items ?? []).some((it) => it.kind === 'file' && it.type.startsWith('image/'))) {
+            e.preventDefault();
+            htmlDragDepthRef.current += 1;
+            setDropVeil((prev) => ({ ...prev, active: true }));
+          }
+        }}
+        onDragOver={(e) => {
+          if (Array.from(e.dataTransfer.items ?? []).some((it) => it.kind === 'file' && it.type.startsWith('image/'))) {
+            e.preventDefault();
+            const rect = e.currentTarget.getBoundingClientRect();
+            const nx = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width - 0.5) * 2));
+            const ny = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height - 0.5) * 2));
+            setDropVeil({ active: true, tiltX: nx * 6, tiltY: ny * 4 });
+          }
+        }}
+        onDragLeave={() => {
+          if (htmlDragDepthRef.current > 0) {
+            htmlDragDepthRef.current -= 1;
+            if (htmlDragDepthRef.current === 0) {
+              setDropVeil({ active: false, tiltX: 0, tiltY: 0 });
+            }
+          }
+        }}
+        onDrop={(e) => {
+          htmlDragDepthRef.current = 0;
+          const files = Array.from(e.dataTransfer.files ?? []).filter(
+            (f) => f.type.startsWith('image/') || isSupportedImagePath(f.name),
+          );
+          if (files.length > 0) {
+            e.preventDefault();
+            setDropVeil({ active: false, tiltX: 0, tiltY: 0 });
+            handlePasteImages(files);
+          }
+        }}
       >
         {/* 顶栏 */}
         <header className="hmn-editor-header" onPointerDown={handleDragPointerDown}>
@@ -638,14 +1616,14 @@ export default function NoteEditorView() {
             <button
               type="button"
               className="hmn-editor-dot hmn-editor-dot--close"
-              title={t('notes.close')}
+              data-tip={t('notes.close')}
               aria-label={t('notes.close')}
               onClick={() => void handleClose()}
             />
             <button
               type="button"
               className="hmn-editor-dot hmn-editor-dot--list"
-              title={t('notes.allNotes')}
+              data-tip={t('notes.allNotes')}
               aria-label={t('notes.allNotes')}
               onClick={() => void notes.openManager(activeNoteId)}
             />
@@ -675,8 +1653,18 @@ export default function NoteEditorView() {
           />
 
           <div className="hmn-editor-meta">
+            {activeHeaderCountdown && activeHeaderCountdown.fireAtMs !== null && (
+              <button
+                type="button"
+                className="hmn-editor-live-ink"
+                data-tip="定位提醒"
+                onClick={() => richRef.current?.scrollToTrigger(activeHeaderCountdown.id)}
+              >
+                {formatCountdownDigits(Math.max(0, activeHeaderCountdown.fireAtMs - tickerNow))}
+              </button>
+            )}
             {todoStats.total > 0 && (
-              <span className="hmn-editor-todo-pill" title={t('notes.todoProgress')}>
+              <span className="hmn-editor-todo-pill" data-tip={t('notes.todoProgress')}>
                 {todoStats.done}/{todoStats.total}
               </span>
             )}
@@ -707,29 +1695,34 @@ export default function NoteEditorView() {
             <button
               type="button"
               className="hmn-editor-icon-btn"
-              title={t('notes.allNotes')}
+              data-tip={t('notes.allNotes')}
               aria-label={t('notes.allNotes')}
               onClick={() => void notes.openManager(activeNoteId)}
             >
               <Grip size={13.5} strokeWidth={1.9} aria-hidden="true" />
             </button>
-            <button
-              type="button"
-              className={`hmn-editor-icon-btn${previewMode ? ' is-active' : ''}`}
-              title={previewMode ? t('notes.editMarkdown') : t('notes.previewMarkdown')}
-              aria-label={previewMode ? t('notes.editMarkdown') : t('notes.previewMarkdown')}
-              onClick={() => setPreviewMode((v) => !v)}
-            >
-              {previewMode ? (
-                <Pencil size={13} strokeWidth={1.9} aria-hidden="true" />
-              ) : (
-                <Eye size={13.5} strokeWidth={1.9} aria-hidden="true" />
-              )}
-            </button>
+            {markdownMode && (
+              <button
+                type="button"
+                className={`hmn-editor-icon-btn${previewMode ? ' is-active' : ''}`}
+                data-tip={previewMode ? t('notes.editMarkdown') : t('notes.previewMarkdown')}
+                aria-label={previewMode ? t('notes.editMarkdown') : t('notes.previewMarkdown')}
+                onClick={() => {
+                  void flushSave();
+                  setPreviewMode((v) => !v);
+                }}
+              >
+                {previewMode ? (
+                  <Pencil size={13} strokeWidth={1.9} aria-hidden="true" />
+                ) : (
+                  <Eye size={13.5} strokeWidth={1.9} aria-hidden="true" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               className={`hmn-editor-pin${pinned ? ' is-pinned' : ''}`}
-              title={pinned ? t('notes.unpin') : t('notes.pin')}
+              data-tip={pinned ? t('notes.unpin') : t('notes.pin')}
               aria-label={pinned ? t('notes.unpin') : t('notes.pin')}
               onClick={() => void handleTogglePin()}
             >
@@ -738,38 +1731,214 @@ export default function NoteEditorView() {
           </div>
         </header>
 
-        {/* 正文区 */}
+        {/* 正文、自由画布贴影与自适应语音块共融滚动区 */}
+        {(() => {
+          const isFloatPhoto =
+            images.length > 0 && (placement === 'right' || placement === 'left');
+          return (
+            <div
+              ref={bodyWrapRef}
+              key={cycleSlide ? `b-${cycleSlide.seq}` : 'b-init'}
+              className={`hmn-editor-body-wrap${
+                images.length > 0 || audios.length > 0 ? ' has-photos' : ''
+              }${isFloatPhoto ? ' has-float-photo' : ''}${slideClass}`}
+            >
+              <div
+                className="hmn-canvas-stage"
+                style={canvasMinHeight > 0 ? { minHeight: canvasMinHeight } : undefined}
+              >
+                {photoPlacementHint === 'top' && (
+                  <div className="hmn-photo-drop-slot" aria-hidden="true">
+                    松手置顶图片
+                  </div>
+                )}
+
+                {images.length > 0 && (
+                  <NotePhotoDeck
+                    noteId={activeNoteId}
+                    images={images}
+                    placement={placement}
+                    defaultFloatWidthPct={smartFloatWidthPct}
+                    freshPaths={freshImagePaths}
+                    onRemove={handleRemoveImage}
+                    onReorder={handleReorderImages}
+                    onPlacementChange={handlePlacementChange}
+                    onFreeMove={handlePhotoFreeMove}
+                    onResize={handleResizeImages}
+                    onDragActiveChange={handlePhotoDragActive}
+                    onPlacementHintChange={setPhotoPlacementHint}
+                    onFreeObstacleChange={setPhotoFreeObstacle}
+                  />
+                )}
+
+                {previewMode ? (
+                  <NoteMarkdown
+                    body={textBody}
+                    fontFamily={bodyFont}
+                    fontSize={bodySize}
+                    fontWeight={bodyWeight}
+                    canvasObstacles={canvasObstacles}
+                    emptyPlaceholder={
+                      images.length > 0 || audios.length > 0 ? '' : t('notes.bodyPlaceholder')
+                    }
+                    onToggleTodo={handleToggleTodoPreview}
+                    onDoubleClick={() => {
+                      setPreviewMode(false);
+                      window.requestAnimationFrame(() => richRef.current?.focus(true));
+                    }}
+                  />
+                ) : (
+                  <NoteRichEditor
+                    ref={richRef}
+                    value={textBody}
+                    fontFamily={bodyFont}
+                    fontSize={bodySize}
+                    fontWeight={bodyWeight}
+                    placeholder={
+                      images.length > 0 || audios.length > 0 ? '' : t('notes.bodyPlaceholder')
+                    }
+                    triggers={triggers}
+                    knownApps={knownApps}
+                    onRequestKnownApps={handleRequestKnownApps}
+                    onTriggerAction={handleTriggerAction}
+                    onPasteImages={handlePasteImages}
+                    canvasObstacles={canvasObstacles}
+                    onChange={applyTextBodyChange}
+                    onBlur={() => void flushSave()}
+                    onFormatStateChange={setFormatState}
+                  />
+                )}
+
+                {isFloatPhoto && <div className="hmn-float-clear" aria-hidden="true" />}
+
+                {audios.length > 0 && (
+                  <NoteVoiceDeck
+                    audios={audios}
+                    transcribingPaths={transcribingPaths}
+                    transcribeErrors={transcribeErrors}
+                    onDismissTranscribeError={handleDismissTranscribeError}
+                    autoExpandPath={autoExpandVoicePath}
+                    suspendPlayback={voiceRecorderOpen}
+                    fontFamily={bodyFont}
+                    fontSize={bodySize}
+                    fontWeight={bodyWeight}
+                    previewMode={previewMode}
+                    triggers={triggers}
+                    knownApps={knownApps}
+                    onRequestKnownApps={handleRequestKnownApps}
+                    onTriggerAction={handleTriggerAction}
+                    onPasteImages={handlePasteImages}
+                    onBlurAttached={() => void flushSave()}
+                    onDoubleClickPreview={() => setPreviewMode(false)}
+                    onUpdateAudio={handleUpdateAudio}
+                    onDeleteAudio={handleDeleteAudio}
+                    onRetryTranscribe={runTranscribe}
+                    onInsertText={appendLinesToBody}
+                    onInsertTodo={appendLinesToBody}
+                    onInsertReminder={appendLinesToBody}
+                    onDragActiveChange={handlePhotoDragActive}
+                    onFreeObstaclesChange={setVoiceFreeObstacles}
+                  />
+                )}
+
+                {photoPlacementHint === 'bottom' && (
+                  <div className="hmn-photo-drop-slot" aria-hidden="true">
+                    松手置底图片
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 拖拽图片悬停时的呼吸感纸面承接层（零荧光、跟随光标轻倾的拍立得剪影） */}
         <div
-          key={cycleSlide ? `b-${cycleSlide.seq}` : 'b-init'}
-          className={`hmn-editor-body-wrap${slideClass}`}
+          className={`hmn-drop-veil${dropVeil.active ? ' is-active' : ''}`}
+          style={
+            {
+              '--drop-tx': `${dropVeil.tiltX.toFixed(1)}px`,
+              '--drop-ty': `${dropVeil.tiltY.toFixed(1)}px`,
+              '--drop-rot': `${(dropVeil.tiltX * 0.55).toFixed(2)}deg`,
+              backgroundColor: pal.bg,
+            } as React.CSSProperties
+          }
+          aria-hidden={!dropVeil.active}
         >
-          {previewMode ? (
-            <NoteMarkdown
-              body={body}
-              fontFamily={bodyFont}
-              fontSize={bodySize}
-              fontWeight={bodyWeight}
-              emptyPlaceholder={t('notes.bodyPlaceholder')}
-              onToggleTodo={handleToggleTodoPreview}
-              onDoubleClick={() => {
-                setPreviewMode(false);
-                window.requestAnimationFrame(() => richRef.current?.focus(true));
-              }}
-            />
-          ) : (
-            <NoteRichEditor
-              ref={richRef}
-              value={body}
-              fontFamily={bodyFont}
-              fontSize={bodySize}
-              fontWeight={bodyWeight}
-              placeholder={t('notes.bodyPlaceholder')}
-              onChange={applyBodyChange}
-              onBlur={() => void flushSave()}
-              onFormatStateChange={setFormatState}
-            />
-          )}
+          <div className="hmn-drop-veil__frame">
+            <div className="hmn-drop-veil__cards">
+              <span className="hmn-drop-veil__sheet hmn-drop-veil__sheet--back" />
+              <span className="hmn-drop-veil__sheet hmn-drop-veil__sheet--front">
+                <ImagePlus size={18} strokeWidth={1.8} />
+              </span>
+            </div>
+            <span className="hmn-drop-veil__label">
+              {images.length > 0 ? '松手叠入相册' : '松手贴入便签'}
+            </span>
+          </div>
         </div>
+
+        {/* 贴片便签 / 编辑窗内到期纯文字轻提示条（零框感、零光效，与纸面字感一致） */}
+        {firedBanner && (
+          <div className="hmn-editor-due-whisper" role="status">
+            <span className="hmn-editor-due-whisper__text">
+              <span className="hmn-editor-due-whisper__line">
+                {firedBanner.linePreview || firedBanner.rawToken}
+              </span>
+              <span className="hmn-editor-due-whisper__tag">
+                {firedBanner.kind === 'app'
+                  ? `${firedBanner.appLabel ?? ''} · 已打开`
+                  : formatOverdueElapsed(
+                      firedBanner.firedAtMs ?? firedBanner.fireAtMs ?? tickerNow,
+                      tickerNow,
+                    )}
+              </span>
+            </span>
+            <span className="hmn-editor-due-whisper__ops">
+              <button
+                type="button"
+                className="hmn-editor-due-whisper__btn is-primary"
+                onClick={() => handleTriggerAction(firedBanner.id, 'complete')}
+              >
+                完成
+              </button>
+              <span className="hmn-editor-due-whisper__sep" aria-hidden="true">·</span>
+              {firedBanner.kind === 'app' ? (
+                <button
+                  type="button"
+                  className="hmn-editor-due-whisper__btn"
+                  onClick={() => handleTriggerAction(firedBanner.id, 'rearm')}
+                >
+                  下次再说
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="hmn-editor-due-whisper__btn"
+                  onClick={() => handleTriggerAction(firedBanner.id, 'snooze', 5 * 60 * 1000)}
+                >
+                  +5m
+                </button>
+              )}
+              <span className="hmn-editor-due-whisper__sep" aria-hidden="true">·</span>
+              <button
+                type="button"
+                className="hmn-editor-due-whisper__btn"
+                onClick={() => setFiredBanner(null)}
+              >
+                收起
+              </button>
+            </span>
+          </div>
+        )}
+
+        {/* 1:1 复刻参考视频的物理双胶囊录音浮层（位于底栏上方，不遮挡正文） */}
+        {voiceRecorderOpen && (
+          <NoteVoiceRecorder
+            autoStart
+            onCommit={handleCommitVoiceClip}
+            onClose={() => setVoiceRecorderOpen(false)}
+          />
+        )}
 
         {/* 1:1 复刻视频 00:30–00:33：「Aa」展开式格式化与单条便签字体工具栏 */}
         <NoteFormatToolbar
@@ -796,14 +1965,16 @@ export default function NoteEditorView() {
                 type="button"
                 className="hmn-color-cycle-dot"
                 style={{ backgroundColor: pal.bg }}
-                title={t('notes.cycleColor')}
+                data-tip={t('notes.cycleColor')}
+                data-tip-side="top"
                 aria-label={t('notes.cycleColor')}
                 onClick={handleCycleColor}
               />
               <button
                 type="button"
                 className={`hmn-editor-icon-btn${paletteOpen ? ' is-active' : ''}`}
-                title={t('notes.color')}
+                data-tip={t('notes.color')}
+                data-tip-side="top"
                 aria-label={t('notes.color')}
                 aria-expanded={paletteOpen}
                 onClick={() => setPaletteOpen((v) => !v)}
@@ -824,7 +1995,8 @@ export default function NoteEditorView() {
                         role="radio"
                         aria-checked={selected}
                         aria-label={label}
-                        title={label}
+                        data-tip={label}
+                        data-tip-side="top"
                         className={`hmn-swatch${selected ? ' is-selected' : ''}`}
                         style={{ backgroundColor: p.bg }}
                         onClick={() => {
@@ -836,14 +2008,24 @@ export default function NoteEditorView() {
                   })}
                   <label
                     className="hmn-swatch-add"
-                    title={t('notes.pickCustomColor')}
+                    data-tip={t('notes.pickCustomColor')}
+                    data-tip-side="top"
                     aria-label={t('notes.pickCustomColor')}
+                    onPointerDown={() => {
+                      pickingColorRef.current = true;
+                    }}
                   >
                     <Plus size={10.5} strokeWidth={2.4} aria-hidden="true" />
                     <input
                       type="color"
                       value={isHexColor(color) ? color : pal.bg}
-                      onChange={(e) => void handleCustomHexPick(e.target.value)}
+                      onChange={(e) => {
+                        pickingColorRef.current = false;
+                        void handleCustomHexPick(e.target.value);
+                      }}
+                      onBlur={() => {
+                        pickingColorRef.current = false;
+                      }}
                     />
                   </label>
                 </div>
@@ -853,7 +2035,8 @@ export default function NoteEditorView() {
             <button
               type="button"
               className="hmn-editor-icon-btn hmn-footer-todo-btn"
-              title={t('notes.insertTodo')}
+              data-tip={t('notes.insertTodo')}
+              data-tip-side="top"
               aria-label={t('notes.insertTodo')}
               onClick={handleInsertTodo}
             >
@@ -862,8 +2045,32 @@ export default function NoteEditorView() {
 
             <button
               type="button"
+              className="hmn-editor-icon-btn"
+              data-tip="插入图片"
+              data-tip-side="top"
+              aria-label="插入图片"
+              onClick={handlePickImages}
+            >
+              <ImagePlus size={13.5} strokeWidth={1.9} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              className={`hmn-editor-icon-btn${voiceRecorderOpen ? ' is-active' : ''}`}
+              data-tip={voiceRecorderOpen ? '收起录音' : '语音记录'}
+              data-tip-side="top"
+              aria-label="语音记录"
+              aria-pressed={voiceRecorderOpen}
+              onClick={() => setVoiceRecorderOpen((v) => !v)}
+            >
+              <Mic size={13.5} strokeWidth={1.9} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
               className={`hmn-editor-aa-btn${formatBarOpen ? ' is-active' : ''}`}
-              title={t('notes.formatToolbar')}
+              data-tip={t('notes.formatToolbar')}
+              data-tip-side="top"
               aria-label={t('notes.formatToolbar')}
               aria-pressed={formatBarOpen}
               onClick={() => setFormatBarOpen((v) => !v)}
@@ -876,7 +2083,8 @@ export default function NoteEditorView() {
             <button
               type="button"
               className="hmn-btn hmn-btn--icon-danger"
-              title={t('notes.delete')}
+              data-tip={t('notes.delete')}
+              data-tip-side="top"
               aria-label={t('notes.delete')}
               onClick={() => void handleDelete()}
             >

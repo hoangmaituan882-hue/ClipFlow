@@ -2,7 +2,7 @@ import i18n from '@/i18n';
 
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes == null) return '';
-  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024) return `${bytes}\u00A0B`;
   const units = ['KB', 'MB', 'GB'];
   let v = bytes / 1024;
   let i = 0;
@@ -10,7 +10,7 @@ export function formatBytes(bytes: number | null | undefined): string {
     v /= 1024;
     i += 1;
   }
-  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)}\u00A0${units[i]}`;
 }
 
 /** "刚刚 / 3 分钟前 / 昨天 14:20 / 9月3日"。 */

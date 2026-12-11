@@ -52,6 +52,12 @@
   --cn-separator: rgba(60, 60, 67, 0.29);
   --cn-separator-opaque: #c6c6c8;
 
+  /* ── 滚动条（macOS 悬浮胶囊风格，高对比度下自动增强） ── */
+  --cn-scrollbar-thumb: rgba(0, 0, 0, 0.2);
+  --cn-scrollbar-thumb-hover: rgba(0, 0, 0, 0.42);
+  --cn-scrollbar-thumb-active: rgba(0, 0, 0, 0.56);
+  --cn-scrollbar-track: transparent;
+
   /* ── 玻璃材质 ── */
   --cn-glass-bg: rgba(255, 255, 255, 0.62);
   --cn-glass-bg-thin: rgba(255, 255, 255, 0.45);
@@ -99,18 +105,18 @@
     'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
   --cn-font-mono: 'SF Mono', 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
 
-  /* ── 字号（Text Style 映射到桌面尺寸） ── */
-  --cn-text-large-title: 600 26px/32px var(--cn-font-sans);
-  --cn-text-title-1: 600 22px/28px var(--cn-font-sans);
-  --cn-text-title-2: 600 17px/22px var(--cn-font-sans);
-  --cn-text-title-3: 600 15px/20px var(--cn-font-sans);
-  --cn-text-body: 400 13px/18px var(--cn-font-sans);
-  --cn-text-callout: 400 12px/16px var(--cn-font-sans);
-  --cn-text-footnote: 400 11px/14px var(--cn-font-sans);
-  --cn-text-caption: 500 10px/13px var(--cn-font-sans);
+  /* ── 字号（对齐 Apple macOS 中文 HIG：13px 正文 / 1.45–1.5 倍行高，干净透气且高信息密度） ── */
+  --cn-text-large-title: 600 25px/34px var(--cn-font-sans);
+  --cn-text-title-1: 600 21px/29px var(--cn-font-sans);
+  --cn-text-title-2: 600 16.5px/23px var(--cn-font-sans);
+  --cn-text-title-3: 600 14.5px/21px var(--cn-font-sans);
+  --cn-text-body: 400 13px/20px var(--cn-font-sans);
+  --cn-text-callout: 400 12px/18px var(--cn-font-sans);
+  --cn-text-footnote: 400 11px/16px var(--cn-font-sans);
+  --cn-text-caption: 500 10.5px/15px var(--cn-font-sans);
 
-  /* ── 动效 ── */
-  --cn-ease-out: cubic-bezier(0, 0, 0.2, 1);
+  /* ── 动效（默认参数与实时调节令牌） ── */
+  --cn-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --cn-ease-in: cubic-bezier(0.4, 0, 1, 1);
   --cn-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --cn-ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
@@ -119,6 +125,101 @@
   --cn-duration-fast: 150ms;
   --cn-duration-normal: 240ms;
   --cn-duration-slow: 320ms;
+
+  /* ── 入场动效预设令牌（2a–2j，默认 Apple macOS 原生流体弹性，与 src/lib/motion.ts 同步） ── */
+  --cn-m-playback: 1;
+  --cn-m-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --cn-m-ease-recede: cubic-bezier(0.2, 0.9, 0.1, 1);
+  --cn-m-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --cn-m-recede-dur: 342ms;
+  --cn-m-recede-scale: 0.95;
+  --cn-m-recede-blur: 4px;
+
+  /* 2a Menu / dropdown / popover（macOS 轻柔微弹 +1.1%） */
+  --cn-m-menu-squash-y: 0.94;
+  --cn-m-menu-squash-x: 0.9829;
+  --cn-m-menu-offset: 4px;
+  --cn-m-menu-curve: cubic-bezier(0.2, 1.14, 0.35, 1);
+  --cn-m-menu-dur: 281ms;
+  --cn-m-menu-op-dur: 133ms;
+  --cn-m-menu-exit-dur: 117ms;
+  --cn-m-menu-content-lag: 19ms;
+
+  /* 2b Submenu */
+  --cn-m-submenu-squash-x: 0.95;
+  --cn-m-submenu-squash-y: 0.9917;
+  --cn-m-submenu-offset: 5px;
+  --cn-m-submenu-curve: cubic-bezier(0.2, 1.12, 0.35, 1);
+  --cn-m-submenu-dur: 281ms;
+  --cn-m-submenu-op-dur: 133ms;
+  --cn-m-submenu-exit-dur: 117ms;
+
+  /* 2c Panel / palette / centred dialog（高阻尼 ζ=0.82 轻弹 +1.1%） */
+  --cn-m-panel-scale: 0.96;
+  --cn-m-panel-offset: 8px;
+  --cn-m-panel-curve: linear(0, 0.0603, 0.1947, 0.3539, 0.5089, 0.6447, 0.7556, 0.8411, 0.9038, 0.9476, 0.9766, 0.9945, 1.0046, 1.0095, 1.0111, 1.0107, 1.0093, 1.0076, 1.0058, 1.0043, 1);
+  --cn-m-panel-fallback-curve: cubic-bezier(0.18, 1.32, 0.32, 1);
+  --cn-m-panel-dur: 171ms;
+  --cn-m-panel-op-dur: 76ms;
+  --cn-m-panel-exit-dur: 143ms;
+
+  /* 2d Click-opened window / preview / lightbox（k=600, c=34 紧绷落位） */
+  --cn-m-preview-scale: 0.86;
+  --cn-m-preview-curve: linear(0, 0.0428, 0.1468, 0.2821, 0.4267, 0.5658, 0.6903, 0.7954, 0.8796, 0.9435, 0.9893, 1.0197, 1.0378, 1.0465, 1.0483, 1.0457, 1.0403, 1.0337, 1.0267, 1.02, 1.0141, 1.0092, 1.0053, 1.0023, 1.0002, 0.9989, 0.9981, 0.9977, 0.9977, 0.9978, 0.9981, 0.9984, 1);
+  --cn-m-preview-dur: 379ms;
+  --cn-m-preview-op-dur: 101ms;
+  --cn-m-preview-exit-dur: 138ms;
+  --cn-m-preview-btn-lag: 55ms;
+  --cn-m-preview-btn-dur: 339ms;
+  --cn-m-preview-btn-curve: linear(0, 0.0619, 0.2023, 0.3707, 0.5356, 0.6801, 0.7968, 0.8849, 0.947, 0.9877, 1.0117, 1.0238, 1.0279, 1.027, 1.0235, 1.0189, 1.0142, 1.0099, 1.0064, 1.0038, 1.0019, 1.0006, 0.9998, 0.9994, 1);
+
+  /* 2e Floating toolbar */
+  --cn-m-toolbar-fade-dur: 126ms;
+  --cn-m-toolbar-settle-dur: 144ms;
+  --cn-m-toolbar-widen-dur: 216ms;
+  --cn-m-toolbar-content-dur: 234ms;
+  --cn-m-toolbar-content-lag: 12ms;
+  --cn-m-toolbar-btn-dur: 252ms;
+  --cn-m-toolbar-btn-lag: 18ms;
+  --cn-m-toolbar-slide: 6px;
+  --cn-m-toolbar-exit-dur: 126ms;
+
+  /* 2f Tooltip & hover card */
+  --cn-m-tooltip-dur: 130ms;
+  --cn-m-tooltip-op-dur: 93ms;
+  --cn-m-tooltip-offset: 3px;
+  --cn-m-tooltip-scale: 0.97;
+  --cn-m-tooltip-exit-dur: 120ms;
+
+  /* 2g Accordion / expanding section */
+  --cn-m-accordion-dur: 250ms;
+  --cn-m-accordion-close-dur: 179ms;
+  --cn-m-accordion-offset: 5px;
+  --cn-m-accordion-lag: 30ms;
+
+  /* 2h List / grid / cards */
+  --cn-m-list-dur: 220ms;
+  --cn-m-list-op-dur: 143ms;
+  --cn-m-list-offset: 6px;
+  --cn-m-list-stagger: 24ms;
+  --cn-m-list-exit-dur: 150ms;
+
+  /* 2i Toast / banner（k=600, c=36, +3.3% 利落通知弹） */
+  --cn-m-toast-dur: 380ms;
+  --cn-m-toast-op-dur: 140ms;
+  --cn-m-toast-offset: 10px;
+  --cn-m-toast-stagger: 24ms;
+  --cn-m-toast-curve: linear(0, 0.0413, 0.1409, 0.27, 0.4078, 0.5405, 0.6599, 0.7616, 0.8444, 0.9088, 0.9566, 0.9902, 1.0123, 1.0253, 1.0317, 1.0332, 1.0317, 1.0283, 1.0239, 1.0194, 1.015, 1.011, 1.0077, 1.005, 1.0029, 1.0013, 1.0003, 0.9996, 0.9991, 0.9989, 1);
+  --cn-m-toast-exit-dur: 150ms;
+
+  /* 2j Tab panel / sheet / drawer / page change */
+  --cn-m-tab-dur: 210ms;
+  --cn-m-tab-op-dur: 140ms;
+  --cn-m-tab-out-dur: 105ms;
+  --cn-m-tab-offset: 6px;
+  --cn-m-tab-lag: 20ms;
+  --cn-m-sheet-dur: 242ms;
+  --cn-m-sheet-exit-dur: 160ms;
 }
 
 [data-theme='dark'] {
@@ -162,6 +263,11 @@
   --cn-separator: rgba(84, 84, 88, 0.65);
   --cn-separator-opaque: #38383a;
 
+  --cn-scrollbar-thumb: rgba(255, 255, 255, 0.22);
+  --cn-scrollbar-thumb-hover: rgba(255, 255, 255, 0.42);
+  --cn-scrollbar-thumb-active: rgba(255, 255, 255, 0.58);
+  --cn-scrollbar-track: transparent;
+
   --cn-glass-bg: rgba(30, 30, 32, 0.68);
   --cn-glass-bg-thin: rgba(30, 30, 32, 0.5);
   --cn-glass-bg-thick: rgba(30, 30, 32, 0.8);
@@ -178,17 +284,31 @@
   --cn-shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.5), 0 4px 12px rgba(0, 0, 0, 0.3);
 }
 
-/* 繁体、日文、韩文界面：汉字要用各自地区的字形（同一个字简繁日韩写法不一样，用简体字体显示日文
-   会出现中国式的字形），换成各系统自带的对应 UI 字体 */
-:root:lang(zh-TW) {
-  --cn-font-sans: -apple-system, 'SF Pro Text', 'PingFang TC', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft JhengHei UI',
-    'Microsoft JhengHei', system-ui, sans-serif;
+/* 高对比度模式：确保滚动条滑块达到 WCAG 1.4.11 非文本对比度 */
+@media (prefers-contrast: more) {
+  :root {
+    --cn-scrollbar-thumb: rgba(0, 0, 0, 0.54);
+    --cn-scrollbar-thumb-hover: rgba(0, 0, 0, 0.74);
+    --cn-scrollbar-thumb-active: rgba(0, 0, 0, 0.88);
+    --cn-scrollbar-track: rgba(0, 0, 0, 0.06);
+  }
+  [data-theme='dark'] {
+    --cn-scrollbar-thumb: rgba(255, 255, 255, 0.58);
+    --cn-scrollbar-thumb-hover: rgba(255, 255, 255, 0.78);
+    --cn-scrollbar-thumb-active: rgba(255, 255, 255, 0.92);
+    --cn-scrollbar-track: rgba(255, 255, 255, 0.08);
+  }
+}
+
+/* 仅维护简体中文、英文与日语三套字体排印优化（中英混排自动留气 + 行首标点挤压 + 日文原生字形） */
+:root:lang(zh) {
+  text-autospace: normal;
+  text-spacing-trim: trim-start;
+  font-kerning: normal;
 }
 :root:lang(ja) {
   --cn-font-sans: -apple-system, 'SF Pro Text', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Segoe UI Variable Text', 'Segoe UI',
     'Yu Gothic UI', 'Meiryo UI', 'Meiryo', system-ui, sans-serif;
-}
-:root:lang(ko) {
-  --cn-font-sans: -apple-system, 'SF Pro Text', 'Apple SD Gothic Neo', 'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic',
-    system-ui, sans-serif;
+  text-autospace: normal;
+  text-spacing-trim: trim-start;
 }
