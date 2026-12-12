@@ -173,6 +173,7 @@ export function ColorPicker({
                 else setText(hsvToHex(hsv));
               }}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
               }}
             />

@@ -39,6 +39,8 @@ pub enum HotkeyAction {
     NotesOpenLast,
     /// 呼出灵动岛悬浮问答 / 速算 / 翻译胶囊
     IslandAsk,
+    /// 打开「屏幕时间」独立工作台窗口
+    ScreenTime,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -68,6 +70,7 @@ impl HotkeyAction {
             "notesToggleDeck" => Self::NotesToggleDeck,
             "notesOpenLast" => Self::NotesOpenLast,
             "islandAsk" => Self::IslandAsk,
+            "screenTime" => Self::ScreenTime,
             _ => return None,
         })
     }
@@ -129,6 +132,7 @@ pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
         HotkeyAction::NotesToggleDeck => crate::notes::toggle_deck_enabled(app),
         HotkeyAction::NotesOpenLast => crate::notes::open_last_note(app),
         HotkeyAction::IslandAsk => crate::island::toggle_ask(app),
+        HotkeyAction::ScreenTime => crate::screen_record::open_window(app, None),
     }
 }
 
@@ -166,6 +170,7 @@ pub fn register_all(app: &AppHandle) -> Vec<HotkeyStatus> {
         (HotkeyAction::NotesToggleDeck, hk.notes_toggle_deck),
         (HotkeyAction::NotesOpenLast, hk.notes_open_last),
         (HotkeyAction::IslandAsk, hk.island_ask),
+        (HotkeyAction::ScreenTime, hk.screen_time),
     ];
     for (action, accel) in wanted {
         let accel = accel.trim().to_string();

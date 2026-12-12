@@ -44,6 +44,7 @@ mod popmenu;
 mod record_edit;
 mod record_fx;
 mod platform;
+mod screen_record;
 mod settings;
 mod state;
 mod storage;
@@ -518,6 +519,12 @@ pub fn run() {
             commands::notes::notes_delete_audio,
             commands::notes::notes_transcribe_audio,
             commands::notes::notes_polish_transcript,
+            commands::notes::notes_folders_list,
+            commands::notes::notes_folder_create,
+            commands::notes::notes_folder_update,
+            commands::notes::notes_folder_delete,
+            commands::notes::notes_folder_reorder,
+            commands::notes::notes_move_to_folder,
             commands::input_stats::input_stats_report,
             commands::input_stats::input_stats_today,
             commands::input_stats::input_stats_clear,
@@ -561,6 +568,80 @@ pub fn run() {
             commands::island::island_mixer_set,
             commands::island::island_mixer_reset,
             commands::island::island_mixer_watch,
+            commands::screen_record::screen_record_day_overview,
+            commands::screen_record::screen_record_week_overview,
+            commands::screen_record::screen_record_month_overview,
+            commands::screen_record::screen_record_sidebar_summary,
+            commands::screen_record::screen_record_apps_summary,
+            commands::screen_record::screen_record_app_detail,
+            commands::screen_record::screen_record_search_frames,
+            commands::screen_record::screen_record_replay_frames,
+            commands::screen_record::screen_record_export_replay_gif,
+            commands::screen_record::screen_record_delete_app_frames,
+            commands::screen_record::screen_record_delete_frame,
+            commands::screen_record::screen_record_live_tick,
+            commands::screen_record::screen_record_set_paused,
+            commands::screen_record::screen_record_set_privacy_blur,
+            commands::screen_record::screen_record_open_window,
+            commands::screen_record::screen_record_focus_last_flow,
+            commands::screen_record::screen_record_add_manual_session,
+            commands::screen_record::screen_record_projects_list,
+            commands::screen_record::screen_record_project_upsert,
+            commands::screen_record::screen_record_project_delete,
+            commands::screen_record::screen_record_rules_list,
+            commands::screen_record::screen_record_rule_create,
+            commands::screen_record::screen_record_rule_toggle,
+            commands::screen_record::screen_record_rule_delete,
+            commands::screen_record::screen_record_app_update,
+            commands::screen_record::screen_record_session_reclassify,
+            commands::screen_record::screen_record_memory_read,
+            commands::screen_record::screen_record_memory_write,
+            commands::screen_record::screen_record_events_list,
+            commands::screen_record::screen_record_standup_md,
+            commands::screen_record::screen_record_ask_memory,
+            commands::screen_record::screen_record_island_state,
+            commands::screen_record::screen_record_island_rest,
+            commands::screen_record::screen_record_island_end_rest,
+            commands::screen_record::screen_record_island_not_drift,
+            commands::screen_record::screen_record_storage_overview,
+            commands::screen_record::screen_record_maintenance_update,
+            commands::screen_record::screen_record_maintenance_preview,
+            commands::screen_record::screen_record_maintenance_run,
+            commands::screen_record::screen_record_set_capture_dir,
+            commands::screen_record::screen_record_open_frames_dir,
+            commands::screen_record::screen_record_clear_cache,
+            commands::screen_record::screen_record_toggle_frame_star,
+            commands::screen_record::screen_record_dynamics_day,
+            commands::screen_record::screen_record_dynamics_plan,
+            commands::screen_record::screen_record_dynamics_run,
+            commands::screen_record::screen_record_dynamics_cancel,
+            commands::screen_record::screen_record_dynamics_delete,
+            commands::screen_record::screen_record_dynamics_force_merge,
+            commands::screen_record::screen_record_dynamics_frames,
+            commands::screen_record::screen_record_ai_conversations,
+            commands::screen_record::screen_record_ai_create_conversation,
+            commands::screen_record::screen_record_ai_rename_conversation,
+            commands::screen_record::screen_record_ai_delete_conversation,
+            commands::screen_record::screen_record_ai_messages,
+            commands::screen_record::screen_record_ai_send,
+            commands::screen_record::screen_record_ai_cancel,
+            commands::screen_record::screen_record_reclassify_recent,
+            commands::screen_record::screen_record_calendar_upsert,
+            commands::screen_record::screen_record_calendar_delete,
+            commands::screen_record::screen_record_copy_frame_image,
+            commands::screen_record::screen_record_frame_to_note,
+            commands::screen_record::screen_record_life_overview,
+            commands::screen_record::screen_record_life_read,
+            commands::screen_record::screen_record_life_write,
+            commands::screen_record::screen_record_life_generate,
+            commands::screen_record::screen_record_life_open_folder,
+            commands::screen_record::screen_record_pulse_range,
+            commands::screen_record::screen_record_pulse_config_get,
+            commands::screen_record::screen_record_pulse_config_set,
+            commands::screen_record::screen_record_pulse_categories_get,
+            commands::screen_record::screen_record_pulse_categories_save,
+            commands::screen_record::screen_record_pulse_categories_reset,
+            commands::screen_record::screen_record_pulse_categories_open_file,
         ]);
 
     // 这是 windows_subsystem = "windows" 的 GUI 进程，没有控制台，panic 信息进虚空。
@@ -647,6 +728,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // 授权 asset: 协议访问当前数据目录与用户自定义的屏幕回溯图片目录
+    let _ = app.asset_protocol_scope().allow_directory(paths.root(), true);
+    let custom_sr_dir = settings.screen_record.capture_dir.trim();
+    if !custom_sr_dir.is_empty() {
+        let p = std::path::PathBuf::from(custom_sr_dir);
+        let _ = std::fs::create_dir_all(&p);
+        let _ = app.asset_protocol_scope().allow_directory(&p, true);
+    }
+
     app.manage(AppState::new(paths, settings, db, log_guard));
     tray::build(&handle)?;
     Ok(())
@@ -675,6 +765,7 @@ fn on_ready(app: &AppHandle) {
     notes::triggers::start(app);
     island::reconfigure(app);
     input_stats::start(app);
+    screen_record::start(app);
     clipboard::start(app);
     sync::start(app);
     otp::start(app);
@@ -744,6 +835,7 @@ fn on_system_event(event: SystemEvent) {
                 otp::mail::kick();
                 // 清理休眠前遗留的键盘按住态，避免唤醒后出现假修饰键组合
                 input_stats::on_system_resume();
+                screen_record::on_system_resume();
             }
             if event == SystemEvent::DisplayChanged {
                 schedule_overlay_prewarm(app);
@@ -820,8 +912,8 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                     quit(app);
                 }
             }
-            // 识字窗口、AI 窗口、所有笔记窗口复用，关闭 = 隐藏
-            ocr::WINDOW | ai::WINDOW | notes::MANAGER_WINDOW => {
+            // 识字窗口、AI 窗口、所有笔记窗口、屏幕时间工作台复用，关闭 = 隐藏
+            ocr::WINDOW | ai::WINDOW | notes::MANAGER_WINDOW | screen_record::WINDOW => {
                 api.prevent_close();
                 let _ = window.hide();
             }
@@ -854,6 +946,7 @@ fn shutdown(app: &AppHandle) {
         return;
     }
     input_stats::shutdown(app);
+    screen_record::shutdown();
     island::mixer::pause_watch();
     island::osd_suppress::stop();
     if let Some(st) = app.try_state::<AppState>() {

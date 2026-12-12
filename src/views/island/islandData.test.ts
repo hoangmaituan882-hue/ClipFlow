@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { MediaSnapshot, NoteItem, NoteTrigger, WeatherSnapshot } from '@/lib/types';
+import type { IslandScreenTimePayload, MediaSnapshot, NoteItem, NoteTrigger, WeatherSnapshot } from '@/lib/types';
 
 import {
   activeFocus,
@@ -33,6 +33,7 @@ import {
   nextEvent,
   quickTimerToFocus,
   recentInputBars,
+  resolveScreenTimeVisual,
   shouldYieldWheel,
   selectActivities,
   toggleNoteTodoLine,
@@ -653,5 +654,86 @@ describe('weatherUtils', () => {
     expect(shouldYieldWheel({ axis: 'horizontal', scrollWidth: 460, clientWidth: 300 }, 0, 100)).toBe(true);
     // 番茄钟刻度尺旋钮始终独占滚轮
     expect(shouldYieldWheel({ axis: 'always' }, 0, 100)).toBe(true);
+  });
+
+  it('surfaces screen-time urgent and ambient states into primary pill or orbit bubbles', () => {
+    const now = 1_700_000_000_000;
+    const baseSt: IslandScreenTimePayload = {
+      scene: 'flow',
+      appName: 'VS Code',
+      exeKey: 'code.exe',
+      subwindowName: 'main.ts',
+      domain: null,
+      stage: 'flow',
+      continuousMs: 2 * 60_000,
+      driftLevel: 0,
+      triggerDriftBanner: false,
+      returnAppName: null,
+      focusProgress: 0.65,
+      distractBudgetLeft: 0.8,
+      todayActiveMs: 3_600_000,
+      todayFocusPct: 78,
+      restUntilMs: 0,
+      privacyShield: false,
+      capturePaused: false,
+    };
+
+    // 短于 5 分钟的普通心流静默不打扰
+    expect(resolveScreenTimeVisual(baseSt, now)).toBeNull();
+
+    // 连续分心 >= 3 分钟（driftLevel >= 2）进入高优先态并占据主胶囊（或伴随圆泡）
+    const driftSt: IslandScreenTimePayload = {
+      ...baseSt,
+      scene: 'distract',
+      appName: 'Edge',
+      domain: 'bilibili.com',
+      stage: 'distract',
+      continuousMs: 4 * 60_000,
+      driftLevel: 2,
+      distractBudgetLeft: 0.5,
+    };
+    const driftVis = resolveScreenTimeVisual(driftSt, now);
+    expect(driftVis?.urgent).toBe(true);
+    expect(driftVis?.color).toBe('#ff6b4a');
+    expect(
+      selectActivities({
+        media: null,
+        showMedia: true,
+        focus: null,
+        upcoming: null,
+        screenTime: driftSt,
+        showScreenTime: true,
+        now,
+      }),
+    ).toEqual({ primary: 'screentime', leftBubble: null, rightBubble: null });
+
+    // 正在播放音乐 + 深度心流 >= 5 分钟：音乐占主胶囊，屏幕时间专注圆环退居右侧伴随圆泡
+    const deepFlowSt: IslandScreenTimePayload = { ...baseSt, continuousMs: 12 * 60_000 };
+    const playingMedia: MediaSnapshot = {
+      active: true,
+      playing: true,
+      title: 'Track',
+      artist: 'Artist',
+      album: '',
+      appId: 'Spotify',
+      positionMs: 10_000,
+      durationMs: 180_000,
+      updatedAtMs: now,
+      canNext: true,
+      canPrev: true,
+      hasArt: false,
+      artKey: '',
+    };
+    expect(
+      selectActivities({
+        media: playingMedia,
+        showMedia: true,
+        focus: null,
+        upcoming: null,
+        screenTime: deepFlowSt,
+        showScreenTime: true,
+        now,
+      }),
+    ).toEqual({ primary: 'media', leftBubble: null, rightBubble: 'screentime' });
   });
 });

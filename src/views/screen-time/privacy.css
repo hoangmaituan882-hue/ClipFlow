@@ -1,0 +1,23 @@
+/* 防窥模糊样式（adapted from ScreenMemoDesktop, AGPL-3.0）。
+   开启防窥模糊（data-privacy-blur="true"）时自动柔和模糊敏感窗口标题、应用名与回溯缩略图，
+   鼠标悬停单个元素可临时清晰查看。 */
+
+[data-privacy-blur='true'] .st-sensitive {
+  filter: blur(6px);
+  transition: filter 160ms ease-out;
+}
+
+[data-privacy-blur='true'] .st-sensitive:hover,
+[data-privacy-blur='true'] .st-sensitive:focus-visible {
+  filter: blur(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-privacy-blur='true'] .st-sensitive {
+    transition: none;
+  }
+}
+
+[data-reduced-motion='true'] [data-privacy-blur='true'] .st-sensitive {
+  transition: none;
+}

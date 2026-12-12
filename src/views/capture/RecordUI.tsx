@@ -445,6 +445,7 @@ function NumberField({ label, value, unit, min, max, onChange }: { label: string
           onBlur={commit}
           onKeyDown={(e) => {
             e.stopPropagation();
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter') commit();
           }}
         />
@@ -471,6 +472,7 @@ function ColorField({ label, value, onChange }: { label: string; value: string; 
           onBlur={commit}
           onKeyDown={(e) => {
             e.stopPropagation();
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter') commit();
           }}
         />

@@ -91,6 +91,9 @@ pub async fn settings_set(app: AppHandle, mut settings: Settings) -> AppResult<S
     if before.island != next.island {
         crate::island::reconfigure(&app);
     }
+    if before.screen_record != next.screen_record {
+        crate::screen_record::reconfigure(&app);
+    }
     if before.clipboard.mail_codes != next.clipboard.mail_codes
         || before.general.offline_mode != next.general.offline_mode
     {

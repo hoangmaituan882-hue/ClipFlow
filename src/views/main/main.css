@@ -1,5 +1,5 @@
-/* 主窗口（规格 06 §6.1）：左侧边栏 + 右内容区。有 Mica 时侧边栏透出系统材质。 */
-html[data-view='main'][data-glass='off'] body {
+/* 主窗口（规格 06 §6.1）：左侧边栏 + 右内容区。有 Mica 时侧边栏透出系统材质。底色画在 #root 上以免传播到透明直角画布。 */
+html[data-view='main'][data-glass='off'] #root {
   background: var(--cn-bg-window);
 }
 

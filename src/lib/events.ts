@@ -179,6 +179,14 @@ export interface EventMap {
   'island-wifi-changed': null;
   /** 按应用分轨混音实时电平峰值（仅在打开混音子页时按需推送） */
   'island-mixer-peaks': import('./types').MixerPeaksPayload;
+  /** 屏幕时间实时心跳（应用/分期跃迁或节流刷新） */
+  'screen-record-tick': import('./types').ScreenRecordLiveTick;
+  /** 屏幕时间数据变更（补录 / 改规则 / 改项目），触发查询失效刷新 */
+  'screen-record-changed': null;
+  /** 屏幕时间 → 灵动岛 8 场景实时联动事件 */
+  'screen-record-island': import('./types').IslandScreenTimePayload;
+  /** 屏幕时间动态 AI 归纳实时流式进度 */
+  'screen-record-dynamics-progress': import('./types').DynamicsBatchStatus;
 }
 
 export type EventName = keyof EventMap;

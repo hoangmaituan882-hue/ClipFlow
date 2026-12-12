@@ -256,6 +256,8 @@ pub struct DefaultHotkeys {
     pub notes_open_last: &'static str,
     /// 呼出灵动岛悬浮问答 / 速算 / 翻译胶囊
     pub island_ask: &'static str,
+    /// 打开「屏幕时间」独立工作台窗口
+    pub screen_time: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -503,6 +505,33 @@ pub struct SysOcrLine {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// 屏幕时间采集：前台活动窗口与键鼠空闲时间快照（跨平台抽象，不含原生句柄类型）。
+#[derive(Clone, Debug, Default)]
+pub struct ActiveWindowSample {
+    pub hwnd: u64,
+    /// 归一化小写可执行文件名（如 `code.exe`、`chrome.exe`）
+    pub exe_key: String,
+    /// 人类可读应用名（PE FileDescription 或可执行名）
+    pub display_name: String,
+    pub exe_path: Option<PathBuf>,
+    /// 截断清洗后的单行窗口标题（<= 512 chars）
+    pub title: String,
+    /// 系统最后一次键鼠输入距今的毫秒数
+    pub idle_ms: u32,
+    /// 锁屏 / UAC / 任务栏 / 桌面空壳等非有效活动面
+    pub is_locked_or_inactive: bool,
+    /// 当前窗口是否属于 ClipFlow 自身进程
+    pub is_own_process: bool,
+}
+
+/// 正在发声的后台应用（用于屏幕时间「伴随轨」：音乐 / 语音会议，绝不重复计入前台时长）。
+#[derive(Clone, Debug)]
+pub struct ActiveAudioApp {
+    pub exe_key: String,
+    pub display_name: String,
+    pub is_call_like: bool,
 }
 
 #[cfg(test)]

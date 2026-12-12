@@ -11,6 +11,7 @@ pub mod input_stats;
 pub mod island;
 pub mod library;
 pub mod notes;
+pub mod screen_record;
 pub mod sync;
 pub mod system;
 pub mod tools;

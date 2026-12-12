@@ -8,6 +8,7 @@ pub mod input_stats;
 pub mod note_triggers;
 pub mod notes;
 pub mod ocr;
+pub mod screen_record;
 pub mod screenshots;
 pub mod secrets;
 pub mod sync;
@@ -29,6 +30,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (6, include_str!("../../migrations/006_notes_font.sql")),
     (7, include_str!("../../migrations/007_note_triggers.sql")),
     (8, include_str!("../../migrations/008_input_stats.sql")),
+    (9, include_str!("../../migrations/009_note_folders.sql")),
+    (10, include_str!("../../migrations/010_screen_record.sql")),
+    (11, include_str!("../../migrations/011_screen_record_storage.sql")),
+    (12, include_str!("../../migrations/012_screen_record_dynamics.sql")),
+    (13, include_str!("../../migrations/013_pulse_telemetry.sql")),
 ];
 
 pub struct Db {

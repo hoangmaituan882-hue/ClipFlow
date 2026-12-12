@@ -1,0 +1,409 @@
+//! Windows 屏幕时间采集底层（前台窗口 / UWP 解包 / 锁屏与壳面过滤 / 空闲计时 / WASAPI 伴随音轨 / 唤回心流窗 / 磁盘余量）。
+//!
+//! 版权致谢：前台窗口归属、壳面过滤与 WASAPI 音频会话采样逻辑参考并移植自
+//! Patina (https://github.com/Ceceliaee/patina, MIT License, Copyright (c) 2026 Ceceliaee)，
+//! 已按 ClipFlow 规范清理全部运行时 unwrap/expect，并复用 `window_enum` 的 PE FileDescription 缓存与 UWP 子进程解析。
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use windows::core::Interface;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::Media::Audio::{
+    eMultimedia, eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
+    IMMDeviceEnumerator, MMDeviceEnumerator,
+};
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow,
+    GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, SW_RESTORE, WS_EX_TOOLWINDOW,
+};
+
+use super::util::{from_wide, handle_of, hwnd as to_hwnd, pcwstr, wide};
+use super::window_enum;
+use crate::platform::{ActiveAudioApp, ActiveWindowSample, PhysicalRect, WindowHandle};
+
+const MAX_TITLE_CHARS: usize = 512;
+const MAX_AUDIO_SESSIONS: usize = 48;
+
+/// 采集一次前台活动窗口与系统空闲时长快照。
+pub fn sample_active_window() -> ActiveWindowSample {
+    let idle_ms = query_idle_ms();
+
+    // SAFETY: 只读 Win32 窗口查询。
+    let fg = unsafe { GetForegroundWindow() };
+    if is_inactive_hwnd(fg) {
+        return ActiveWindowSample {
+            idle_ms,
+            is_locked_or_inactive: true,
+            ..Default::default()
+        };
+    }
+
+    let root_owner = unsafe {
+        let root = GetAncestor(fg, GA_ROOTOWNER);
+        if root.0.is_null() {
+            fg
+        } else {
+            root
+        }
+    };
+    if is_inactive_hwnd(root_owner) {
+        return ActiveWindowSample {
+            idle_ms,
+            is_locked_or_inactive: true,
+            ..Default::default()
+        };
+    }
+
+    let mut pid = 0u32;
+    // SAFETY: 只读查询。
+    unsafe { GetWindowThreadProcessId(root_owner, Some(&mut pid)) };
+    let own_pid = unsafe { GetCurrentProcessId() };
+    let is_own_process = pid != 0 && pid == own_pid;
+
+    let window_class = read_window_class(fg);
+    let raw_title = read_window_title(fg);
+    let title = sanitize_title(&raw_title);
+
+    let win_handle = WindowHandle(handle_of(root_owner));
+    let Some(app_info) = window_enum::app_info_of(win_handle) else {
+        return ActiveWindowSample {
+            hwnd: handle_of(fg),
+            idle_ms,
+            is_locked_or_inactive: true,
+            is_own_process,
+            ..Default::default()
+        };
+    };
+
+    let exe_key = app_info
+        .exe_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| app_info.name.to_ascii_lowercase());
+
+    if exe_key.is_empty() || is_lock_or_shell_surface(root_owner, &exe_key, &window_class) {
+        return ActiveWindowSample {
+            hwnd: handle_of(fg),
+            exe_key,
+            display_name: app_info.name,
+            exe_path: app_info.exe_path,
+            title,
+            idle_ms,
+            is_locked_or_inactive: true,
+            is_own_process,
+        };
+    }
+
+    ActiveWindowSample {
+        hwnd: handle_of(fg),
+        exe_key,
+        display_name: app_info.name,
+        exe_path: app_info.exe_path,
+        title,
+        idle_ms,
+        is_locked_or_inactive: false,
+        is_own_process,
+    }
+}
+
+/// 枚举当前默认播放设备上的活跃发声应用（跳过系统提示音与零 PID）。
+pub fn list_active_audio_apps() -> Vec<ActiveAudioApp> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::<String>::new();
+
+    // SAFETY: 在调用线程临时初始化 MTA COM 并在退出前成对反初始化；所有接口调用失败均安全返回空列表。
+    unsafe {
+        let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let need_uninit = com_hr.is_ok();
+
+        let result = (|| -> windows::core::Result<()> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+            let mgr: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+            let sessions = mgr.GetSessionEnumerator()?;
+            let count = (sessions.GetCount()? as usize).min(MAX_AUDIO_SESSIONS);
+
+            for i in 0..count {
+                let Ok(ctrl) = sessions.GetSession(i as i32) else {
+                    continue;
+                };
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                if ctrl2.IsSystemSoundsSession().is_ok() {
+                    continue;
+                }
+                let Ok(st) = ctrl2.GetState() else {
+                    continue;
+                };
+                if st != AudioSessionStateActive {
+                    continue;
+                }
+                let Ok(pid) = ctrl2.GetProcessId() else {
+                    continue;
+                };
+                if pid == 0 {
+                    continue;
+                }
+                let Some(info) = window_enum::app_info_of_pid(pid) else {
+                    continue;
+                };
+                let exe_key = info
+                    .exe_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_else(|| info.name.to_ascii_lowercase());
+                if exe_key.is_empty() || !seen.insert(exe_key.clone()) {
+                    continue;
+                }
+                let is_call_like = is_call_app(&exe_key, &info.name);
+                out.push(ActiveAudioApp {
+                    exe_key,
+                    display_name: info.name,
+                    is_call_like,
+                });
+            }
+            Ok(())
+        })();
+
+        if result.is_err() {
+            // 音频设备拔出或服务重启时静默返回已收集部分
+        }
+        if need_uninit {
+            CoUninitialize();
+        }
+    }
+
+    out
+}
+
+/// 查询指定前台窗口句柄所在物理显示器的屏幕坐标矩形（供多屏精准抓帧匹配使用）。
+pub fn monitor_rect_for_window(handle: u64) -> Option<PhysicalRect> {
+    if handle == 0 {
+        return None;
+    }
+    let h = to_hwnd(handle);
+    // SAFETY: 只读 Win32 显示器边界查询，先检查 IsWindow 避免失效句柄。
+    unsafe {
+        if !IsWindow(Some(h)).as_bool() {
+            return None;
+        }
+        let hmon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        if hmon.is_invalid() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut info).as_bool() {
+            return None;
+        }
+        let r = info.rcMonitor;
+        let w = (r.right - r.left).max(0) as u32;
+        let h_px = (r.bottom - r.top).max(0) as u32;
+        if w == 0 || h_px == 0 {
+            return None;
+        }
+        Some(PhysicalRect::new(r.left, r.top, w, h_px))
+    }
+}
+
+/// 将指定窗口句柄置回前台（供灵动岛分心轻提「切回上一心流窗口 ↩」使用）。
+pub fn focus_window_handle(handle: u64) -> bool {
+    if handle == 0 {
+        return false;
+    }
+    let h = to_hwnd(handle);
+    // SAFETY: 先检查 IsWindow 防止无效句柄，最小化时先还原再置前。
+    unsafe {
+        if !IsWindow(Some(h)).as_bool() {
+            return false;
+        }
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        SetForegroundWindow(h).as_bool()
+    }
+}
+
+/// 当原窗口句柄已关闭时，回退查找同 `exe_key` 的存活可见顶层窗口并置前。
+pub fn focus_window_by_exe(exe_key: &str) -> bool {
+    let target = exe_key.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return false;
+    }
+    let Ok(windows) = window_enum::enumerate_top_level() else {
+        return false;
+    };
+    for w in windows {
+        let Some(info) = window_enum::app_info_of(w.handle) else {
+            continue;
+        };
+        let key = info
+            .exe_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_else(|| info.name.to_ascii_lowercase());
+        if key == target && focus_window_handle(w.handle.0) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 查询目标路径所在磁盘卷的 `(总字节数, 可用字节数)`（用于存储页整盘分段条与 `< 500 MB` 熔断保护）。
+pub fn disk_space_bytes(path: &Path) -> Option<(u64, u64)> {
+    let probe = if path.exists() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    let w = wide(&probe.to_string_lossy());
+    let mut free_for_caller = 0u64;
+    let mut total_bytes = 0u64;
+    // SAFETY: 只读查询目录所在卷总容量与剩余空间。
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            pcwstr(&w),
+            Some(&mut free_for_caller),
+            Some(&mut total_bytes),
+            None,
+        )
+        .is_ok()
+    };
+    ok.then_some((total_bytes, free_for_caller))
+}
+
+fn query_idle_ms() -> u32 {
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: 结构体大小已显式填写。
+    unsafe {
+        if GetLastInputInfo(&mut info).as_bool() {
+            GetTickCount().wrapping_sub(info.dwTime)
+        } else {
+            0
+        }
+    }
+}
+
+fn is_inactive_hwnd(h: HWND) -> bool {
+    // SAFETY: 只读查询。
+    unsafe {
+        h.0.is_null()
+            || !IsWindow(Some(h)).as_bool()
+            || !IsWindowVisible(h).as_bool()
+            || IsIconic(h).as_bool()
+    }
+}
+
+fn read_window_title(h: HWND) -> String {
+    let mut buf = [0u16; 512];
+    // SAFETY: 固定栈缓冲区。
+    let len = unsafe { GetWindowTextW(h, &mut buf) };
+    if len <= 0 {
+        return String::new();
+    }
+    from_wide(&buf[..len as usize])
+}
+
+fn read_window_class(h: HWND) -> String {
+    let mut buf = [0u16; 256];
+    // SAFETY: 固定栈缓冲区。
+    let len = unsafe { GetClassNameW(h, &mut buf) };
+    if len <= 0 {
+        return String::new();
+    }
+    from_wide(&buf[..len as usize])
+}
+
+fn is_lock_or_shell_surface(root_owner: HWND, exe_key: &str, window_class: &str) -> bool {
+    if matches!(
+        exe_key,
+        "lockapp.exe"
+            | "logonui.exe"
+            | "searchhost.exe"
+            | "searchapp.exe"
+            | "shellexperiencehost.exe"
+            | "startmenuexperiencehost.exe"
+            | "textinputhost.exe"
+            | "screenclippinghost.exe"
+    ) {
+        return true;
+    }
+
+    if exe_key == "explorer.exe" {
+        let cls = window_class.to_ascii_lowercase();
+        if !matches!(cls.as_str(), "cabinetwclass" | "explorewclass") {
+            return true;
+        }
+        // 仅允许真正的资源管理器顶层窗，过滤工具窗与从属弹层
+        unsafe {
+            if let Ok(owner) = GetWindow(root_owner, GW_OWNER) {
+                if !owner.0.is_null() {
+                    return true;
+                }
+            }
+            let ex = GetWindowLongPtrW(root_owner, GWL_EXSTYLE) as u32;
+            if (ex & WS_EX_TOOLWINDOW.0) != 0 {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn sanitize_title(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX_TITLE_CHARS)
+        .collect();
+    cleaned.trim().to_string()
+}
+
+fn is_call_app(exe_key: &str, display_name: &str) -> bool {
+    let hay = format!(
+        "{} {}",
+        exe_key.to_ascii_lowercase(),
+        display_name.to_ascii_lowercase()
+    );
+    const CALL_TOKENS: &[&str] = &[
+        "wemeet",
+        "tencent meeting",
+        "腾讯会议",
+        "zoom",
+        "teams",
+        "discord",
+        "feishu",
+        "lark",
+        "飞书",
+        "dingtalk",
+        "钉钉",
+        "slack",
+        "skype",
+        "webex",
+        "facetime",
+    ];
+    CALL_TOKENS.iter().any(|t| hay.contains(t))
+}

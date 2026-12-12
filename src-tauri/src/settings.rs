@@ -35,8 +35,136 @@ pub struct Settings {
     pub notes: NotesSettings,
     pub input_stats: InputStatsSettings,
     pub island: IslandSettings,
+    pub screen_record: ScreenRecordSettings,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// 上一次屏幕记忆存储维护的真实执行记录（供存储页头条与刻度卡底栏展示）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ScreenRecordMaintenanceRun {
+    pub finished_at_ms: i64,
+    pub compressed_count: usize,
+    pub deleted_count: usize,
+    pub bytes_freed: u64,
+    pub failed_count: usize,
+    pub compress_target_kb: u32,
+}
+
+/// 「屏幕时间与视觉回溯」设置（纯本地采集与隐私边界配置）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ScreenRecordSettings {
+    /// 是否开启后台屏幕时间统计
+    pub enabled: bool,
+    /// 是否开启视觉回溯抓帧（dHash 帧差去重 + 隐私守卫）
+    pub capture_enabled: bool,
+    /// 自定义视觉回溯图片保存目录（空字符串 = 默认 `<数据目录>/screen_record`）
+    pub capture_dir: String,
+    /// 全局最小截屏间隔（秒，2..=300，默认 10）
+    pub capture_interval_secs: u32,
+    /// 全局每帧目标体积上限（KB，0 = 不限制，默认 160）
+    pub target_kb: u32,
+    /// 帧库总空间配额（MB，100..=10000，默认 500）
+    pub storage_quota_mb: u32,
+    /// 帧保留天数（0 = 永久，默认 14）
+    pub retention_days: u32,
+    /// 历史截图压缩阈值（天，0 = 不压缩，默认 30；适配 ScreenMemo 存储维护）
+    pub compress_after_days: u32,
+    /// 历史压缩单张目标体积（KB，默认 240）
+    pub compress_target_kb: u32,
+    /// 历史截图过期清理天数（0 = 永不过期，默认 0）
+    pub expire_after_days: u32,
+    /// 维护时始终保留已收藏的截图（不压缩也不删除）
+    pub keep_starred: bool,
+    /// 每天自动执行历史压缩与过期清理
+    pub auto_maintenance: bool,
+    /// 最近一次存储维护执行结果
+    pub last_maintenance: Option<ScreenRecordMaintenanceRun>,
+    /// 键鼠无操作多少秒后判定为「离开电脑 (Away)」（30..=3600，默认 180）
+    pub idle_away_secs: u32,
+    /// 自动跳过浏览器无痕窗口与密码管理器
+    pub skip_private_windows: bool,
+    /// 落盘前自动局部涂黑敏感凭证（银行卡 / API Key / 密码）
+    pub auto_redact_sensitive: bool,
+    /// 防窥模糊开关（模糊应用名与截图缩略图）
+    pub privacy_blur: bool,
+    /// 与灵动岛联动显示实时心流 / 分心轻提
+    pub island_sync: bool,
+    /// 刷视频/娱乐分心达到多少分钟后触发灵动岛温和轻提（3..=60，默认 10）
+    pub drift_nudge_mins: u32,
+    /// 每日专注目标（分钟，默认 240 = 4h）
+    pub daily_focus_goal_mins: u32,
+    /// 每日分心预算上限（分钟，默认 45）
+    pub daily_distract_budget_mins: u32,
+    /// AI 动态归纳窗口大小（5 | 15 | 30 分钟，默认 5）
+    pub event_window_mins: u32,
+    /// AI 助手对话绑定的模型（`服务商id/模型名`，空 = 跟随全局默认 AI 模型）
+    pub chat_model: String,
+    /// 动态归纳与合并绑定的模型（`服务商id/模型名`，空 = 优先全局视觉模型，再跟随默认模型）
+    pub moments_model: String,
+    /// AI 助手图片生成模型（可选，留空不启用）
+    pub image_model: String,
+    /// 动态分段时长（秒，默认 300 = 5 分钟；支持 300 / 900 / 1800）
+    pub segment_duration_secs: u32,
+    /// 单段代表帧采样间隔（秒，5..=120，默认 20）
+    pub segment_sample_interval_secs: u32,
+    /// 后台自动归纳新产生的待归纳时段
+    pub auto_summarize: bool,
+    /// 归纳后自动尝试与上一段语义合并
+    pub merge_enabled: bool,
+    /// 语义合并最大跨度（秒，默认 7200 = 2 小时）
+    pub merge_max_span_secs: u32,
+    /// 语义合并允许的最大时间间隔（秒，默认 600 = 10 分钟）
+    pub merge_max_gap_secs: u32,
+    /// 单次事件最多由多少段合并而来（默认 12）
+    pub merge_max_events: u32,
+    /// 追加到动态归纳系统提示词的个人偏好说明（可选）
+    pub moments_prompt_addon: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for ScreenRecordSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            capture_enabled: false,
+            capture_dir: String::new(),
+            capture_interval_secs: 10,
+            target_kb: 160,
+            storage_quota_mb: 500,
+            retention_days: 14,
+            compress_after_days: 30,
+            compress_target_kb: 240,
+            expire_after_days: 0,
+            keep_starred: true,
+            auto_maintenance: false,
+            last_maintenance: None,
+            idle_away_secs: 180,
+            skip_private_windows: true,
+            auto_redact_sensitive: true,
+            privacy_blur: false,
+            island_sync: true,
+            drift_nudge_mins: 10,
+            daily_focus_goal_mins: 240,
+            daily_distract_budget_mins: 45,
+            event_window_mins: 5,
+            chat_model: String::new(),
+            moments_model: String::new(),
+            image_model: String::new(),
+            segment_duration_secs: 300,
+            segment_sample_interval_secs: 20,
+            auto_summarize: false,
+            merge_enabled: true,
+            merge_max_span_secs: 7200,
+            merge_max_gap_secs: 600,
+            merge_max_events: 12,
+            moments_prompt_addon: String::new(),
+            extra: Map::new(),
+        }
+    }
 }
 
 /// 灵动岛天气已保存的城市条目（支持中国大陆 9 位中国天气网区县编码与全球经纬度）。
@@ -111,6 +239,7 @@ impl Default for IslandSettings {
                 "calendar".into(),
                 "weather".into(),
                 "controls".into(),
+                "screentime".into(),
                 "bento".into(),
                 "shelf".into(),
                 "focus".into(),
@@ -251,6 +380,8 @@ pub struct NotesSettings {
     pub voice_asr_base_url: String,
     /// 自定义语音转录模型名（留空默认 `FunAudioLLM/SenseVoiceSmall` 或 `whisper-1`）
     pub voice_asr_model: String,
+    /// 所有笔记与主窗口便签页的浏览布局：`shelf`（书架画布，默认）| `classic`（原版左右双栏回退）
+    pub manager_layout: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -277,6 +408,7 @@ impl Default for NotesSettings {
             voice_auto_transcribe: true,
             voice_asr_base_url: String::new(),
             voice_asr_model: String::new(),
+            manager_layout: "shelf".into(),
             extra: Map::new(),
         }
     }
@@ -550,6 +682,7 @@ impl Default for Settings {
             notes: Default::default(),
             input_stats: Default::default(),
             island: Default::default(),
+            screen_record: Default::default(),
             extra: Map::new(),
         }
     }
@@ -647,6 +780,8 @@ pub struct HotkeySettings {
     pub notes_open_last: String,
     /// 呼出灵动岛悬浮问答 / 速算 / 翻译胶囊
     pub island_ask: String,
+    /// 打开「屏幕时间」独立工作台窗口
+    pub screen_time: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -670,6 +805,7 @@ impl Default for HotkeySettings {
             notes_toggle_deck: keys.notes_toggle_deck.into(),
             notes_open_last: keys.notes_open_last.into(),
             island_ask: keys.island_ask.into(),
+            screen_time: keys.screen_time.into(),
             extra: Map::new(),
         }
     }
@@ -2151,6 +2287,21 @@ impl Settings {
                 .unwrap_or(0);
             isl.widgets.insert(pos, "controls".into());
         }
+        if isl
+            .extra
+            .insert("screenTimeWidgetSeeded".into(), Value::Bool(true))
+            .is_none()
+            && !isl.widgets.iter().any(|w| w == "screentime")
+        {
+            let pos = isl
+                .widgets
+                .iter()
+                .position(|w| w == "controls")
+                .or_else(|| isl.widgets.iter().position(|w| w == "weather"))
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            isl.widgets.insert(pos, "screentime".into());
+        }
         if !matches!(isl.weather_unit.as_str(), "c" | "f") {
             isl.weather_unit = "c".into();
         }
@@ -2173,6 +2324,20 @@ impl Settings {
                 && (isl.weather_selected as usize) >= isl.weather_cities.len())
         {
             isl.weather_selected = -1;
+        }
+        let sr = &mut self.screen_record;
+        sr.capture_interval_secs = sr.capture_interval_secs.clamp(2, 300);
+        sr.target_kb = sr.target_kb.min(2048);
+        sr.storage_quota_mb = sr.storage_quota_mb.clamp(100, 10_000);
+        if !matches!(sr.retention_days, 0 | 7 | 14 | 30 | 90) {
+            sr.retention_days = 14;
+        }
+        sr.idle_away_secs = sr.idle_away_secs.clamp(30, 3600);
+        sr.drift_nudge_mins = sr.drift_nudge_mins.clamp(3, 60);
+        sr.daily_focus_goal_mins = sr.daily_focus_goal_mins.clamp(30, 960);
+        sr.daily_distract_budget_mins = sr.daily_distract_budget_mins.clamp(10, 360);
+        if !matches!(sr.event_window_mins, 5 | 15 | 30) {
+            sr.event_window_mins = 5;
         }
         self
     }

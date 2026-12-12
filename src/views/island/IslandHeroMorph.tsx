@@ -9,10 +9,10 @@
 // 同时为专注进度环、日程倒计时环、天气图标、任务环、闭麦、防息屏与待机日历提供收起 ↔ 悬停同元素位移形变。
 
 import { AnimatePresence, motion, type Transition } from 'framer-motion';
-import { Clock3, Coffee, MicOff, Music2, Timer } from 'lucide-react';
+import { Clock3, Coffee, GraduationCap, Hourglass, Mic, MicOff, Music2, Shield, Timer } from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
 
-import type { MediaSnapshot, WeatherSnapshot } from '@/lib/types';
+import type { IslandScreenTimePayload, MediaSnapshot, WeatherSnapshot } from '@/lib/types';
 
 import { getLatestAudioLevel, subscribeAudioLevel } from './audioLevelStore';
 import {
@@ -20,6 +20,7 @@ import {
   eventCountdown,
   focusAccentColor,
   ISLAND_COLORS,
+  resolveScreenTimeVisual,
   type ActivityKind,
   type FocusState,
   type IslandEvent,
@@ -131,30 +132,35 @@ export function SmoothArtImage({
   );
 }
 
-export type HeroBadgeKind = 'focus' | 'calendar' | 'weather' | 'task' | 'mic' | 'awake' | 'clock';
+export type HeroBadgeKind = 'focus' | 'screentime' | 'calendar' | 'weather' | 'task' | 'mic' | 'awake' | 'clock';
 
 /** 判断某个紧凑/悬停主活动是否由常驻 HeroBadge 接管位移变形 */
 export function resolveHeroBadgeKind({
   primary,
   focus,
+  screenTime,
   upcoming,
   weather,
   weatherCompact,
   taskActive,
   micMuted,
   keepAwake,
+  now,
 }: {
   primary: ActivityKind | 'clock';
   focus: FocusState | null;
+  screenTime?: IslandScreenTimePayload | null;
   upcoming: IslandEvent | null;
   weather: WeatherSnapshot | null;
   weatherCompact: boolean;
   taskActive: boolean;
   micMuted: boolean;
   keepAwake: boolean;
+  now?: number;
 }): HeroBadgeKind | null {
   if (primary === 'task' && taskActive) return 'task';
   if (primary === 'focus' && focus) return 'focus';
+  if (primary === 'screentime' && resolveScreenTimeVisual(screenTime, now ?? Date.now())) return 'screentime';
   if (primary === 'mic' && micMuted) return 'mic';
   if (primary === 'awake' && keepAwake) return 'awake';
   if (primary === 'calendar' && upcoming) return 'calendar';
@@ -317,6 +323,7 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
   artUrl,
   accentColor,
   focus,
+  screenTime,
   upcoming,
   weather,
   weatherCompact,
@@ -339,6 +346,7 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
   artUrl: string | null;
   accentColor: string;
   focus: FocusState | null;
+  screenTime?: IslandScreenTimePayload | null;
   upcoming: IslandEvent | null;
   weather: WeatherSnapshot | null;
   weatherCompact: boolean;
@@ -401,32 +409,37 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
       ? resolveHeroBadgeKind({
           primary,
           focus,
+          screenTime,
           upcoming,
           weather,
           weatherCompact,
           taskActive: taskProgress !== null,
           micMuted,
           keepAwake,
+          now,
         })
       : null;
   const badgeInPeek = mode === 'peek';
 
   const focusColor = focusAccentColor(focus);
+  const stVis = badgeKind === 'screentime' ? resolveScreenTimeVisual(screenTime, now) : null;
   const calCd = badgeKind === 'calendar' && upcoming ? eventCountdown(upcoming, now) : null;
 
   const badgeSurface = (() => {
     const baseHex =
       badgeKind === 'focus'
         ? focusColor
-        : badgeKind === 'calendar'
-          ? (calCd?.color ?? ISLAND_COLORS.green)
-          : badgeKind === 'weather' || badgeKind === 'task'
-            ? '#38bdf8'
-            : badgeKind === 'mic'
-              ? '#ff453a'
-              : badgeKind === 'awake'
-                ? '#ff9f0a'
-                : '#ffffff';
+        : badgeKind === 'screentime'
+          ? (stVis?.color ?? '#818cf8')
+          : badgeKind === 'calendar'
+            ? (calCd?.color ?? ISLAND_COLORS.green)
+            : badgeKind === 'weather' || badgeKind === 'task'
+              ? '#38bdf8'
+              : badgeKind === 'mic'
+                ? '#ff453a'
+                : badgeKind === 'awake'
+                  ? '#ff9f0a'
+                  : '#ffffff';
     const alpha = !badgeInPeek ? 0 : badgeKind === 'clock' ? 0.08 : badgeKind === 'weather' ? 0.14 : 0.18;
     return {
       bg: hexAlpha(baseHex, alpha),
@@ -581,6 +594,34 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
                   transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                 >
                   <Timer size={13} strokeWidth={2.3} />
+                </motion.span>
+              </motion.span>
+            )}
+
+            {badgeKind === 'screentime' && stVis && (
+              <motion.span
+                className="isl-hero-badge__inner"
+                animate={{ scale: badgeInPeek ? 1 : 0.58 }}
+                transition={morphTransition}
+              >
+                <HeroProgressRing progress={stVis.progress} color={stVis.color} size={30} stroke={2.8} />
+                <motion.span
+                  className="isl-pcard__ring-ico"
+                  style={{ color: stVis.color }}
+                  animate={{ opacity: badgeInPeek ? 1 : 0, scale: badgeInPeek ? 1 : 0.55 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                >
+                  {screenTime?.scene === 'rest' ? (
+                    <Coffee size={12} strokeWidth={2.3} />
+                  ) : screenTime?.scene === 'privacy' || screenTime?.privacyShield ? (
+                    <Shield size={12} strokeWidth={2.3} />
+                  ) : screenTime?.scene === 'video_learn' ? (
+                    <GraduationCap size={12} strokeWidth={2.3} />
+                  ) : screenTime?.scene === 'call' ? (
+                    <Mic size={12} strokeWidth={2.3} />
+                  ) : (
+                    <Hourglass size={12} strokeWidth={2.3} />
+                  )}
                 </motion.span>
               </motion.span>
             )}

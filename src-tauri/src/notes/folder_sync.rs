@@ -584,6 +584,7 @@ fn poll_dir_once_locked(app: &AppHandle, dir: &Path) -> usize {
                     created_at: now,
                     updated_at: now,
                     archived_at: None,
+                    folder_id: None,
                 };
                 if state(app)
                     .db
@@ -615,6 +616,7 @@ fn poll_dir_once_locked(app: &AppHandle, dir: &Path) -> usize {
                         body: Some(parsed.body),
                         color: parsed.color.or(Some(default_color)),
                         font: parsed.font,
+                        folder_id: None,
                         insert_top: Some(true),
                     },
                 )
@@ -661,6 +663,7 @@ mod tests {
             created_at: 1_757_874_007_000,
             updated_at: 1_757_874_032_000,
             archived_at: None,
+            folder_id: None,
         }
     }
 

@@ -1346,6 +1346,7 @@ pub fn open_last_note(app: &AppHandle) {
                     &store::NoteQuery {
                         status: Some("active".to_string()),
                         keyword: None,
+                        folder_id: None,
                     },
                 )?;
                 Ok(active.into_iter().max_by_key(|n| n.updated_at))
@@ -2114,6 +2115,7 @@ pub fn quick_create(
                 body,
                 color: color.or(Some(default_color)),
                 font: None,
+                folder_id: None,
                 insert_top: Some(true),
             },
         )

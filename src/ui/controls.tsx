@@ -5,8 +5,20 @@ import * as RadixSlider from '@radix-ui/react-slider';
 import * as RadixSwitch from '@radix-ui/react-switch';
 import clsx from 'clsx';
 import { Check, ChevronsUpDown, Search, X, type LucideIcon } from 'lucide-react';
-import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type CSSProperties,
+  type InputHTMLAttributes,
+  type MouseEventHandler,
+  type ReactNode,
+} from 'react';
 
+import { isReducedMotion } from '@/lib/motion';
 import { keyLabel } from '@/lib/platform';
 import { renderChineseBreaks, zhHeadingProps } from '@/lib/typography';
 
@@ -79,14 +91,22 @@ export function Switch({
   onChange,
   disabled,
   label,
+  size = 'md',
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
   label?: string;
+  size?: 'sm' | 'md';
 }) {
   return (
-    <RadixSwitch.Root className="cn-switch" checked={checked} onCheckedChange={onChange} disabled={disabled} aria-label={label}>
+    <RadixSwitch.Root
+      className={clsx('cn-switch', size === 'sm' && 'cn-switch--sm')}
+      checked={checked}
+      onCheckedChange={onChange}
+      disabled={disabled}
+      aria-label={label}
+    >
       <RadixSwitch.Thumb className="cn-switch__thumb" />
     </RadixSwitch.Root>
   );
@@ -199,32 +219,66 @@ export function Segmented<T extends string>({
   );
 }
 
+const SELECT_EMPTY_SENTINEL = '__cn_select_empty__';
+
 export function Select<T extends string>({
   value,
   options,
   onChange,
   width,
   disabled,
+  size = 'md',
+  className,
+  style,
+  ariaLabel,
+  placeholder,
+  onTriggerClick,
 }: {
   value: T;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; disabled?: boolean }[];
   onChange: (v: T) => void;
-  width?: number;
+  width?: number | string;
   disabled?: boolean;
+  size?: 'xs' | 'sm' | 'md' | 'lg';
+  className?: string;
+  style?: CSSProperties;
+  ariaLabel?: string;
+  placeholder?: string;
+  onTriggerClick?: MouseEventHandler<HTMLButtonElement>;
 }) {
+  const encode = (v: string) => (v === '' ? SELECT_EMPTY_SENTINEL : v);
+  const decode = (v: string) => (v === SELECT_EMPTY_SENTINEL ? '' : v);
+  const triggerStyle: CSSProperties | undefined =
+    width !== undefined || style
+      ? {
+          ...(width !== undefined ? { minWidth: width } : null),
+          ...style,
+        }
+      : undefined;
+
   return (
-    <RadixSelect.Root value={value} disabled={disabled} onValueChange={(v) => onChange(v as T)}>
-      <RadixSelect.Trigger className="cn-select-trigger" style={width ? { minWidth: width } : undefined}>
-        <RadixSelect.Value />
-        <RadixSelect.Icon>
-          <ChevronsUpDown size={12} strokeWidth={1.5} />
+    <RadixSelect.Root value={encode(value)} disabled={disabled} onValueChange={(v) => onChange(decode(v) as T)}>
+      <RadixSelect.Trigger
+        className={clsx('cn-select-trigger', size !== 'md' && `cn-select-trigger--${size}`, className)}
+        style={triggerStyle}
+        aria-label={ariaLabel}
+        onClick={onTriggerClick}
+      >
+        <RadixSelect.Value placeholder={placeholder} />
+        <RadixSelect.Icon className="cn-select-icon">
+          <ChevronsUpDown size={size === 'xs' ? 11 : 12} strokeWidth={1.5} />
         </RadixSelect.Icon>
       </RadixSelect.Trigger>
       <RadixSelect.Portal>
-        <RadixSelect.Content className="cn-menu" position="popper" sideOffset={4}>
-          <RadixSelect.Viewport className="cn-menu__content">
+        <RadixSelect.Content className="cn-menu cn-select-content" position="popper" sideOffset={4} collisionPadding={8}>
+          <RadixSelect.Viewport className="cn-menu__content cn-select-viewport">
             {options.map((o) => (
-              <RadixSelect.Item key={o.value} value={o.value} className="cn-menu__item">
+              <RadixSelect.Item
+                key={encode(o.value)}
+                value={encode(o.value)}
+                disabled={o.disabled}
+                className="cn-menu__item"
+              >
                 <span className="cn-menu__check">
                   <RadixSelect.ItemIndicator>
                     <Check size={12} strokeWidth={2} />
@@ -318,6 +372,264 @@ export function Collapsible({
         {children}
       </div>
     </div>
+  );
+}
+
+/** 卡片内容尺寸变化平滑过渡容器（ResizeObserver 驱动，静止时回归 height: auto 不裁切阴影与焦点环）。 */
+export function AutoHeight({
+  className,
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  const outerRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+  const lastHeightRef = useRef<number | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    const outer = outerRef.current;
+    const inner = innerRef.current;
+    if (!outer || !inner || typeof ResizeObserver === 'undefined') return;
+
+    const release = () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      outer.style.height = '';
+      outer.classList.remove('is-resizing');
+    };
+
+    const onEnd = (e: TransitionEvent) => {
+      if (e.target === outer && e.propertyName === 'height') release();
+    };
+    outer.addEventListener('transitionend', onEnd);
+
+    const ro = new ResizeObserver(() => {
+      const next = Math.round(inner.getBoundingClientRect().height);
+      if (next <= 0) return;
+      const prev = lastHeightRef.current;
+      lastHeightRef.current = next;
+      if (prev === null || Math.abs(next - prev) < 2 || isReducedMotion()) {
+        release();
+        return;
+      }
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      const curDisplayed = Math.round(outer.getBoundingClientRect().height);
+      outer.classList.add('is-resizing');
+      outer.style.height = `${curDisplayed > 0 ? curDisplayed : prev}px`;
+      void outer.offsetHeight;
+      outer.style.height = `${next}px`;
+      timerRef.current = window.setTimeout(release, 360);
+    });
+    ro.observe(inner);
+
+    return () => {
+      ro.disconnect();
+      outer.removeEventListener('transitionend', onEnd);
+      release();
+    };
+  }, []);
+
+  return (
+    <div ref={outerRef} className={clsx('cn-auto-height', className)}>
+      <div ref={innerRef} className="cn-auto-height__inner">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 数值与短标签平滑过渡（零外部依赖，兼容双 reduced-motion 守卫）：
+ * - `variant="pop"`：共享前后缀保持静止，仅变化字符位微模糊弹入（适合核心大数字与计数）；
+ * - `variant="soft"`：原位交叉微模糊替换并缓动宽度，适合多卡联动切换（日/周/月/拖选）不跳动。
+ */
+export function AnimatedValue({
+  value,
+  variant = 'soft',
+  align = 'start',
+  className,
+  style,
+}: {
+  value: string;
+  variant?: 'pop' | 'soft';
+  align?: 'start' | 'center' | 'end';
+  className?: string;
+  style?: CSSProperties;
+}) {
+  if (variant === 'pop') {
+    return <PopAnimatedValue value={value} className={className} style={style} />;
+  }
+  return <SoftAnimatedValue value={value} align={align} className={className} style={style} />;
+}
+
+function PopAnimatedValue({
+  value,
+  className,
+  style,
+}: {
+  value: string;
+  className?: string;
+  style?: CSSProperties;
+}) {
+  const prevRef = useRef<string>(value);
+  const seqRef = useRef(0);
+  const [diff, setDiff] = useState<{ prefix: number; changeEnd: number; seq: number }>({
+    prefix: value.length,
+    changeEnd: value.length,
+    seq: 0,
+  });
+
+  useLayoutEffect(() => {
+    const prev = prevRef.current;
+    if (prev === value) return;
+    prevRef.current = value;
+    if (isReducedMotion()) {
+      setDiff({ prefix: value.length, changeEnd: value.length, seq: seqRef.current });
+      return;
+    }
+    const prevChars = Array.from(prev);
+    const nextChars = Array.from(value);
+    let prefix = 0;
+    while (prefix < prevChars.length && prefix < nextChars.length && prevChars[prefix] === nextChars[prefix]) {
+      prefix += 1;
+    }
+    let suffix = 0;
+    while (
+      suffix < prevChars.length - prefix &&
+      suffix < nextChars.length - prefix &&
+      prevChars[prevChars.length - 1 - suffix] === nextChars[nextChars.length - 1 - suffix]
+    ) {
+      suffix += 1;
+    }
+    let changeEnd = nextChars.length - suffix;
+    if (prefix >= changeEnd && nextChars.length > 0) {
+      prefix = Math.max(0, changeEnd - 1);
+      changeEnd = Math.min(nextChars.length, prefix + 1);
+    }
+    seqRef.current += 1;
+    setDiff({ prefix, changeEnd, seq: seqRef.current });
+  }, [value]);
+
+  const chars = Array.from(value);
+  const changedCount = Math.max(0, diff.changeEnd - diff.prefix);
+
+  return (
+    <span className={clsx('cn-val-pop cn-numeric', className)} style={style} aria-label={value}>
+      {chars.map((ch, idx) => {
+        const isChanged = diff.seq > 0 && idx >= diff.prefix && idx < diff.changeEnd;
+        const distFromEnd = diff.changeEnd - 1 - idx;
+        const stagger =
+          isChanged && changedCount >= 2
+            ? distFromEnd === 0
+              ? '2'
+              : distFromEnd === 1
+                ? '1'
+                : undefined
+            : undefined;
+        return (
+          <span
+            key={isChanged ? `${idx}-${diff.seq}` : `s-${idx}`}
+            className={isChanged ? 'cn-val-pop__ch is-pop' : 'cn-val-pop__ch'}
+            data-stagger={stagger}
+            aria-hidden="true"
+          >
+            {ch === ' ' ? '\u00A0' : ch}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+function SoftAnimatedValue({
+  value,
+  align,
+  className,
+  style,
+}: {
+  value: string;
+  align: 'start' | 'center' | 'end';
+  className?: string;
+  style?: CSSProperties;
+}) {
+  const hostRef = useRef<HTMLSpanElement>(null);
+  const newRef = useRef<HTMLSpanElement>(null);
+  const prevRef = useRef<string>(value);
+  const timerRef = useRef<number | null>(null);
+  const [swap, setSwap] = useState<{ oldText: string; newText: string; active: boolean } | null>(null);
+
+  useLayoutEffect(() => {
+    const prev = prevRef.current;
+    if (prev === value) return;
+    prevRef.current = value;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (isReducedMotion()) {
+      setSwap(null);
+      return;
+    }
+    const host = hostRef.current;
+    if (host) {
+      const w0 = host.getBoundingClientRect().width;
+      if (w0 > 0) host.style.width = `${w0}px`;
+    }
+    setSwap({ oldText: prev, newText: value, active: false });
+  }, [value]);
+
+  useLayoutEffect(() => {
+    if (!swap || swap.active) return;
+    const host = hostRef.current;
+    const nextEl = newRef.current;
+    if (!host || !nextEl) return;
+    const w1 = nextEl.getBoundingClientRect().width;
+    void host.offsetWidth;
+    if (w1 > 0) host.style.width = `${w1}px`;
+    setSwap((cur) => (cur ? { ...cur, active: true } : null));
+    timerRef.current = window.setTimeout(() => {
+      if (hostRef.current) hostRef.current.style.width = '';
+      setSwap(null);
+      timerRef.current = null;
+    }, 260);
+  }, [swap]);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const alignStyle: CSSProperties = {
+    ...(align !== 'start' ? ({ '--cn-val-align': align } as CSSProperties) : null),
+    ...style,
+  };
+
+  return (
+    <span
+      ref={hostRef}
+      className={clsx('cn-val-soft cn-numeric', swap?.active && 'is-swapping', className)}
+      style={alignStyle}
+    >
+      {swap ? (
+        <>
+          <span className="cn-val-soft__old" aria-hidden="true">
+            {swap.oldText}
+          </span>
+          <span ref={newRef} className="cn-val-soft__new">
+            {swap.newText}
+          </span>
+        </>
+      ) : (
+        value
+      )}
+    </span>
   );
 }
 

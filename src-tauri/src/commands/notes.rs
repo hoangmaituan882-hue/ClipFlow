@@ -14,7 +14,8 @@ use crate::storage::note_triggers::{
     self as trigger_store, KnownAppEntry, NoteTrigger, NoteTriggerSpec,
 };
 use crate::storage::notes::{
-    self as store, ImportResult, NewNoteInput, NoteItem, NoteQuery, NoteStats, UpdateNoteInput,
+    self as store, ImportResult, NewFolderInput, NewNoteInput, NoteFolder, NoteItem, NoteQuery,
+    NoteStats, UpdateFolderInput, UpdateNoteInput,
 };
 
 #[tauri::command]
@@ -629,4 +630,71 @@ pub async fn notes_transcribe_audio(
 #[tauri::command]
 pub async fn notes_polish_transcript(app: AppHandle, text: String) -> AppResult<String> {
     notes::voice::polish_transcript(&app, &text).await
+}
+
+// ───────────────────────── 笔记本（文件夹）命令 ─────────────────────────
+
+#[tauri::command]
+pub async fn notes_folders_list(app: AppHandle) -> AppResult<Vec<NoteFolder>> {
+    blocking(move || state(&app).db.with(|c| store::list_folders(c))).await
+}
+
+#[tauri::command]
+pub async fn notes_folder_create(
+    app: AppHandle,
+    input: NewFolderInput,
+) -> AppResult<NoteFolder> {
+    let app_bg = app.clone();
+    let folder = blocking(move || state(&app_bg).db.with(|c| store::create_folder(c, &input))).await?;
+    let _ = app.emit(events::NOTES_CHANGED, &folder.id);
+    Ok(folder)
+}
+
+#[tauri::command]
+pub async fn notes_folder_update(
+    app: AppHandle,
+    input: UpdateFolderInput,
+) -> AppResult<NoteFolder> {
+    let app_bg = app.clone();
+    let folder = blocking(move || state(&app_bg).db.with(|c| store::update_folder(c, &input))).await?;
+    let _ = app.emit(events::NOTES_CHANGED, &folder.id);
+    Ok(folder)
+}
+
+#[tauri::command]
+pub async fn notes_folder_delete(app: AppHandle, id: String) -> AppResult<bool> {
+    let app_bg = app.clone();
+    let deleted = blocking(move || state(&app_bg).db.with(|c| store::delete_folder(c, &id))).await?;
+    if deleted {
+        let _ = app.emit(events::NOTES_CHANGED, "folder-delete");
+    }
+    Ok(deleted)
+}
+
+#[tauri::command]
+pub async fn notes_folder_reorder(app: AppHandle, ordered_ids: Vec<String>) -> AppResult<()> {
+    let app_bg = app.clone();
+    blocking(move || state(&app_bg).db.with(|c| store::reorder_folders(c, &ordered_ids))).await?;
+    let _ = app.emit(events::NOTES_CHANGED, "folder-reorder");
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn notes_move_to_folder(
+    app: AppHandle,
+    ids: Vec<String>,
+    folder_id: Option<String>,
+) -> AppResult<usize> {
+    let app_bg = app.clone();
+    let ids_copy = ids.clone();
+    let count = blocking(move || {
+        state(&app_bg)
+            .db
+            .with(|c| store::move_to_folder(c, &ids_copy, folder_id.as_deref()))
+    })
+    .await?;
+    if count > 0 {
+        let _ = app.emit(events::NOTES_CHANGED, &ids);
+    }
+    Ok(count)
 }

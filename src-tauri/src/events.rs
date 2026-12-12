@@ -116,3 +116,11 @@ pub const ISLAND_WEATHER_ALERT: &str = "island-weather-alert";
 pub const ISLAND_WIFI_CHANGED: &str = "island-wifi-changed";
 /// 按应用分轨混音实时电平峰值（仅用户打开混音子页时 ~12Hz 推送，平时 0 唤醒）
 pub const ISLAND_MIXER_PEAKS: &str = "island-mixer-peaks";
+/// 屏幕时间实时心跳（应用/分期跃迁或节流刷新）
+pub const SCREEN_RECORD_TICK: &str = "screen-record-tick";
+/// 屏幕时间数据变更（补录 / 改规则 / 改项目 / 删帧），触发工作台查询刷新
+pub const SCREEN_RECORD_CHANGED: &str = "screen-record-changed";
+/// 屏幕时间 → 灵动岛场景联动事件（8 大实时场景跃迁）
+pub const SCREEN_RECORD_ISLAND: &str = "screen-record-island";
+/// 屏幕时间动态 AI 归纳实时流式进度（段状态 / 流式正文 / 批处理进度）
+pub const SCREEN_RECORD_DYNAMICS_PROGRESS: &str = "screen-record-dynamics-progress";

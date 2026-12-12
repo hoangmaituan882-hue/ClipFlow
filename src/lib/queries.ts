@@ -53,6 +53,13 @@ export function useNoteStats() {
   });
 }
 
+export function useNoteFolders() {
+  return useQuery({
+    queryKey: ['note-folders'],
+    queryFn: () => notes.listFolders(),
+  });
+}
+
 /** 数据变化事件 → 让对应查询失效重拉。 */
 export function useLiveInvalidation() {
   const qc = useQueryClient();
@@ -66,5 +73,6 @@ export function useLiveInvalidation() {
   useEvent('notes-changed', () => {
     void qc.invalidateQueries({ queryKey: ['notes'] });
     void qc.invalidateQueries({ queryKey: ['notes-stats'] });
+    void qc.invalidateQueries({ queryKey: ['note-folders'] });
   });
 }

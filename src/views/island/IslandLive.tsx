@@ -19,19 +19,25 @@ import {
   FileText,
   Folder,
   Gamepad2,
+  GraduationCap,
   Headphones,
+  Hourglass,
   Info,
   KeyRound,
   Keyboard,
   Laptop,
   Layers,
   Link2,
+  Mic,
   MicOff,
   MonitorSpeaker,
   Mouse,
   Pause,
   Pin,
+  RotateCcw,
+  Shield,
   Smartphone,
+  Sparkles,
   Speaker,
   Timer,
   Volume1,
@@ -42,6 +48,7 @@ import {
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { screenRecord } from '@/lib/ipc';
 import { assetUrl } from '@/lib/platform';
 import type {
   ClipDetail,
@@ -49,6 +56,7 @@ import type {
   IslandDevicePayload,
   IslandNoticePayload,
   IslandPowerPayload,
+  IslandScreenTimePayload,
   IslandVolumePayload,
   LyricsData,
   MediaSnapshot,
@@ -71,6 +79,7 @@ import {
   formatOrbitCountdown,
   friendlyAppName,
   ISLAND_COLORS,
+  resolveScreenTimeVisual,
   type ActivityKind,
   type FocusState,
   type IslandEvent,
@@ -87,6 +96,7 @@ export type IslandBanner =
   | { kind: 'power'; data: IslandPowerPayload; key: number }
   | { kind: 'reminder'; title: string; trigger: NoteTrigger | null; key: number }
   | { kind: 'weatherAlert'; data: WeatherAlertPayload; key: number }
+  | { kind: 'drift'; data: IslandScreenTimePayload; key: number }
   | { kind: 'copy'; clip: ClipDetail; key: number }
   | { kind: 'notice'; data: IslandNoticePayload; key: number };
 
@@ -850,6 +860,7 @@ export const OrbitBubble = memo(function OrbitBubble({
   artUrl,
   accentColor,
   focus,
+  screenTime,
   upcoming,
   weather,
   weatherUnit = 'c',
@@ -868,6 +879,7 @@ export const OrbitBubble = memo(function OrbitBubble({
   artUrl: string | null;
   accentColor: string;
   focus: FocusState | null;
+  screenTime?: IslandScreenTimePayload | null;
   upcoming: IslandEvent | null;
   weather: WeatherSnapshot | null;
   weatherUnit?: WeatherUnit;
@@ -879,8 +891,10 @@ export const OrbitBubble = memo(function OrbitBubble({
   const { t } = useTranslation();
   const pullX = orbitPullOffset(side, floating);
   const inwardDir = side === 'left' ? 1 : -1;
-  const hasProgressRing = kind === 'focus' || kind === 'calendar' || kind === 'task';
+  const hasProgressRing =
+    kind === 'focus' || kind === 'calendar' || kind === 'task' || kind === 'screentime';
   const focusColor = focusAccentColor(focus);
+  const stVis = kind === 'screentime' ? resolveScreenTimeVisual(screenTime, now) : null;
   const calCd = kind === 'calendar' && upcoming ? eventCountdown(upcoming, now) : null;
   const weatherTint =
     kind === 'weather' && weather ? weatherHeroTheme(weather.weatherCode, weather.isDay).bg : undefined;
@@ -888,7 +902,9 @@ export const OrbitBubble = memo(function OrbitBubble({
   const titleText =
     kind === 'calendar' && upcoming && calCd
       ? `${upcoming.title} · ${calCd.clockLabel}`
-      : kind === 'weather' && weather && weather.temperature !== null
+      : kind === 'screentime' && screenTime && stVis
+        ? `${screenTime.appName || t('island.screentime')} · ${stVis.compactLabel}`
+        : kind === 'weather' && weather && weather.temperature !== null
         ? `${weather.displayName} ${formatTemp(weather.temperature, weatherUnit)}`
         : kind === 'focus' && focus
           ? `${focus.label || t('island.focus')} · ${formatOrbitCountdown(focus.remainingMs)}`
@@ -1031,6 +1047,37 @@ export const OrbitBubble = memo(function OrbitBubble({
           </>
         )}
 
+        {kind === 'screentime' && stVis && (
+          <>
+            <OrbitBorderRing progress={stVis.progress} color={stVis.color} />
+            <span className="isl-bubble__metric" style={{ color: stVis.color }}>
+              {screenTime?.scene === 'privacy' || screenTime?.privacyShield ? (
+                <Shield size={13} strokeWidth={2.3} />
+              ) : screenTime?.scene === 'rest' ? (
+                <>
+                  <Coffee size={8} strokeWidth={2.4} className="isl-bubble__mini-ico" />
+                  <span className="isl-bubble__val cn-numeric">{stVis.orbitLabel}</span>
+                </>
+              ) : screenTime?.scene === 'video_learn' ? (
+                <>
+                  <GraduationCap size={8} strokeWidth={2.4} className="isl-bubble__mini-ico" />
+                  <span className="isl-bubble__val cn-numeric">{stVis.orbitLabel}</span>
+                </>
+              ) : screenTime?.scene === 'call' ? (
+                <>
+                  <Mic size={8} strokeWidth={2.4} className="isl-bubble__mini-ico" />
+                  <span className="isl-bubble__val cn-numeric">{stVis.orbitLabel}</span>
+                </>
+              ) : (
+                <>
+                  <Hourglass size={8} strokeWidth={2.4} className="isl-bubble__mini-ico" />
+                  <span className="isl-bubble__val cn-numeric">{stVis.orbitLabel}</span>
+                </>
+              )}
+            </span>
+          </>
+        )}
+
         {kind === 'calendar' && (
           <>
             <OrbitBorderRing progress={calCd ? calCd.progress : 0} color={calCd ? calCd.color : ISLAND_COLORS.green} />
@@ -1145,13 +1192,16 @@ export const BannerContent = memo(function BannerContent({
   onPinClip,
   onOpenClip,
   onReminderAction,
+  onDismissBanner,
 }: {
   banner: IslandBanner;
   onPinClip: (id: number) => void;
   onOpenClip: (id: number) => void;
   onReminderAction: (trigger: NoteTrigger | null, action: 'done' | 'snooze') => void;
+  onDismissBanner?: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = i18n.language.startsWith('zh');
 
   if (banner.kind === 'volume') {
     const pct = Math.round(Math.max(0, Math.min(1, banner.data.level)) * 100);
@@ -1227,6 +1277,89 @@ export const BannerContent = memo(function BannerContent({
             }}
           >
             <Check size={13} strokeWidth={2.8} />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (banner.kind === 'drift') {
+    const d = banner.data;
+    const mins = Math.max(1, Math.round(d.continuousMs / 60_000));
+    const kind = d.domain ? 'domain' : 'title';
+    const pattern = (d.domain || d.subwindowName || d.exeKey).slice(0, 64);
+    const btnBase: React.CSSProperties = {
+      height: 24,
+      padding: '0 8px',
+      borderRadius: 999,
+      border: 'none',
+      fontSize: 11,
+      fontWeight: 600,
+      cursor: 'pointer',
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: 4,
+      whiteSpace: 'nowrap',
+    };
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          padding: '0 14px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+          color: '#fff',
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span style={{ fontSize: 10.5, fontWeight: 600, color: '#ff7a61' }}>
+            {isZh ? `已停留 ${mins} 分钟` : `Drifting · ${mins}m`}
+          </span>
+          <strong className="cn-truncate" style={{ fontSize: 12.5, maxWidth: 148 }}>
+            {d.domain || d.appName}
+          </strong>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 'none' }}>
+          <button
+            type="button"
+            style={{ ...btnBase, background: '#5e5ce6', color: '#fff' }}
+            onClick={() => {
+              void screenRecord.focusLastFlow().catch(() => undefined);
+              onDismissBanner?.();
+            }}
+          >
+            <RotateCcw size={10} />
+            <span>{d.returnAppName ? d.returnAppName.slice(0, 8) : isZh ? '切回' : 'Back'}</span>
+          </button>
+          <button
+            type="button"
+            style={{ ...btnBase, background: 'rgba(255,255,255,0.14)', color: '#fff' }}
+            onClick={() => {
+              void screenRecord.islandRest(15).catch(() => undefined);
+              onDismissBanner?.();
+            }}
+          >
+            <Coffee size={10} />
+            <span>15m</span>
+          </button>
+          <button
+            type="button"
+            style={{ ...btnBase, background: 'rgba(48,209,88,0.2)', color: '#30d158' }}
+            onClick={() => {
+              if (pattern) {
+                void screenRecord
+                  .islandNotDrift(kind, pattern, d.subwindowName || d.appName || pattern)
+                  .catch(() => undefined);
+              }
+              onDismissBanner?.();
+            }}
+          >
+            <Sparkles size={10} />
+            <span>{isZh ? '不算' : 'OK'}</span>
           </button>
         </div>
       </div>

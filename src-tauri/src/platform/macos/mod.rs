@@ -57,6 +57,7 @@ pub const DEFAULT_HOTKEYS: DefaultHotkeys = DefaultHotkeys {
     notes_toggle_deck: "Alt+Super+D",
     notes_open_last: "Alt+Super+O",
     island_ask: "Alt+Space",
+    screen_time: "Alt+Super+T",
 };
 pub const SYSTEM_OCR_NAME: &str = "Apple Vision";
 /// 可下载的 PaddleOCR 引擎（PaddleOCR-json）只有 Windows 版

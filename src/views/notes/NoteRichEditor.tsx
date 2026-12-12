@@ -5,7 +5,20 @@
 
 import './notes-rich-editor.css';
 
-import { GripVertical, Link2 } from 'lucide-react';
+import {
+  CheckSquare,
+  Clock,
+  GripVertical,
+  Heading1,
+  Heading2,
+  Heading3,
+  Image as ImageIcon,
+  Link2,
+  List,
+  Mic,
+  Minus,
+  Timer,
+} from 'lucide-react';
 import {
   forwardRef,
   useCallback,
@@ -76,6 +89,10 @@ export interface NoteRichEditorProps {
   onPasteImages?: (files: File[]) => void;
   /** 自由画布上的图片/语音块障碍矩形列表，驱动原生编辑文本动态避让与行间让位 */
   canvasObstacles?: CanvasObstacleBox[];
+  /** 是否开启输入 `/` 唤出命令块菜单（默认 false，保持旧版便签零改动） */
+  enableSlashMenu?: boolean;
+  /** `/` 命令块触发图片/语音等外部能力时的回调 */
+  onSlashAction?: (action: 'image' | 'voice') => void;
   onChange: (next: string) => void;
   onBlur?: () => void;
   onFormatStateChange?: (state: RichFormatState) => void;
@@ -145,6 +162,54 @@ type LineDropPlan =
   | { kind: 'before' | 'after'; targetLine: HTMLElement }
   | { kind: 'inline-append'; targetLine: HTMLElement }
   | { kind: 'split'; targetLine: HTMLElement; range: Range };
+
+interface SlashState {
+  visible: boolean;
+  left: number;
+  top: number;
+  above: boolean;
+  query: string;
+  rawToken: string;
+  index: number;
+}
+
+type SlashCommandId =
+  | 'todo'
+  | 'reminder'
+  | 'pomodoro'
+  | 'image'
+  | 'voice'
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'bullet'
+  | 'link'
+  | 'divider';
+
+interface SlashCommandDef {
+  id: SlashCommandId;
+  labelKey: string;
+  descKey: string;
+  keywords: string[];
+  icon: typeof CheckSquare;
+  shortcut?: string;
+}
+
+const SLASH_CMD_RE = /(?:^|[\s\u00A0])(\/([^\s/]{0,20}))$/;
+
+const SLASH_COMMANDS: SlashCommandDef[] = [
+  { id: 'todo', labelKey: 'notes.slash.todo', descKey: 'notes.slash.todoDesc', keywords: ['todo', 'task', 'check', '待办', '任务', '清单', 'db'], icon: CheckSquare, shortcut: '[ ]' },
+  { id: 'reminder', labelKey: 'notes.slash.reminder', descKey: 'notes.slash.reminderDesc', keywords: ['time', 'remind', 'alarm', 'clock', 'at', '提醒', '定时', '倒计时', '闹钟', '@'], icon: Clock, shortcut: '@' },
+  { id: 'pomodoro', labelKey: 'notes.slash.pomodoro', descKey: 'notes.slash.pomodoroDesc', keywords: ['pomodoro', 'focus', 'timer', '25', '番茄', '专注', '计时'], icon: Timer, shortcut: '25m' },
+  { id: 'image', labelKey: 'notes.slash.image', descKey: 'notes.slash.imageDesc', keywords: ['image', 'img', 'photo', 'pic', '图片', '照片', '插图'], icon: ImageIcon },
+  { id: 'voice', labelKey: 'notes.slash.voice', descKey: 'notes.slash.voiceDesc', keywords: ['voice', 'audio', 'mic', 'record', '语音', '录音', '转录'], icon: Mic },
+  { id: 'h1', labelKey: 'notes.slash.heading1', descKey: 'notes.slash.heading1Desc', keywords: ['h1', 'heading1', 'title', '大标题', '标题1', 'bt1'], icon: Heading1, shortcut: '#' },
+  { id: 'h2', labelKey: 'notes.slash.heading2', descKey: 'notes.slash.heading2Desc', keywords: ['h2', 'heading2', '中标题', '标题2', 'bt2'], icon: Heading2, shortcut: '##' },
+  { id: 'h3', labelKey: 'notes.slash.heading3', descKey: 'notes.slash.heading3Desc', keywords: ['h3', 'heading3', '小标题', '标题3', 'bt3'], icon: Heading3, shortcut: '###' },
+  { id: 'bullet', labelKey: 'notes.slash.bullet', descKey: 'notes.slash.bulletDesc', keywords: ['bullet', 'list', 'ul', '列表', '无序'], icon: List, shortcut: '-' },
+  { id: 'link', labelKey: 'notes.slash.link', descKey: 'notes.slash.linkDesc', keywords: ['link', 'url', 'href', '链接', '网址'], icon: Link2 },
+  { id: 'divider', labelKey: 'notes.slash.divider', descKey: 'notes.slash.dividerDesc', keywords: ['divider', 'hr', 'line', '分割', '分隔线'], icon: Minus, shortcut: '---' },
+];
 
 const GHOST_AT_RE =
   /(?:^|[\s(（\[【,，])(@(?:(?:番茄|明天|今晚|到明天|下午|晚上)\s+[^\s]*|[^\s]*))$/i;
@@ -697,6 +762,8 @@ export const NoteRichEditor = forwardRef<NoteRichEditorHandle, NoteRichEditorPro
       onTriggerAction,
       onPasteImages,
       canvasObstacles,
+      enableSlashMenu = false,
+      onSlashAction,
       onChange,
       onBlur,
       onFormatStateChange,
@@ -727,6 +794,28 @@ export const NoteRichEditor = forwardRef<NoteRichEditorHandle, NoteRichEditorPro
     onPasteImagesRef.current = onPasteImages;
     const canvasObstaclesRef = useRef<CanvasObstacleBox[]>(canvasObstacles ?? []);
     canvasObstaclesRef.current = canvasObstacles ?? [];
+    const enableSlashMenuRef = useRef(enableSlashMenu);
+    enableSlashMenuRef.current = enableSlashMenu;
+    const onSlashActionRef = useRef(onSlashAction);
+    onSlashActionRef.current = onSlashAction;
+    const slashDismissedTokenRef = useRef<string | null>(null);
+    const slashMenuRef = useRef<HTMLDivElement>(null);
+    const [slash, setSlash] = useState<SlashState>({
+      visible: false,
+      left: 0,
+      top: 0,
+      above: false,
+      query: '',
+      rawToken: '',
+      index: 0,
+    });
+    const slashRef = useRef<SlashState>(slash);
+    slashRef.current = slash;
+    useEffect(() => {
+      if (!slash.visible) return;
+      const activeEl = slashMenuRef.current?.querySelector<HTMLElement>('.hmn-slash-menu__item.is-active');
+      activeEl?.scrollIntoView({ block: 'nearest' });
+    }, [slash.index, slash.visible]);
     const ghostDismissedTokenRef = useRef<string | null>(null);
     const inkMorphTimerRef = useRef<number | null>(null);
     const editingRawKeyRef = useRef<string | null>(null);
@@ -2476,6 +2565,197 @@ export const NoteRichEditor = forwardRef<NoteRichEditorHandle, NoteRichEditorPro
       [decorateLivingTokens, editTriggerInPlace, emitCurrent, refreshGhostAtCaret],
     );
 
+    const getFilteredSlashCommands = useCallback(
+      (query: string): SlashCommandDef[] => {
+        const q = query.trim().toLowerCase();
+        if (!q) return SLASH_COMMANDS;
+        return SLASH_COMMANDS.filter((cmd) => {
+          if (cmd.keywords.some((kw) => kw.toLowerCase().includes(q))) return true;
+          const label = t(cmd.labelKey).toLowerCase();
+          const desc = t(cmd.descKey).toLowerCase();
+          return label.includes(q) || desc.includes(q);
+        });
+      },
+      [t],
+    );
+
+    const refreshSlashAtCaret = useCallback(() => {
+      if (!enableSlashMenuRef.current) return;
+      const el = editorRef.current;
+      if (!el || composingRef.current) {
+        setSlash((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        return;
+      }
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0 || !sel.isCollapsed || !el.contains(sel.anchorNode)) {
+        setSlash((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const node = range.startContainer;
+      if (node.nodeType !== Node.TEXT_NODE) {
+        setSlash((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        return;
+      }
+      const textBefore = (node.textContent ?? '').slice(0, range.startOffset).replace(/\u00A0/g, ' ');
+      const m = textBefore.match(SLASH_CMD_RE);
+      if (!m) {
+        slashDismissedTokenRef.current = null;
+        setSlash((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        return;
+      }
+      const rawToken = m[1]!;
+      const query = m[2] ?? '';
+      if (slashDismissedTokenRef.current === rawToken) return;
+      slashDismissedTokenRef.current = null;
+
+      const rect = range.getBoundingClientRect();
+      if (rect.height === 0 && rect.width === 0) {
+        setSlash((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        return;
+      }
+      const menuW = 248;
+      const menuH = 296;
+      const left = Math.max(12, Math.min(rect.left, window.innerWidth - menuW - 12));
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const above = spaceBelow < Math.min(menuH, 230) && rect.top > 200;
+      const top = above ? Math.max(12, rect.top - 6) : Math.min(window.innerHeight - 12, rect.bottom + 6);
+
+      setSlash((prev) => {
+        const sameQuery = prev.visible && prev.query === query;
+        const count = getFilteredSlashCommands(query).length;
+        return {
+          visible: true,
+          left: Math.round(left),
+          top: Math.round(top),
+          above,
+          query,
+          rawToken,
+          index: sameQuery ? Math.min(prev.index, Math.max(0, count - 1)) : 0,
+        };
+      });
+    }, [getFilteredSlashCommands]);
+
+    const removeCurrentSlashToken = useCallback((): boolean => {
+      const s = slashRef.current;
+      const el = editorRef.current;
+      if (!s.visible || !el) return false;
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0 || !sel.isCollapsed || !el.contains(sel.anchorNode)) {
+        return false;
+      }
+      const range = sel.getRangeAt(0);
+      const node = range.startContainer;
+      if (node.nodeType !== Node.TEXT_NODE) return false;
+      const textNode = node as Text;
+      const offset = range.startOffset;
+      const before = textNode.data.slice(0, offset);
+      const startIdx = before.length - s.rawToken.length;
+      if (startIdx < 0) return false;
+      textNode.deleteData(startIdx, s.rawToken.length);
+      const nextRange = document.createRange();
+      nextRange.setStart(textNode, startIdx);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      return true;
+    }, []);
+
+    const executeSlashCommand = useCallback(
+      (cmdId: SlashCommandId) => {
+        const el = editorRef.current;
+        if (!el) return;
+        removeCurrentSlashToken();
+        setSlash((prev) => ({ ...prev, visible: false }));
+
+        if (cmdId === 'todo') {
+          insertTodo();
+          return;
+        }
+        if (cmdId === 'h1' || cmdId === 'h2' || cmdId === 'h3') {
+          setBlockType(cmdId);
+          return;
+        }
+        if (cmdId === 'bullet') {
+          toggleBullet();
+          return;
+        }
+        if (cmdId === 'link') {
+          openLinkDialog();
+          return;
+        }
+        if (cmdId === 'image' || cmdId === 'voice') {
+          emitCurrent();
+          onSlashActionRef.current?.(cmdId);
+          return;
+        }
+        if (cmdId === 'reminder') {
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+            const range = sel.getRangeAt(0);
+            const atNode = document.createTextNode('@');
+            range.insertNode(atNode);
+            const nextRange = document.createRange();
+            nextRange.setStart(atNode, 1);
+            nextRange.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nextRange);
+          }
+          emitCurrent();
+          window.requestAnimationFrame(() => refreshGhostAtCaret());
+          return;
+        }
+        if (cmdId === 'pomodoro') {
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+            const range = sel.getRangeAt(0);
+            const tokenNode = document.createTextNode('@番茄 25min ');
+            range.insertNode(tokenNode);
+            const nextRange = document.createRange();
+            nextRange.setStart(tokenNode, tokenNode.length);
+            nextRange.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nextRange);
+          }
+          emitCurrent();
+          window.requestAnimationFrame(() => decorateLivingTokens());
+          return;
+        }
+        if (cmdId === 'divider') {
+          const sel = window.getSelection();
+          const line = sel?.anchorNode ? closestLineIn(el, sel.anchorNode) : null;
+          const divLine = document.createElement('div');
+          divLine.className = 'hmn-rt-line';
+          divLine.textContent = '──────────';
+          const nextLine = createLineEl('');
+          if (line && line.parentNode === el) {
+            if ((line.textContent ?? '').trim() === '') {
+              line.replaceWith(divLine);
+              divLine.after(nextLine);
+            } else {
+              line.after(divLine);
+              divLine.after(nextLine);
+            }
+          } else {
+            el.appendChild(divLine);
+            el.appendChild(nextLine);
+          }
+          placeCaret(nextLine, false);
+          emitCurrent();
+        }
+      },
+      [
+        decorateLivingTokens,
+        emitCurrent,
+        insertTodo,
+        openLinkDialog,
+        refreshGhostAtCaret,
+        removeCurrentSlashToken,
+        setBlockType,
+        toggleBullet,
+      ],
+    );
+
     const handleInput = useCallback(() => {
       if (composingRef.current) return;
       const el = editorRef.current;
@@ -2527,12 +2807,46 @@ export const NoteRichEditor = forwardRef<NoteRichEditorHandle, NoteRichEditorPro
         }
         refreshSelectionBar();
         refreshGhostAtCaret();
+        refreshSlashAtCaret();
       });
-    }, [emitCurrent, refreshGhostAtCaret, refreshSelectionBar]);
+    }, [emitCurrent, refreshGhostAtCaret, refreshSelectionBar, refreshSlashAtCaret]);
 
     const handleKeyDown = useCallback(
       (e: React.KeyboardEvent<HTMLDivElement>) => {
         if (e.nativeEvent.isComposing || composingRef.current) return;
+
+        // ── 行内 `/` 命令块菜单键盘契约：↑↓ 选择、Enter/Tab 确认、Esc 关闭 ──
+        if (slashRef.current.visible) {
+          const filtered = getFilteredSlashCommands(slashRef.current.query);
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            if (filtered.length > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              const dir = e.key === 'ArrowUp' ? -1 : 1;
+              setSlash((prev) => ({
+                ...prev,
+                index: (prev.index + dir + filtered.length) % filtered.length,
+              }));
+              return;
+            }
+          }
+          if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+            const picked = filtered[slashRef.current.index] ?? filtered[0];
+            if (picked) {
+              e.preventDefault();
+              e.stopPropagation();
+              executeSlashCommand(picked.id);
+              return;
+            }
+          }
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            slashDismissedTokenRef.current = slashRef.current.rawToken;
+            setSlash((prev) => ({ ...prev, visible: false }));
+            return;
+          }
+        }
 
         // ── 行内 `@` 幽灵联想键盘契约：Tab / ↑↓ 循环候选、Enter 落墨确定、Esc 隐去 ──
         if (ghostRef.current.visible) {
@@ -2731,7 +3045,15 @@ export const NoteRichEditor = forwardRef<NoteRichEditorHandle, NoteRichEditorPro
           }
         }
       },
-      [commitGhostSuggestion, emitCurrent, openLinkDialog, refreshSelectionBar, toggleFormat],
+      [
+        commitGhostSuggestion,
+        emitCurrent,
+        executeSlashCommand,
+        getFilteredSlashCommands,
+        openLinkDialog,
+        refreshSelectionBar,
+        toggleFormat,
+      ],
     );
 
     const handlePaste = useCallback(
@@ -2942,12 +3264,14 @@ export const NoteRichEditor = forwardRef<NoteRichEditorHandle, NoteRichEditorPro
           onScroll={() => {
             if (bar.visible) refreshSelectionBar();
             if (ghostRef.current.visible) refreshGhostAtCaret();
+            if (slashRef.current.visible) refreshSlashAtCaret();
           }}
           onBlur={() => {
             barVisibleRef.current = false;
             editingRawKeyRef.current = null;
             setBar((prev) => (prev.visible ? { ...prev, visible: false } : prev));
             setGhost((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+            setSlash((prev) => (prev.visible ? { ...prev, visible: false } : prev));
             window.requestAnimationFrame(decorateLivingTokens);
             onBlur?.();
           }}
@@ -3125,6 +3449,59 @@ export const NoteRichEditor = forwardRef<NoteRichEditorHandle, NoteRichEditorPro
             )}
           </>
         )}
+
+        {/* 行内 `/` 命令块浮层菜单（macOS 磨砂弹性入场，键盘 ↑↓/Enter/Esc 全支持） */}
+        {enableSlashMenu &&
+          slash.visible &&
+          createPortal(
+            (() => {
+              const filtered = getFilteredSlashCommands(slash.query);
+              return (
+                <div
+                  ref={slashMenuRef}
+                  className={`hmn-slash-menu${slash.above ? ' is-above' : ''}`}
+                  role="listbox"
+                  style={{ left: slash.left, top: slash.top }}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                >
+                  {filtered.length === 0 ? (
+                    <div className="hmn-slash-menu__empty">{t('notes.slash.empty')}</div>
+                  ) : (
+                    filtered.map((cmd, idx) => {
+                      const Icon = cmd.icon;
+                      const active = idx === slash.index;
+                      return (
+                        <button
+                          key={cmd.id}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          className={`hmn-slash-menu__item${active ? ' is-active' : ''}`}
+                          onMouseEnter={() => setSlash((prev) => ({ ...prev, index: idx }))}
+                          onClick={() => executeSlashCommand(cmd.id)}
+                        >
+                          <span className="hmn-slash-menu__icon">
+                            <Icon size={14} strokeWidth={1.8} />
+                          </span>
+                          <span className="hmn-slash-menu__meta">
+                            <span className="hmn-slash-menu__label">{t(cmd.labelKey)}</span>
+                            <span className="hmn-slash-menu__desc">{t(cmd.descKey)}</span>
+                          </span>
+                          {cmd.shortcut && (
+                            <span className="hmn-slash-menu__key">{cmd.shortcut}</span>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              );
+            })(),
+            document.body,
+          )}
 
         {/* macOS 风格原生 <dialog> 链接弹窗（1:1 复刻视频 00:14） */}
         <dialog

@@ -1,6 +1,6 @@
-/* 识字窗口。有 Mica 时窗口底透明，没有时用不透明窗口底色。 */
-html[data-view='ocr'][data-glass='off'] body,
-html[data-view='editor'][data-glass='off'] body {
+/* 识字窗口。有 Mica 时窗口底透明，没有时把不透明底色画在 #root 上（保持 body 透明以免四角露直角）。 */
+html[data-view='ocr'][data-glass='off'] #root,
+html[data-view='editor'][data-glass='off'] #root {
   background: var(--cn-bg-window);
 }
 

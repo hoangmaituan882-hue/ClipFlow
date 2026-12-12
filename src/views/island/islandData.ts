@@ -1,11 +1,39 @@
 // 灵动岛小组件的纯数据计算（无副作用，便于单测）。
 // 日程来自便签里的行内提醒：@15:30 定点时间 → 日程；@25min / 番茄倒计时 → 专注时段。
 
-import type { InputTimelineBucket, LyricLine, MediaSnapshot, NoteItem, NoteTrigger } from '@/lib/types';
+import type {
+  InputTimelineBucket,
+  IslandScreenTimePayload,
+  LyricLine,
+  MediaSnapshot,
+  NoteItem,
+  NoteTrigger,
+} from '@/lib/types';
 
-export type IslandWidgetId = 'calendar' | 'weather' | 'controls' | 'bento' | 'shelf' | 'focus' | 'system' | 'year' | 'input';
+export type IslandWidgetId =
+  | 'calendar'
+  | 'weather'
+  | 'controls'
+  | 'screentime'
+  | 'bento'
+  | 'shelf'
+  | 'focus'
+  | 'system'
+  | 'year'
+  | 'input';
 export type IslandPanelId = 'media' | IslandWidgetId;
-export const ISLAND_WIDGETS: IslandWidgetId[] = ['calendar', 'weather', 'controls', 'bento', 'shelf', 'focus', 'system', 'year', 'input'];
+export const ISLAND_WIDGETS: IslandWidgetId[] = [
+  'calendar',
+  'weather',
+  'controls',
+  'screentime',
+  'bento',
+  'shelf',
+  'focus',
+  'system',
+  'year',
+  'input',
+];
 
 export const ISLAND_COLORS = {
   green: '#30d158',
@@ -478,7 +506,97 @@ export interface RecordingState {
   frames: number;
 }
 
-export type ActivityKind = 'recording' | 'task' | 'media' | 'focus' | 'calendar' | 'mic' | 'awake' | 'weather';
+export type ActivityKind =
+  | 'recording'
+  | 'task'
+  | 'media'
+  | 'focus'
+  | 'screentime'
+  | 'calendar'
+  | 'mic'
+  | 'awake'
+  | 'weather';
+
+export interface ScreenTimeVisual {
+  color: string;
+  progress: number;
+  orbitLabel: string;
+  compactLabel: string;
+  urgent: boolean;
+}
+
+/** 根据 8 场景实时状态计算灵动岛收起态 / 伴随圆泡满边框进度环视觉语义；静默期返回 null。 */
+export function resolveScreenTimeVisual(
+  st: IslandScreenTimePayload | null | undefined,
+  now: number,
+): ScreenTimeVisual | null {
+  if (!st || st.capturePaused) return null;
+  if (st.scene === 'rest' && st.restUntilMs > now) {
+    const rem = Math.max(0, st.restUntilMs - now);
+    const total = Math.max(rem, 15 * 60_000);
+    return {
+      color: '#ffd60a',
+      progress: Math.max(0.05, Math.min(1, 1 - rem / total)),
+      orbitLabel: formatOrbitCountdown(rem),
+      compactLabel: formatOrbitCountdown(rem),
+      urgent: true,
+    };
+  }
+  if (st.scene === 'privacy' || st.privacyShield) {
+    return {
+      color: '#a1a1aa',
+      progress: 1,
+      orbitLabel: '',
+      compactLabel: 'PRIV',
+      urgent: true,
+    };
+  }
+  if (st.scene === 'distract' && st.driftLevel >= 2) {
+    const used = Math.max(0.08, Math.min(1, 1 - st.distractBudgetLeft));
+    const span = formatOrbitCountdown(Math.max(60_000, st.continuousMs));
+    return {
+      color: '#ff6b4a',
+      progress: used,
+      orbitLabel: span,
+      compactLabel: span,
+      urgent: true,
+    };
+  }
+  if (st.scene === 'call') {
+    const span = formatOrbitCountdown(Math.max(60_000, st.continuousMs));
+    return {
+      color: '#30d158',
+      progress: Math.max(0.1, Math.min(1, st.continuousMs / 3_600_000)),
+      orbitLabel: span,
+      compactLabel: span,
+      urgent: true,
+    };
+  }
+  if (st.scene === 'video_learn') {
+    const pct = Math.max(0, Math.min(100, Math.round(st.todayFocusPct)));
+    return {
+      color: '#30d158',
+      progress: Math.max(0.08, Math.min(1, st.focusProgress)),
+      orbitLabel: `${pct}%`,
+      compactLabel: `${pct}%`,
+      urgent: false,
+    };
+  }
+  if (
+    (st.scene === 'flow' && st.continuousMs >= 5 * 60_000) ||
+    (st.scene === 'create' && st.continuousMs >= 10 * 60_000)
+  ) {
+    const pct = Math.max(0, Math.min(100, Math.round(st.todayFocusPct)));
+    return {
+      color: st.scene === 'flow' ? '#818cf8' : '#38bdf8',
+      progress: Math.max(0.08, Math.min(1, st.focusProgress)),
+      orbitLabel: `${pct}%`,
+      compactLabel: formatOrbitCountdown(st.continuousMs),
+      urgent: false,
+    };
+  }
+  return null;
+}
 
 export interface ActivityLayout {
   primary: ActivityKind | 'clock';
@@ -488,7 +606,7 @@ export interface ActivityLayout {
 
 /**
  * 多活动同时在线时的主胶囊 + 左右小圆泡分配：
- * 优先级：正在录屏 > 后台任务进度 > 正在播放 > 进行中专注 > 闭麦提醒 > 今日下一个日程 > 防锁屏常亮 > 暂停中专注 > 天气伴随圆泡。
+ * 优先级：正在录屏 > 后台任务进度 > 正在播放 > 进行中专注 > 屏幕时间紧急态（分心/休息/隐私/通话） > 闭麦提醒 > 今日下一个日程 > 防锁屏常亮 > 暂停中专注 > 屏幕时间心流/学习态 > 天气伴随圆泡。
  * 注意：
  * - 已暂停的浏览器视频 / 歌曲不占用收起态胶囊或伴随圆泡，避免暂停后灵动岛长期停留在静止音乐态；
  * - 天气仅在主胶囊已被其他活动占据时作为伴随圆泡弹出（空闲态主胶囊本身已显示天气，避免重复）。
@@ -504,8 +622,14 @@ export function selectActivities(opts: {
   micMuted?: boolean;
   keepAwake?: boolean;
   showWeather?: boolean;
+  screenTime?: IslandScreenTimePayload | null;
+  showScreenTime?: boolean;
+  now?: number;
 }): ActivityLayout {
   const activeMedia = opts.showMedia && opts.media?.active ? opts.media : null;
+  const stVis = opts.showScreenTime
+    ? resolveScreenTimeVisual(opts.screenTime, opts.now ?? Date.now())
+    : null;
   const ordered: ActivityKind[] = [];
   const push = (k: ActivityKind) => {
     if (!ordered.includes(k)) ordered.push(k);
@@ -514,10 +638,12 @@ export function selectActivities(opts: {
   if (opts.taskActive) push('task');
   if (activeMedia?.playing) push('media');
   if (opts.focus && !opts.focus.paused) push('focus');
+  if (stVis?.urgent) push('screentime');
   if (opts.micMuted) push('mic');
   if (opts.upcoming) push('calendar');
   if (opts.keepAwake) push('awake');
   if (opts.focus && opts.focus.paused) push('focus');
+  if (stVis && !stVis.urgent) push('screentime');
   if (opts.showWeather && ordered.length >= 1) push('weather');
 
   if (ordered.length === 0) return { primary: 'clock', leftBubble: null, rightBubble: null };

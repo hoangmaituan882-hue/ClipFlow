@@ -944,6 +944,7 @@ export const IslandControlsPanel = memo(function IslandControlsPanel({
                                   onChange={(e) => setWifiPassword(e.target.value)}
                                   onKeyDown={(e) => {
                                     e.stopPropagation();
+                                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                                     if (e.key === 'Enter' && wifiPassword) {
                                       void handleWifiConnect(n, true);
                                     }

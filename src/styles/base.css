@@ -26,24 +26,31 @@ body {
 
 #root {
   height: 100%;
+  position: relative;
 }
 
-/* Windows 10 无边框主窗口圆角适配：配合原生圆角区域，补一层抗锯齿裁切与 1px 细描边；最大化自动恢复直角 */
-html[data-win-rounded='css']:not([data-maximized='true'])[data-view='main'] body,
-html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ocr'] body,
-html[data-win-rounded='css']:not([data-maximized='true'])[data-view='editor'] body,
-html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ai'] body,
-html[data-win-rounded='css']:not([data-maximized='true'])[data-view='notes-manager'] body {
+/* Windows 10 无边框主窗口圆角适配：
+   必须裁在 #root 而非 body 上，且保持 html / body 透明——否则 CSS 规范会把 body 背景传播到整张直角画布，导致四个圆角外露白/黑直角；最大化自动恢复直角 */
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='main'] #root,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ocr'] #root,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='editor'] #root,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ai'] #root,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='recedit'] #root,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='notes-manager'] #root,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='screen-time'] #root {
   border-radius: 8px;
   overflow: hidden;
+  clip-path: inset(0 round 8px);
 }
-html[data-win-rounded='css']:not([data-maximized='true'])[data-view='main'] body::after,
-html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ocr'] body::after,
-html[data-win-rounded='css']:not([data-maximized='true'])[data-view='editor'] body::after,
-html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ai'] body::after,
-html[data-win-rounded='css']:not([data-maximized='true'])[data-view='notes-manager'] body::after {
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='main'] #root::after,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ocr'] #root::after,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='editor'] #root::after,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ai'] #root::after,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='recedit'] #root::after,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='notes-manager'] #root::after,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='screen-time'] #root::after {
   content: '';
-  position: fixed;
+  position: absolute;
   inset: 0;
   border-radius: 8px;
   box-shadow: inset 0 0 0 1px var(--cn-separator);
@@ -224,6 +231,7 @@ img {
   background: linear-gradient(180deg, var(--cn-glass-highlight) 0%, var(--cn-glass-border) 40%, var(--cn-glass-shade) 100%);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
   pointer-events: none;
   z-index: 1;
@@ -281,12 +289,13 @@ meter,
 }
 
 /* ── 背景退场（原理 1d）：弹窗/预览/抽屉打开时背后内容退入自身底色，不露透明空洞、绝不回弹 ── */
-html[data-receded='true'][data-view='main'] body,
-html[data-receded='true'][data-view='ocr'] body,
-html[data-receded='true'][data-view='ai'] body,
-html[data-receded='true'][data-view='editor'] body,
-html[data-receded='true'][data-view='recedit'] body,
-html[data-receded='true'][data-view='notes-manager'] body {
+html[data-receded='true'][data-view='main'] #root,
+html[data-receded='true'][data-view='ocr'] #root,
+html[data-receded='true'][data-view='ai'] #root,
+html[data-receded='true'][data-view='editor'] #root,
+html[data-receded='true'][data-view='recedit'] #root,
+html[data-receded='true'][data-view='notes-manager'] #root,
+html[data-receded='true'][data-view='screen-time'] #root {
   background: var(--cn-bg-window);
 }
 .cn-recede-root {

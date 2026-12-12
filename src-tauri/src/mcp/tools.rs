@@ -129,6 +129,57 @@ pub fn definitions() -> Value {
                 }
             },
             "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "search_screen_memory",
+            "title": "Search Screen Time visual recall frames",
+            "description": "Read-only full-text search across Screen Time window titles, domains, and OCR text captured on this PC (redacted credentials are never exposed).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Chinese or English search keywords" },
+                    "day_key": { "type": "string", "description": "Optional YYYY-MM-DD local calendar day filter" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 30, "default": 10 }
+                },
+                "required": ["query"]
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "get_screen_timeline",
+            "title": "Get Screen Time day overview and timeline",
+            "description": "Read-only summary of Screen Time flow/create/browse/distract/away totals, focus ratio, top apps, projects, and activity sessions for a given local day.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "day_key": { "type": "string", "description": "Optional YYYY-MM-DD (defaults to today)" }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "get_daily_standup",
+            "title": "Generate Markdown daily standup from Screen Time",
+            "description": "Read-only structured Markdown daily standup report summarizing active duration, focus ratio, projects, top applications, key events, and drift observations.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "day_key": { "type": "string", "description": "Optional YYYY-MM-DD (defaults to today)" }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "read_life_journal",
+            "title": "Read local Life Markdown journal or Memory.md",
+            "description": "Read-only access to the user's local plain-text Life journal folder (daily/YYYY-MM-DD.md or Memory.md) maintained by ClipFlow Screen Time.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "rel_path": { "type": "string", "description": "Optional relative path like 'daily/2026-12-11.md' or 'Memory.md' (omit to list recent daily entries)" }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
         }
     ])
 }
@@ -434,6 +485,92 @@ pub fn call(app: &AppHandle, name: &str, args: &Value) -> AppResult<Vec<Value>> 
             }
             Ok(text(json!({ "count": out.len(), "results": out })))
         }
+        "search_screen_memory" => {
+            let query = str_arg(args, "query").unwrap_or("");
+            let day_key = str_arg(args, "day_key");
+            let starred_only = args
+                .get("starred_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_i64)
+                .unwrap_or(10)
+                .clamp(1, 30);
+            let frames =
+                crate::screen_record::search_frames(app, query, None, day_key, starred_only, limit)?;
+            let items: Vec<Value> = frames
+                .into_iter()
+                .map(|f| {
+                    json!({
+                        "id": f.id,
+                        "captured_at": time_str(f.ts_ms),
+                        "app": f.app_name,
+                        "subwindow": f.subwindow_name,
+                        "domain": f.domain,
+                        "starred": f.starred,
+                        "ocr_preview": f.ocr_text.chars().take(600).collect::<String>(),
+                    })
+                })
+                .collect();
+            Ok(text(json!({ "count": items.len(), "frames": items })))
+        }
+        "get_screen_timeline" => {
+            let day_key = str_arg(args, "day_key");
+            let overview = crate::screen_record::query_day_overview(app, day_key)?;
+            Ok(text(json!({
+                "day_key": overview.day_key,
+                "active_mins": overview.totals.active_ms / 60_000,
+                "flow_mins": overview.totals.flow_ms / 60_000,
+                "create_mins": overview.totals.create_ms / 60_000,
+                "browse_mins": overview.totals.browse_ms / 60_000,
+                "distract_mins": overview.totals.distract_ms / 60_000,
+                "away_mins": overview.totals.away_ms / 60_000,
+                "focus_pct": overview.focus_pct.round(),
+                "top_apps": overview.top_apps.iter().take(8).map(|a| json!({
+                    "app": a.display_name,
+                    "stage": a.stage,
+                    "mins": a.duration_ms / 60_000,
+                    "share_pct": a.share_pct.round(),
+                })).collect::<Vec<_>>(),
+                "projects": overview.projects.iter().take(6).map(|p| json!({
+                    "name": p.name,
+                    "mins": p.duration_ms / 60_000,
+                })).collect::<Vec<_>>(),
+            })))
+        }
+        "get_daily_standup" => {
+            let day_key = str_arg(args, "day_key");
+            let md = crate::screen_record::export_standup_md(app, day_key)?;
+            Ok(vec![json!({ "type": "text", "text": md })])
+        }
+        "read_life_journal" => {
+            if let Some(rel) = str_arg(args, "rel_path") {
+                let file = crate::screen_record::life::read_life_file(app, rel)?;
+                Ok(text(json!({
+                    "rel_path": file.rel_path,
+                    "written_by": file.written_by,
+                    "content": file.content,
+                })))
+            } else {
+                let ov = crate::screen_record::life::query_life_overview(app, 14)?;
+                Ok(text(json!({
+                    "folder_path": ov.folder_path,
+                    "days_written": ov.days_written,
+                    "files": ov.files.iter().take(15).map(|f| json!({
+                        "rel_path": f.rel_path,
+                        "kind": f.kind,
+                        "bytes": f.bytes,
+                    })).collect::<Vec<_>>(),
+                    "recent_days": ov.days.iter().take(7).map(|d| json!({
+                        "day_key": d.day_key,
+                        "summary": d.summary,
+                        "recorded_mins": d.recorded_ms / 60_000,
+                        "has_md_file": d.has_md_file,
+                    })).collect::<Vec<_>>(),
+                })))
+            }
+        }
         _ => Err(AppError::msg(format!("unknown tool {name}"))),
     }
 }
@@ -455,7 +592,7 @@ mod tests {
     fn every_tool_has_a_schema() {
         let defs = definitions();
         let defs = defs.as_array().unwrap();
-        assert_eq!(defs.len(), 8);
+        assert_eq!(defs.len(), 12);
         for d in defs {
             assert!(d["name"].is_string());
             assert_eq!(d["inputSchema"]["type"], "object");

@@ -577,6 +577,7 @@ pub fn cleanup_orphaned_media(app: &AppHandle, candidate_paths: &[String]) {
                 &crate::storage::notes::NoteQuery {
                     status: None,
                     keyword: None,
+                    folder_id: None,
                 },
             )?;
             Ok(all.into_iter().map(|n| n.body).collect())

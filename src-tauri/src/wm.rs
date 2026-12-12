@@ -432,7 +432,13 @@ pub fn retitle(app: &AppHandle) {
 }
 
 /// 带系统材质的窗口标签。
-const GLASS_WINDOWS: &[&str] = &[MAIN, "ocr", "editor"];
+const GLASS_WINDOWS: &[&str] = &[
+    MAIN,
+    "ocr",
+    "editor",
+    crate::notes::MANAGER_WINDOW,
+    crate::screen_record::WINDOW,
+];
 
 pub fn refresh_visuals(app: &AppHandle) {
     *state(app).visuals.write() = platform::system_visuals();

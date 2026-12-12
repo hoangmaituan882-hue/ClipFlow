@@ -568,6 +568,114 @@ async fn complete_inner(
     Ok(out)
 }
 
+/// 屏幕记忆动态归纳 / AI 助手复用的通用流式补全结果。
+#[derive(Clone, Debug)]
+pub struct CustomCompletion {
+    pub text: String,
+    pub reasoning: String,
+    pub provider_name: String,
+    pub model: String,
+    pub elapsed_ms: u64,
+}
+
+/// 解析某个用途指定的模型（`服务商id/模型名`），返回 `(provider_id, provider_name, model)`；无可用模型返回 `None`。
+pub fn resolve_model_info(
+    app: &AppHandle,
+    wanted: Option<&str>,
+) -> Option<(String, String, String)> {
+    resolve(app, wanted)
+        .ok()
+        .map(|(p, m)| (p.id, p.name, m))
+}
+
+/// 将磁盘上的截图文件按指定最大边缩放并编码为 base64 PNG（兼容 OpenAI / Anthropic 视觉接口）。
+pub fn encode_image_file_sized(path: &std::path::Path, max_side: u32) -> AppResult<String> {
+    let img = image::open(path)?.to_rgba8();
+    let (w, h) = img.dimensions();
+    let long = w.max(h);
+    let limit = max_side.clamp(320, MAX_IMAGE_SIDE);
+    let png = if long > limit {
+        let s = f64::from(limit) / f64::from(long);
+        let small = image::imageops::resize(
+            &img,
+            ((f64::from(w) * s).round() as u32).max(1),
+            ((f64::from(h) * s).round() as u32).max(1),
+            image::imageops::FilterType::Triangle,
+        );
+        imaging::encode_png(&small)?
+    } else {
+        imaging::encode_png(&img)?
+    };
+    Ok(base64::engine::general_purpose::STANDARD.encode(png))
+}
+
+/// 复用统一 AI 服务商配置、DPAPI 密钥与代理设置执行流式多轮/多图补全。
+pub async fn stream_custom(
+    app: &AppHandle,
+    model: Option<&str>,
+    system: &str,
+    messages: &[Prepared],
+    temperature: f64,
+    max_tokens: u32,
+    mut on_piece: impl FnMut(Piece<'_>),
+) -> AppResult<CustomCompletion> {
+    if state(app).settings.read().general.offline_mode {
+        return Err(AppError::msg("已开启离线模式，AI 对话不可用"));
+    }
+    let (provider, model_name) = resolve(app, model)?;
+    let key = request_key(app, &provider.id)?;
+    let client = net::client(app, Purpose::Ai);
+    let params = Params {
+        model: model_name.clone(),
+        system: system.to_string(),
+        temperature,
+        max_tokens,
+        effort: None,
+    };
+    let mut text = String::new();
+    let mut reasoning = String::new();
+    let started = std::time::Instant::now();
+    let collect = |piece: Piece<'_>| {
+        match piece {
+            Piece::Text(t) => text.push_str(t),
+            Piece::Reasoning(r) => reasoning.push_str(r),
+            Piece::Notice(_) => {}
+        }
+        on_piece(piece);
+    };
+    match provider.kind.as_str() {
+        "anthropic" => {
+            anthropic::stream(
+                &client,
+                &provider.base_url,
+                key.as_deref(),
+                &params,
+                messages,
+                collect,
+            )
+            .await?
+        }
+        _ => {
+            openai::stream(
+                &client,
+                &provider.base_url,
+                key.as_deref(),
+                &params,
+                messages,
+                collect,
+            )
+            .await?
+        }
+    }
+    Ok(CustomCompletion {
+        text,
+        reasoning,
+        provider_name: provider.name,
+        model: model_name,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
 /// 停止一次进行中的回答。
 pub fn cancel(id: &str) {
     if let Some(handle) = RUNNING.lock().as_mut().and_then(|m| m.remove(id)) {

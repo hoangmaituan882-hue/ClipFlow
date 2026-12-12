@@ -31,9 +31,14 @@ export function loadDataDir(): Promise<string> {
   return dataDirPromise;
 }
 
-/** 数据目录下的相对路径（数据库里存的就是这种）→ 可直接给 <img> 用的地址。 */
+/** 数据目录下的相对路径或自定义绝对路径 → 可直接给 <img> 用的 asset: 地址。 */
 export function assetUrl(rel: string | null | undefined): string | undefined {
-  if (!rel || !dataDirCache) return undefined;
+  if (!rel) return undefined;
+  // 兼容用户自定义图片保存目录写入的绝对路径（Windows 盘符 / UNC / POSIX 根路径）
+  if (/^[a-zA-Z]:[\\/]/.test(rel) || rel.startsWith('\\\\') || rel.startsWith('/')) {
+    return convertFileSrc(rel);
+  }
+  if (!dataDirCache) return undefined;
   const sep = dataDirCache.includes('\\') ? '\\' : '/';
   return convertFileSrc(`${dataDirCache}${sep}${rel.replace(/\//g, sep)}`);
 }

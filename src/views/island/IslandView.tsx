@@ -16,6 +16,7 @@ import {
   ChevronRight,
   ClipboardList,
   CloudSun,
+  Hourglass,
   Keyboard,
   LayoutGrid,
   Mic,
@@ -30,7 +31,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { capture, clipboard, inputStats, island, notes, system } from '@/lib/ipc';
+import { capture, clipboard, inputStats, island, notes, screenRecord, system } from '@/lib/ipc';
 import { useSettingsStore } from '@/lib/settings';
 import type {
   CaptureIntent,
@@ -38,6 +39,7 @@ import type {
   InputReport,
   InputStatsTick,
   IslandControlsSnapshot,
+  IslandScreenTimePayload,
   IslandSystemSnapshot,
   LyricsData,
   MediaSnapshot,
@@ -95,6 +97,7 @@ import {
   type OrbitMotionCtx,
 } from './IslandLive';
 import { IslandSurface } from './IslandSurface';
+import { IslandScreenTimePanel } from './IslandScreenTimePanel';
 import { TodoCalendarPanel } from './IslandTodoCalendar';
 import { IslandVoiceBar } from './IslandVoiceBar';
 import { IslandWeatherPanel, type WeatherCardSize } from './IslandWeatherPanel';
@@ -122,6 +125,7 @@ const PANEL: Record<IslandPanelId, Shape> = {
   calendar: { w: 424, h: 206, r: 30 },
   weather: { w: 458, h: 198, r: 30 },
   controls: { w: 440, h: 244, r: 30 },
+  screentime: { w: 432, h: 176, r: 30 },
   bento: { w: 424, h: 184, r: 30 },
   shelf: { w: 440, h: 244, r: 30 },
   focus: { w: 436, h: 192, r: 30 },
@@ -208,6 +212,8 @@ function bannerShape(b: IslandBanner): Shape {
       return { w: 346, h: 64, r: 24 };
     case 'weatherAlert':
       return { w: 356, h: 64, r: 24 };
+    case 'drift':
+      return { w: 416, h: 72, r: 26 };
     case 'copy':
       return b.clip.type === 'otp' ? { w: 348, h: 68, r: 26 } : { w: 326, h: 58, r: 24 };
     case 'notice':
@@ -227,6 +233,8 @@ function bannerDurationMs(b: IslandBanner): number {
       return 5200;
     case 'weatherAlert':
       return 5600;
+    case 'drift':
+      return 8500;
     case 'copy':
       return b.clip.type === 'otp' ? 4200 : 2600;
     case 'notice':
@@ -244,6 +252,8 @@ function PanelTabIcon({ id }: { id: IslandPanelId }) {
       return <CloudSun size={12} strokeWidth={2.2} />;
     case 'controls':
       return <SlidersHorizontal size={12} strokeWidth={2.2} />;
+    case 'screentime':
+      return <Hourglass size={12} strokeWidth={2.2} />;
     case 'bento':
       return <LayoutGrid size={12} strokeWidth={2.2} />;
     case 'shelf':
@@ -398,6 +408,7 @@ export default function IslandView() {
   const [recording, setRecording] = useState<RecordingState | null>(null);
   const [taskInfo, setTaskInfo] = useState<{ label: string; pct: number } | null>(null);
   const [banner, setBanner] = useState<IslandBanner | null>(null);
+  const [screenTimeData, setScreenTimeData] = useState<IslandScreenTimePayload | null>(null);
 
   // 两段式待办月历、天气状态、一键语音速记与脱离式 AI 问答 / 翻译胶囊
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -524,6 +535,10 @@ export default function IslandView() {
         setMicMuted(snap.micMuted);
         setKeepAwake(snap.keepAwake);
       })
+      .catch(() => undefined);
+    void screenRecord
+      .islandState()
+      .then(setScreenTimeData)
       .catch(() => undefined);
   }, [loadTriggers, loadNotes]);
 
@@ -961,6 +976,17 @@ export default function IslandView() {
     showBanner({ kind: 'weatherAlert', data, key: Date.now() });
   });
 
+  useEvent('screen-record-island', (payload) => {
+    setScreenTimeData(payload);
+    if (
+      payload.triggerDriftBanner &&
+      modeRef.current !== 'expanded' &&
+      bannerRef.current?.kind !== 'drift'
+    ) {
+      showBanner({ kind: 'drift', data: payload, key: Date.now() });
+    }
+  });
+
   useEvent('notes-trigger-fired', (p) => {
     loadTriggers();
     if (!replaceToasts) return;
@@ -1046,6 +1072,8 @@ export default function IslandView() {
   }, [quickFocus, now, pomoPrefs.soundOn, settings?.notes?.reminderSound, showBanner, t, active]);
 
   const showWeatherOrbit = weatherWidgetOn && weatherCompact && weatherSnap !== null && weatherSnap.temperature !== null;
+  const screenTimeWidgetOn =
+    baseWidgets.includes('screentime') && (settings?.screenRecord?.islandSync ?? true);
   const activities = useMemo(
     () =>
       selectActivities({
@@ -1058,8 +1086,24 @@ export default function IslandView() {
         micMuted: micMuted === true,
         keepAwake,
         showWeather: showWeatherOrbit,
+        screenTime: screenTimeWidgetOn ? screenTimeData : null,
+        showScreenTime: screenTimeWidgetOn,
+        now,
       }),
-    [recording, taskInfo, media, showMedia, focus, upcoming, micMuted, keepAwake, showWeatherOrbit],
+    [
+      recording,
+      taskInfo,
+      media,
+      showMedia,
+      focus,
+      upcoming,
+      micMuted,
+      keepAwake,
+      showWeatherOrbit,
+      screenTimeWidgetOn,
+      screenTimeData,
+      now,
+    ],
   );
 
   // 当前播放进度对应的实时歌词行
@@ -1341,7 +1385,12 @@ export default function IslandView() {
   }, [closeAsk]);
 
   const defaultPanel = (): IslandPanelId => {
-    if (activities.primary === 'media' || activities.primary === 'focus' || activities.primary === 'calendar') {
+    if (
+      activities.primary === 'media' ||
+      activities.primary === 'focus' ||
+      activities.primary === 'screentime' ||
+      activities.primary === 'calendar'
+    ) {
       if (panels.includes(activities.primary)) return activities.primary;
     }
     if (activities.primary === 'mic' || activities.primary === 'awake') {
@@ -1399,6 +1448,8 @@ export default function IslandView() {
         void notes.openEditor(curBanner.trigger.noteId).catch(() => undefined);
       } else if (curBanner.kind === 'weatherAlert' && panels.includes('weather')) {
         expandTo('weather', 0);
+      } else if (curBanner.kind === 'drift' && panels.includes('screentime')) {
+        expandTo('screentime', 0);
       }
       return;
     }
@@ -2115,6 +2166,7 @@ export default function IslandView() {
                 artUrl={artUrl}
                 accentColor={albumAccent}
                 focus={focus}
+                screenTime={screenTimeWidgetOn ? screenTimeData : null}
                 upcoming={upcoming}
                 weather={weatherWidgetOn ? weatherSnap : null}
                 weatherUnit={weatherUnit}
@@ -2137,6 +2189,7 @@ export default function IslandView() {
                 artUrl={artUrl}
                 accentColor={albumAccent}
                 focus={focus}
+                screenTime={screenTimeWidgetOn ? screenTimeData : null}
                 upcoming={upcoming}
                 weather={weatherWidgetOn ? weatherSnap : null}
                 weatherUnit={weatherUnit}
@@ -2190,6 +2243,7 @@ export default function IslandView() {
               artUrl={artUrl}
               accentColor={albumAccent}
               focus={focus}
+              screenTime={screenTimeWidgetOn ? screenTimeData : null}
               upcoming={upcoming}
               weather={weatherWidgetOn ? weatherSnap : null}
               weatherCompact={weatherWidgetOn && weatherCompact}
@@ -2266,6 +2320,10 @@ export default function IslandView() {
                     onPinClip={handlePinClip}
                     onOpenClip={handleOpenClip}
                     onReminderAction={handleReminderAction}
+                    onDismissBanner={() => {
+                      clearBannerTimer();
+                      setBanner(null);
+                    }}
                   />
                 </motion.div>
               ) : mode === 'expanded' ? (
@@ -2453,6 +2511,17 @@ export default function IslandView() {
                             onInputFocusChange={setControlsTyping}
                           />
                         )}
+                        {active === 'screentime' && (
+                          <IslandScreenTimePanel
+                            data={screenTimeData}
+                            now={now}
+                            onActionDone={() => {
+                              clearBannerTimer();
+                              setBanner(null);
+                              void screenRecord.islandState().then(setScreenTimeData).catch(() => undefined);
+                            }}
+                          />
+                        )}
                         {active === 'bento' && (
                           <BentoPanel
                             events={events}
@@ -2568,6 +2637,7 @@ export default function IslandView() {
                     artUrl={artUrl}
                     accentColor={albumAccent}
                     focus={focus}
+                    screenTime={screenTimeWidgetOn ? screenTimeData : null}
                     upcoming={upcoming}
                     keepAwake={keepAwake}
                     micMuted={micMuted === true}
@@ -2602,6 +2672,7 @@ export default function IslandView() {
                     accentColor={albumAccent}
                     lyricLine={showLyricPill ? activeLyricText : null}
                     focus={focus}
+                    screenTime={screenTimeWidgetOn ? screenTimeData : null}
                     upcoming={upcoming}
                     keepAwake={keepAwake}
                     micMuted={micMuted === true}

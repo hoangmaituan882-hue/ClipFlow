@@ -935,3 +935,87 @@ pub fn detect_input_hardware() -> InputHardwareSnapshot {
         InputHardwareSnapshot::default()
     }
 }
+
+/// 采集当前前台窗口、应用标识与系统空闲时长快照（供「屏幕时间」后台线程使用）。
+pub fn sample_active_window() -> ActiveWindowSample {
+    #[cfg(windows)]
+    {
+        sys::screen_track::sample_active_window()
+    }
+    #[cfg(not(windows))]
+    {
+        ActiveWindowSample {
+            is_locked_or_inactive: true,
+            ..Default::default()
+        }
+    }
+}
+
+/// 枚举当前正在发声的后台应用（用于「屏幕时间」伴随轨：音乐 / 语音会议）。
+pub fn list_active_audio_apps() -> Vec<ActiveAudioApp> {
+    #[cfg(windows)]
+    {
+        sys::screen_track::list_active_audio_apps()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// 查询指定前台窗口所在显示器的物理矩形（多屏抓帧时精准定位副屏，无匹配返回 `None`）。
+pub fn monitor_rect_for_window(handle: u64) -> Option<PhysicalRect> {
+    #[cfg(windows)]
+    {
+        sys::screen_track::monitor_rect_for_window(handle)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = handle;
+        None
+    }
+}
+
+/// 将指定窗口句柄置回前台（灵动岛「切回原心流窗口」）。
+pub fn focus_window_handle(handle: u64) -> bool {
+    #[cfg(windows)]
+    {
+        sys::screen_track::focus_window_handle(handle)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = handle;
+        false
+    }
+}
+
+/// 按归一化进程名回退置前存活窗口（原句柄已关闭时的兜底）。
+pub fn focus_window_by_exe(exe_key: &str) -> bool {
+    #[cfg(windows)]
+    {
+        sys::screen_track::focus_window_by_exe(exe_key)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe_key;
+        false
+    }
+}
+
+/// 查询路径所在磁盘卷的 `(总字节数, 可用字节数)`（用于存储页整盘分段条与剩余空间推算）。
+pub fn disk_space_bytes(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        sys::screen_track::disk_space_bytes(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// 查询路径所在磁盘卷的可用字节数（视觉回溯磁盘空间熔断保护）。
+pub fn available_disk_bytes(path: &Path) -> Option<u64> {
+    disk_space_bytes(path).map(|(_, free)| free)
+}

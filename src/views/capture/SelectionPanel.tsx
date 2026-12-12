@@ -95,6 +95,7 @@ export function SelectionPanel({
         onKeyDown={(e) => {
           // 回车只确认这一格，不要冒泡成"完成截图"
           e.stopPropagation();
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === 'Enter') commit(f, e.currentTarget.value);
           if (e.key === 'Escape') e.currentTarget.blur();
         }}

@@ -52,6 +52,49 @@ pub fn normalize_font(font: &str) -> String {
         .collect()
 }
 
+pub fn normalize_folder_color(color: &str) -> String {
+    if let Some(hex) = normalize_hex_color(color) {
+        return hex;
+    }
+    match color.trim().to_ascii_lowercase().as_str() {
+        "coral" | "orange" | "peach" => "coral",
+        "blue" | "cobalt" | "sky" => "blue",
+        "rose" | "pink" => "rose",
+        "yellow" | "amber" | "gold" => "yellow",
+        "green" | "sage" | "mint" => "green",
+        "purple" | "lavender" | "violet" => "purple",
+        "slate" | "graphite" | "gray" => "slate",
+        _ => "blue",
+    }
+    .to_string()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteFolder {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub sort_order: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NewFolderInput {
+    pub name: String,
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdateFolderInput {
+    pub id: String,
+    pub name: Option<String>,
+    pub color: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteItem {
@@ -67,6 +110,8 @@ pub struct NoteItem {
     pub created_at: i64,
     pub updated_at: i64,
     pub archived_at: Option<i64>,
+    #[serde(default)]
+    pub folder_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -75,6 +120,8 @@ pub struct NoteQuery {
     /// `all` | `active` | `archived`
     pub status: Option<String>,
     pub keyword: Option<String>,
+    /// 指定笔记本 ID；传 `"__unfiled__"` 查未归类便签
+    pub folder_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -92,6 +139,7 @@ pub struct NewNoteInput {
     pub body: Option<String>,
     pub color: Option<String>,
     pub font: Option<String>,
+    pub folder_id: Option<String>,
     /// 默认 true：新便签排在牌组最顶部（与 Hold My Notes 一致）
     pub insert_top: Option<bool>,
 }
@@ -137,6 +185,7 @@ fn map_note(row: &Row<'_>) -> rusqlite::Result<NoteItem> {
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
         archived_at: row.get(10)?,
+        folder_id: row.get(11)?,
     })
 }
 
@@ -170,7 +219,7 @@ fn next_bottom_sort_order(conn: &Connection) -> AppResult<i64> {
 
 pub fn get(conn: &Connection, id: &str) -> AppResult<NoteItem> {
     conn.query_row(
-        "SELECT id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at
+        "SELECT id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id
          FROM notes WHERE id = ?1",
         [id],
         map_note,
@@ -214,6 +263,14 @@ pub fn list(conn: &Connection, q: &NoteQuery) -> AppResult<Vec<NoteItem>> {
         values.push(st.to_string());
         clauses.push(format!("status = ?{}", values.len()));
     }
+    if let Some(fid) = q.folder_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if fid == "__unfiled__" {
+            clauses.push("(folder_id IS NULL OR folder_id = '')".to_string());
+        } else {
+            values.push(fid.to_string());
+            clauses.push(format!("folder_id = ?{}", values.len()));
+        }
+    }
     if let Some(expr) = fts_match {
         values.push(expr);
         clauses.push(format!(
@@ -243,7 +300,7 @@ pub fn list(conn: &Connection, q: &NoteQuery) -> AppResult<Vec<NoteItem>> {
         }
     };
     let sql = format!(
-        "SELECT id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at
+        "SELECT id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id
          FROM notes {where_sql} {order_sql}"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -260,15 +317,21 @@ pub fn create(conn: &Connection, input: &NewNoteInput) -> AppResult<NoteItem> {
     let body = input.body.clone().unwrap_or_default();
     let color = normalize_color(input.color.as_deref().unwrap_or("green")).to_string();
     let font = normalize_font(input.font.as_deref().unwrap_or(""));
+    let folder_id = input
+        .folder_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     let sort_order = if input.insert_top.unwrap_or(true) {
         next_top_sort_order(conn)?
     } else {
         next_bottom_sort_order(conn)?
     };
     conn.execute(
-        "INSERT INTO notes(id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, 0, ?7, ?7, NULL)",
-        params![id, title, body, color, font, sort_order, now],
+        "INSERT INTO notes(id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, 0, ?7, ?7, NULL, ?8)",
+        params![id, title, body, color, font, sort_order, now, folder_id],
     )?;
     let rowid = conn.last_insert_rowid();
     fts_upsert(conn, "notes_fts", rowid, &fts_text(&title, &body))?;
@@ -284,6 +347,7 @@ pub fn create(conn: &Connection, input: &NewNoteInput) -> AppResult<NoteItem> {
         created_at: now,
         updated_at: now,
         archived_at: None,
+        folder_id,
     })
 }
 
@@ -294,7 +358,7 @@ pub fn update(conn: &Connection, input: &UpdateNoteInput) -> AppResult<NoteItem>
 pub fn update_checked(conn: &Connection, input: &UpdateNoteInput) -> AppResult<(NoteItem, bool)> {
     let existing: (i64, NoteItem) = conn
         .query_row(
-            "SELECT rowid_id, id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at
+            "SELECT rowid_id, id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id
              FROM notes WHERE id = ?1",
             [&input.id],
             |r| {
@@ -312,6 +376,7 @@ pub fn update_checked(conn: &Connection, input: &UpdateNoteInput) -> AppResult<(
                         created_at: r.get(9)?,
                         updated_at: r.get(10)?,
                         archived_at: r.get(11)?,
+                        folder_id: r.get(12)?,
                     },
                 ))
             },
@@ -477,7 +542,7 @@ pub fn upsert_remote(conn: &Connection, remote: &NoteItem) -> AppResult<bool> {
         Some((rowid, _)) => {
             conn.execute(
                 "UPDATE notes SET title = ?1, body = ?2, color = ?3, font = ?4, status = ?5, sort_order = ?6,
-                 pinned = ?7, updated_at = ?8, archived_at = ?9 WHERE rowid_id = ?10",
+                 pinned = ?7, updated_at = ?8, archived_at = ?9, folder_id = COALESCE(?10, folder_id) WHERE rowid_id = ?11",
                 params![
                     remote.title,
                     remote.body,
@@ -488,6 +553,7 @@ pub fn upsert_remote(conn: &Connection, remote: &NoteItem) -> AppResult<bool> {
                     i64::from(remote.pinned),
                     remote.updated_at,
                     remote.archived_at,
+                    remote.folder_id,
                     rowid,
                 ],
             )?;
@@ -496,8 +562,8 @@ pub fn upsert_remote(conn: &Connection, remote: &NoteItem) -> AppResult<bool> {
         }
         None => {
             conn.execute(
-                "INSERT INTO notes(id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO notes(id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     remote.id,
                     remote.title,
@@ -510,6 +576,7 @@ pub fn upsert_remote(conn: &Connection, remote: &NoteItem) -> AppResult<bool> {
                     remote.created_at,
                     remote.updated_at,
                     remote.archived_at,
+                    remote.folder_id,
                 ],
             )?;
             let rowid = conn.last_insert_rowid();
@@ -517,6 +584,146 @@ pub fn upsert_remote(conn: &Connection, remote: &NoteItem) -> AppResult<bool> {
             Ok(true)
         }
     }
+}
+
+// ───────────────────────── 笔记本（文件夹）CRUD ─────────────────────────
+
+fn map_folder(row: &Row<'_>) -> rusqlite::Result<NoteFolder> {
+    Ok(NoteFolder {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        color: row.get(2)?,
+        sort_order: row.get(3)?,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
+}
+
+pub fn list_folders(conn: &Connection) -> AppResult<Vec<NoteFolder>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, color, sort_order, created_at, updated_at
+         FROM note_folders
+         ORDER BY sort_order ASC, created_at ASC",
+    )?;
+    let rows = stmt
+        .query_map([], map_folder)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn create_folder(conn: &Connection, input: &NewFolderInput) -> AppResult<NoteFolder> {
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err(AppError::msg("笔记本名称不能为空"));
+    }
+    let name: String = name.chars().take(48).collect();
+    let color = normalize_folder_color(input.color.as_deref().unwrap_or("blue"));
+    let now = now_ms();
+    let id = Uuid::new_v4().to_string();
+    let max_order: Option<i64> = conn.query_row(
+        "SELECT MAX(sort_order) FROM note_folders",
+        [],
+        |r| r.get(0),
+    )?;
+    let sort_order = max_order.map_or(0, |m| m + 1);
+    conn.execute(
+        "INSERT INTO note_folders(id, name, color, sort_order, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+        params![id, name, color, sort_order, now],
+    )?;
+    Ok(NoteFolder {
+        id,
+        name,
+        color,
+        sort_order,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+pub fn update_folder(conn: &Connection, input: &UpdateFolderInput) -> AppResult<NoteFolder> {
+    let mut existing: NoteFolder = conn
+        .query_row(
+            "SELECT id, name, color, sort_order, created_at, updated_at FROM note_folders WHERE id = ?1",
+            [&input.id],
+            map_folder,
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("笔记本 {}", input.id)))?;
+
+    let mut changed = false;
+    if let Some(raw) = &input.name {
+        let trimmed: String = raw.trim().chars().take(48).collect();
+        if !trimmed.is_empty() && trimmed != existing.name {
+            existing.name = trimmed;
+            changed = true;
+        }
+    }
+    if let Some(c) = &input.color {
+        let norm = normalize_folder_color(c);
+        if norm != existing.color {
+            existing.color = norm;
+            changed = true;
+        }
+    }
+    if changed {
+        existing.updated_at = now_ms();
+        conn.execute(
+            "UPDATE note_folders SET name = ?1, color = ?2, updated_at = ?3 WHERE id = ?4",
+            params![existing.name, existing.color, existing.updated_at, existing.id],
+        )?;
+    }
+    Ok(existing)
+}
+
+/// 删除笔记本时保留里面的所有便签，仅解除归属（`folder_id = NULL`）。
+pub fn delete_folder(conn: &mut Connection, id: &str) -> AppResult<bool> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "UPDATE notes SET folder_id = NULL WHERE folder_id = ?1",
+        [id],
+    )?;
+    let deleted = tx.execute("DELETE FROM note_folders WHERE id = ?1", [id])?;
+    tx.commit()?;
+    Ok(deleted > 0)
+}
+
+pub fn reorder_folders(conn: &mut Connection, ordered_ids: &[String]) -> AppResult<()> {
+    if ordered_ids.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    for (idx, id) in ordered_ids.iter().enumerate() {
+        tx.execute(
+            "UPDATE note_folders SET sort_order = ?1 WHERE id = ?2",
+            params![idx as i64, id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// 批量将便签移入指定笔记本（`folder_id = None` 表示移出归属变为未归类）。
+pub fn move_to_folder(
+    conn: &mut Connection,
+    ids: &[String],
+    folder_id: Option<&str>,
+) -> AppResult<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let target = folder_id.map(str::trim).filter(|s| !s.is_empty());
+    let now = now_ms();
+    let tx = conn.transaction()?;
+    let mut updated = 0usize;
+    for id in ids {
+        updated += tx.execute(
+            "UPDATE notes SET folder_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![target, now, id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(updated)
 }
 
 /// 远端云同步删除（仅当本地修改时间不晚于删除时间时执行）。
@@ -814,6 +1021,7 @@ mod tests {
                         body: Some("准备明天会议材料\n確認すること".into()),
                         color: Some("blue".into()),
                         font: None,
+                        folder_id: None,
                         insert_top: Some(true),
                     },
                 )
@@ -828,6 +1036,7 @@ mod tests {
                         body: Some("- apple\n- 4x banana".into()),
                         color: Some("green".into()),
                         font: None,
+                        folder_id: None,
                         insert_top: Some(true),
                     },
                 )
@@ -842,6 +1051,7 @@ mod tests {
                     &NoteQuery {
                         status: Some("active".into()),
                         keyword: None,
+                        folder_id: None,
                     },
                 )
             })
@@ -858,6 +1068,7 @@ mod tests {
                     &NoteQuery {
                         status: None,
                         keyword: Some("会议".into()),
+                        folder_id: None,
                     },
                 )
             })
@@ -872,6 +1083,7 @@ mod tests {
                     &NoteQuery {
                         status: None,
                         keyword: Some("確認".into()),
+                        folder_id: None,
                     },
                 )
             })
@@ -889,6 +1101,7 @@ mod tests {
                     &NoteQuery {
                         status: Some("active".into()),
                         keyword: None,
+                        folder_id: None,
                     },
                 )
             })
@@ -934,6 +1147,7 @@ mod tests {
                         body: Some("- understand backend api".into()),
                         color: Some("yellow".into()),
                         font: Some("wenkai".into()),
+                        folder_id: None,
                         insert_top: Some(true),
                     },
                 )
@@ -948,6 +1162,7 @@ mod tests {
                         body: Some("りんご\nバナナ".into()),
                         color: Some("coral".into()),
                         font: None,
+                        folder_id: None,
                         insert_top: Some(true),
                     },
                 )
@@ -997,5 +1212,94 @@ mod tests {
         assert_eq!(imported_b.body, "りんご\nバナナ");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folders_crud_move_and_safe_delete_work() {
+        let db = Db::open_in_memory().unwrap();
+        let f1 = db
+            .with(|c| {
+                create_folder(
+                    c,
+                    &NewFolderInput {
+                        name: "Travel".into(),
+                        color: Some("yellow".into()),
+                    },
+                )
+            })
+            .unwrap();
+        let f2 = db
+            .with(|c| {
+                create_folder(
+                    c,
+                    &NewFolderInput {
+                        name: "Reading".into(),
+                        color: Some("blue".into()),
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(db.with(|c| list_folders(c)).unwrap().len(), 2);
+
+        let n1 = db
+            .with(|c| {
+                create(
+                    c,
+                    &NewNoteInput {
+                        title: Some("Kyoto".into()),
+                        folder_id: Some(f1.id.clone()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let n2 = db
+            .with(|c| {
+                create(
+                    c,
+                    &NewNoteInput {
+                        title: Some("Packing".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(n1.folder_id.as_deref(), Some(f1.id.as_str()));
+        assert_eq!(n2.folder_id, None);
+
+        // 批量移动到 Reading
+        let moved = db
+            .with(|c| move_to_folder(c, &[n1.id.clone(), n2.id.clone()], Some(&f2.id)))
+            .unwrap();
+        assert_eq!(moved, 2);
+        let in_f2 = db
+            .with(|c| {
+                list(
+                    c,
+                    &NoteQuery {
+                        folder_id: Some(f2.id.clone()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(in_f2.len(), 2);
+
+        // 删除笔记本时不删除便签，仅解除归属
+        assert!(db.with(|c| delete_folder(c, &f2.id)).unwrap());
+        let after = db.with(|c| get(c, &n1.id)).unwrap();
+        assert_eq!(after.folder_id, None);
+        let unfiled = db
+            .with(|c| {
+                list(
+                    c,
+                    &NoteQuery {
+                        folder_id: Some("__unfiled__".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(unfiled.len(), 2);
     }
 }

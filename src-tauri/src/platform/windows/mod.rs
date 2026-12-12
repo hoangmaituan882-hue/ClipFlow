@@ -17,6 +17,7 @@ pub mod media;
 pub mod ocr;
 pub mod process;
 pub mod record_input;
+pub mod screen_track;
 pub mod secret;
 pub mod selection_hook;
 pub mod system_events;
@@ -49,6 +50,7 @@ pub const DEFAULT_HOTKEYS: DefaultHotkeys = DefaultHotkeys {
     notes_toggle_deck: "Alt+Shift+D",
     notes_open_last: "Alt+Shift+O",
     island_ask: "Alt+Shift+Space",
+    screen_time: "Alt+Shift+T",
 };
 pub const SYSTEM_OCR_NAME: &str = "Windows OCR";
 pub const PADDLE_OCR_SUPPORTED: bool = true;

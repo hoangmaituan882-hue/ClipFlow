@@ -56,6 +56,7 @@ export interface Settings {
     notesToggleDeck: string;
     notesOpenLast: string;
     islandAsk: string;
+    screenTime: string;
   };
   capture: CaptureSettings;
   longshot: {
@@ -172,6 +173,7 @@ export interface Settings {
   notes: NotesSettings;
   inputStats: InputStatsSettings;
   island: IslandSettings;
+  screenRecord: ScreenRecordSettings;
 }
 
 export type IslandStyle = 'attached' | 'floating';
@@ -514,7 +516,29 @@ export type NoteFontStyle =
   | 'custom';
 export type NoteDockEdge = 'right' | 'left' | 'bottom';
 export type NoteDockStyle = 'dots' | 'stack';
+export type NoteManagerLayout = 'shelf' | 'classic';
+export type NoteFolderColor = 'coral' | 'blue' | 'rose' | 'yellow' | 'green' | 'purple' | 'slate' | (string & {});
 export type NotesExportFormat = 'markdown' | 'text' | 'single' | 'stickies';
+
+export interface NoteFolder {
+  id: string;
+  name: string;
+  color: NoteFolderColor;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface NewFolderInput {
+  name: string;
+  color?: NoteFolderColor;
+}
+
+export interface UpdateFolderInput {
+  id: string;
+  name?: string;
+  color?: NoteFolderColor;
+}
 
 export interface NotesSettings {
   enabled: boolean;
@@ -536,6 +560,7 @@ export interface NotesSettings {
   voiceAutoTranscribe: boolean;
   voiceAsrBaseUrl: string;
   voiceAsrModel: string;
+  managerLayout?: NoteManagerLayout;
 }
 
 export interface VoiceTranscribeResult {
@@ -556,11 +581,13 @@ export interface NoteItem {
   createdAt: number;
   updatedAt: number;
   archivedAt: number | null;
+  folderId?: string | null;
 }
 
 export interface NoteQuery {
   status?: 'all' | 'active' | 'archived';
   keyword?: string;
+  folderId?: string;
 }
 
 export interface NoteStats {
@@ -574,6 +601,7 @@ export interface NewNoteInput {
   body?: string;
   color?: NoteColor;
   font?: string;
+  folderId?: string | null;
   insertTop?: boolean;
 }
 
@@ -911,7 +939,8 @@ export type HotkeyAction =
   | 'notesNew'
   | 'notesToggleDeck'
   | 'notesOpenLast'
-  | 'islandAsk';
+  | 'islandAsk'
+  | 'screenTime';
 
 export interface HotkeyStatus {
   action: HotkeyAction;
@@ -1818,4 +1847,928 @@ export interface InputHardwareSnapshot {
   measuredMouseHz: number;
   activeKeyboardId: string | null;
   activeMouseId: string | null;
+}
+
+// ───────────────────────── 屏幕时间与视觉回溯 ─────────────────────────
+
+export type ScreenStage = 'flow' | 'create' | 'browse' | 'distract' | 'away';
+
+export interface ScreenRecordMaintenanceRun {
+  finishedAtMs: number;
+  compressedCount: number;
+  deletedCount: number;
+  bytesFreed: number;
+  failedCount: number;
+  compressTargetKb: number;
+}
+
+export interface ScreenRecordSettings {
+  enabled: boolean;
+  captureEnabled: boolean;
+  captureDir: string;
+  captureIntervalSecs: number;
+  targetKb: number;
+  storageQuotaMb: number;
+  retentionDays: number;
+  compressAfterDays: number;
+  compressTargetKb: number;
+  expireAfterDays: number;
+  keepStarred: boolean;
+  autoMaintenance: boolean;
+  lastMaintenance: ScreenRecordMaintenanceRun | null;
+  idleAwaySecs: number;
+  skipPrivateWindows: boolean;
+  autoRedactSensitive: boolean;
+  privacyBlur: boolean;
+  islandSync: boolean;
+  driftNudgeMins: number;
+  dailyFocusGoalMins: number;
+  dailyDistractBudgetMins: number;
+  eventWindowMins: 5 | 15 | 30;
+  chatModel: string;
+  momentsModel: string;
+  imageModel: string;
+  segmentDurationSecs: number;
+  segmentSampleIntervalSecs: number;
+  autoSummarize: boolean;
+  mergeEnabled: boolean;
+  mergeMaxSpanSecs: number;
+  mergeMaxGapSecs: number;
+  mergeMaxEvents: number;
+  momentsPromptAddon: string;
+}
+
+export interface SrApp {
+  id: number;
+  exeKey: string;
+  displayName: string;
+  exePath: string | null;
+  iconRelPath: string | null;
+  dominantColor: string | null;
+  defaultStage: ScreenStage;
+  privacyMode: 'capture' | 'track_only' | 'ignore';
+  customEnabled: boolean;
+  customIntervalS: number | null;
+  customTargetKb: number | null;
+  updatedAt: number;
+}
+
+export interface SrProject {
+  id: string;
+  groupName: string;
+  name: string;
+  color: string;
+  repoPatterns: string[];
+  sortOrder: number;
+  archived: boolean;
+  createdAt: number;
+}
+
+export interface SrRule {
+  id: number;
+  matchKind: 'app' | 'domain' | 'title' | 'path' | 'keyword';
+  pattern: string;
+  appId: number | null;
+  targetStage: ScreenStage | null;
+  targetProjectId: string | null;
+  priority: number;
+  hitsTotal: number;
+  hitsWeek: number;
+  enabled: boolean;
+  origin: string;
+  createdAt: number;
+}
+
+export interface SrSessionItem {
+  id: number;
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+  appId: number | null;
+  exeKey: string;
+  appName: string;
+  appIcon: string | null;
+  appColor: string | null;
+  titleId: number | null;
+  rawTitle: string;
+  subwindowName: string;
+  domain: string | null;
+  filePath: string | null;
+  gitRepo: string | null;
+  stage: ScreenStage;
+  projectId: string | null;
+  projectName: string | null;
+  projectColor: string | null;
+  ruleId: number | null;
+  source: 'auto' | 'manual' | 'away';
+  manualNote: string | null;
+  keystrokes: number;
+  briefGlance: boolean;
+}
+
+export interface SrCompanionSpan {
+  id: number;
+  startMs: number;
+  endMs: number;
+  kind: 'music' | 'call' | 'alongside';
+  label: string;
+  appId: number | null;
+  appName: string | null;
+  appIcon: string | null;
+}
+
+export interface SrCalendarEvent {
+  id: string;
+  calendarName: string;
+  title: string;
+  startMs: number;
+  endMs: number;
+  color: string | null;
+  source?: 'note' | 'manual' | string;
+  noteId?: string | null;
+}
+
+export interface UpsertCalendarEventInput {
+  id?: string | null;
+  title: string;
+  startMs: number;
+  endMs: number;
+  calendarName?: string | null;
+  color?: string | null;
+}
+
+export interface StageTotals {
+  flowMs: number;
+  createMs: number;
+  browseMs: number;
+  distractMs: number;
+  awayMs: number;
+  activeMs: number;
+}
+
+export interface HourStageBucket {
+  hour: number;
+  flowMs: number;
+  createMs: number;
+  browseMs: number;
+  distractMs: number;
+  awayMs: number;
+  switches: number;
+}
+
+export interface TopAppEntry {
+  appId: number;
+  exeKey: string;
+  displayName: string;
+  iconRelPath: string | null;
+  dominantColor: string | null;
+  stage: ScreenStage;
+  durationMs: number;
+  sharePct: number;
+  keystrokes: number;
+  frameCount: number;
+}
+
+export interface ProjectShare {
+  projectId: string;
+  name: string;
+  groupName: string;
+  color: string;
+  durationMs: number;
+  sharePct: number;
+}
+
+export interface DriftTriggerPair {
+  fromApp: string;
+  toApp: string;
+  count: number;
+  totalDistractMs: number;
+}
+
+export interface DayOverview {
+  dayKey: string;
+  dayStartMs: number;
+  dayEndMs: number;
+  totals: StageTotals;
+  focusPct: number;
+  deepStreakMs: number;
+  totalKeystrokes: number;
+  switchCount: number;
+  switchesPerHour: number;
+  briefGlanceCount: number;
+  peakHour: number | null;
+  frameCount: number;
+  frameBytes: number;
+  prevDayActiveMs: number;
+  prevDayFocusPct: number;
+  hourly: HourStageBucket[];
+  topApps: TopAppEntry[];
+  projects: ProjectShare[];
+  driftTriggers: DriftTriggerPair[];
+  sessions: SrSessionItem[];
+  companions: SrCompanionSpan[];
+  calendarEvents: SrCalendarEvent[];
+}
+
+export interface WeekHeatCell {
+  dayKey: string;
+  dayLabel: string;
+  hour: number;
+  balance: number;
+  activeMs: number;
+  focusMs: number;
+  distractMs: number;
+}
+
+export interface WeekDayStrip {
+  dayKey: string;
+  weekday: number;
+  totals: StageTotals;
+  focusPct: number;
+  topAppName: string | null;
+}
+
+export interface WeekCategoryApp {
+  appId: number;
+  displayName: string;
+  iconRelPath: string | null;
+  dominantColor: string | null;
+  durationMs: number;
+  deltaMs: number;
+}
+
+export interface WeekCategoryGroup {
+  stage: ScreenStage;
+  totalMs: number;
+  deltaMs: number;
+  apps: WeekCategoryApp[];
+}
+
+export interface AppNetworkNode {
+  appId: number;
+  displayName: string;
+  iconRelPath: string | null;
+  dominantColor: string | null;
+  stage: ScreenStage;
+  durationMs: number;
+}
+
+export interface AppNetworkEdge {
+  sourceId: number;
+  targetId: number;
+  count: number;
+  isDrift: boolean;
+}
+
+export interface SankeyLink {
+  stage: ScreenStage;
+  appId: number;
+  appName: string;
+  appIcon: string | null;
+  appColor: string | null;
+  durationMs: number;
+}
+
+export interface WeekOverview {
+  startDay: string;
+  endDay: string;
+  totals: StageTotals;
+  prevActiveMs: number;
+  focusPct: number;
+  prevFocusPct: number;
+  switchCount: number;
+  activeDays: number;
+  heatmap: WeekHeatCell[];
+  days: WeekDayStrip[];
+  treemap: WeekCategoryGroup[];
+  networkNodes: AppNetworkNode[];
+  networkEdges: AppNetworkEdge[];
+  sankeyLinks: SankeyLink[];
+}
+
+export interface MonthDayCell {
+  dayKey: string;
+  day: number;
+  weekday: number;
+  totals: StageTotals;
+  focusPct: number;
+  topAppName: string | null;
+  frameCount: number;
+}
+
+export interface MonthOverview {
+  year: number;
+  month: number;
+  totals: StageTotals;
+  focusPct: number;
+  activeDays: number;
+  dailyAvgMs: number;
+  bestDayKey: string | null;
+  bestDayMs: number;
+  days: MonthDayCell[];
+}
+
+export interface SidebarProjectRow {
+  id: string;
+  groupName: string;
+  name: string;
+  color: string;
+  todayMs: number;
+}
+
+export interface SidebarSummary {
+  dayKey: string;
+  totals: StageTotals;
+  focusPct: number;
+  unassignedCount: number;
+  currentApp: string | null;
+  currentStage: ScreenStage | null;
+  trackingEnabled: boolean;
+  capturePaused: boolean;
+  privacyBlur: boolean;
+  frameBytes: number;
+  projects: SidebarProjectRow[];
+}
+
+export interface AppCardSummary {
+  app: SrApp;
+  todayMs: number;
+  todayFrames: number;
+  weekMs: number;
+  weekFrames: number;
+  monthMs: number;
+  monthFrames: number;
+  totalFrames: number;
+  totalBytes: number;
+  lastSeenMs: number;
+  latestFrameRelPath: string | null;
+  activeDays30: number;
+  peakWindow: string | null;
+  sparkline30d: number[];
+}
+
+export interface ScreenRecordLiveTick {
+  dayKey: string;
+  trackingEnabled: boolean;
+  capturePaused: boolean;
+  privacyBlur: boolean;
+  currentApp: string | null;
+  currentExe: string | null;
+  currentTitle: string | null;
+  currentStage: ScreenStage;
+  currentScene: string;
+  isVideoLearn: boolean;
+  continuousStageMs: number;
+  todayActiveMs: number;
+  todayFocusPct: number;
+}
+
+export interface ManualSessionInput {
+  startMs: number;
+  endMs: number;
+  stage: ScreenStage;
+  projectId?: string | null;
+  note: string;
+}
+
+export interface UpsertProjectInput {
+  id?: string | null;
+  groupName: string;
+  name: string;
+  color: string;
+  repoPatterns: string[];
+}
+
+export interface UpsertRuleInput {
+  matchKind: 'app' | 'domain' | 'title' | 'path' | 'keyword';
+  pattern: string;
+  appId?: number | null;
+  targetStage?: ScreenStage | null;
+  targetProjectId?: string | null;
+  priority?: number;
+  origin?: string;
+}
+
+export interface UpdateAppConfigInput {
+  appId: number;
+  defaultStage?: ScreenStage;
+  privacyMode?: 'capture' | 'track_only' | 'ignore';
+  customEnabled?: boolean;
+  customIntervalS?: number | null;
+  customTargetKb?: number | null;
+}
+
+export interface SrFrameItem {
+  id: number;
+  tsMs: number;
+  sessionId: number | null;
+  appId: number;
+  exeKey: string;
+  appName: string;
+  appIcon: string | null;
+  appColor: string | null;
+  subwindowName: string;
+  domain: string | null;
+  relPath: string;
+  width: number;
+  height: number;
+  bytes: number;
+  ocrText: string;
+  redactionsJson: string | null;
+  kpm: number;
+  starred?: boolean;
+}
+
+export interface AppSubwindowStat {
+  titleId: number;
+  subwindowName: string;
+  domain: string | null;
+  durationMs: number;
+  frameCount: number;
+  stage: ScreenStage;
+}
+
+export interface AppDetailReport {
+  app: SrApp;
+  dayKey: string;
+  rangeDays: number;
+  todayMs: number;
+  todayFrames: number;
+  weekMs: number;
+  weekFrames: number;
+  monthMs: number;
+  monthFrames: number;
+  activeDays30: number;
+  dailyAvgMs: number;
+  peakWindow: string | null;
+  sparkline30d: number[];
+  subwindows: AppSubwindowStat[];
+  sessions: SrSessionItem[];
+  frames: SrFrameItem[];
+}
+
+export interface SrEventItem {
+  id: number;
+  dayKey: string;
+  windowMins: number;
+  startMs: number;
+  endMs: number;
+  appId: number | null;
+  appName: string;
+  appIcon: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  projectColor: string | null;
+  stage: ScreenStage;
+  category: 'core' | 'personal' | 'distraction' | 'idle' | string;
+  mergedCount: number;
+  title: string;
+  summaryMd: string;
+  milestone: string | null;
+  focusPct: number;
+  distractPct: number;
+  notes: string[];
+  entities: string[];
+  steps: string[];
+  callQuote: string | null;
+  frameIds: number[];
+  framePaths: string[];
+  modelId: string;
+}
+
+export interface AskMemoryReply {
+  answerMd: string;
+  matchedFrames: SrFrameItem[];
+  matchedSessions: SrSessionItem[];
+  mode: string;
+}
+
+export interface IslandScreenTimePayload {
+  scene: 'flow' | 'create' | 'browse' | 'distract' | 'video_learn' | 'call' | 'privacy' | 'rest' | string;
+  appName: string;
+  exeKey: string;
+  subwindowName: string;
+  domain: string | null;
+  stage: ScreenStage;
+  continuousMs: number;
+  driftLevel: number;
+  triggerDriftBanner: boolean;
+  returnAppName: string | null;
+  focusProgress: number;
+  distractBudgetLeft: number;
+  todayActiveMs: number;
+  todayFocusPct: number;
+  restUntilMs: number;
+  privacyShield: boolean;
+  capturePaused: boolean;
+}
+
+export interface StorageFramesSummary {
+  count: number;
+  bytes: number;
+  rawCount: number;
+  rawBytes: number;
+  compressedCount: number;
+  compressedBytes: number;
+  starredCount: number;
+}
+
+export interface StorageDayStat {
+  day: string;
+  count: number;
+  bytes: number;
+  rawCount: number;
+  rawBytes: number;
+  compressedCount: number;
+  compressedBytes: number;
+  starredCount: number;
+}
+
+export interface StorageAppDayStat {
+  day: string;
+  appId: number;
+  appName: string;
+  appIcon: string | null;
+  appColor: string | null;
+  count: number;
+  bytes: number;
+}
+
+export interface StorageAppLedgerRow {
+  appId: number;
+  displayName: string;
+  iconRelPath: string | null;
+  dominantColor: string | null;
+  defaultStage: ScreenStage;
+  count: number;
+  bytes: number;
+  lastTsMs: number;
+  spark30d: number[];
+}
+
+export interface StorageHourCell {
+  weekday: number;
+  hour: number;
+  count: number;
+  bytes: number;
+}
+
+export interface StorageFootprint {
+  rawBytes: number;
+  compressedBytes: number;
+  databaseBytes: number;
+  databaseWalBytes: number;
+  iconsCacheBytes: number;
+  exportsBytes: number;
+  tempBytes: number;
+  otherBytes: number;
+  totalBytes: number;
+}
+
+export interface StorageDiskInfo {
+  totalBytes: number;
+  freeBytes: number;
+}
+
+export interface MaintenancePolicyInput {
+  compressAfterDays: number;
+  compressTargetKb: number;
+  expireAfterDays: number;
+  keepStarred: boolean;
+  autoMaintenance: boolean;
+}
+
+export interface MaintenanceSettingsView extends MaintenancePolicyInput {
+  lastRun: ScreenRecordMaintenanceRun | null;
+}
+
+export interface MaintenancePreview {
+  compressCount: number;
+  compressBytes: number;
+  expireCount: number;
+  expireBytes: number;
+  expireStarredKept: number;
+}
+
+export interface StorageOverview {
+  generatedAt: number;
+  frames: StorageFramesSummary;
+  days: StorageDayStat[];
+  appDays: StorageAppDayStat[];
+  apps: StorageAppLedgerRow[];
+  hours: StorageHourCell[];
+  footprint: StorageFootprint;
+  disk: StorageDiskInfo | null;
+  deviceName: string;
+  platformLabel: string;
+  dataDir: string;
+  framesDir: string;
+  defaultFramesDir: string;
+  isCustomFramesDir: boolean;
+  maintenance: MaintenanceSettingsView;
+}
+
+export interface SetCaptureDirResult {
+  framesDir: string;
+  isCustom: boolean;
+  migratedCount: number;
+  failedCount: number;
+}
+
+export interface ClearCacheResult {
+  bytesFreed: number;
+  failed: number;
+}
+
+// ───────────────────────── ScreenMemo 动态底层 & AI 助手 ─────────────────────────
+
+export interface SegmentAppShare {
+  appId: number | null;
+  exeKey: string;
+  displayName: string;
+  iconRelPath: string | null;
+  dominantColor: string | null;
+  frames: number;
+  durationMs: number;
+}
+
+export interface SegmentTitleItem {
+  appId: number | null;
+  title: string;
+  domain: string | null;
+  frames: number;
+}
+
+export interface SegmentUsageSummary {
+  requests: number;
+  inputChars: number;
+  outputChars: number;
+  elapsedMs: number;
+}
+
+export interface DynamicsSegmentRow {
+  id: number;
+  dayKey: string;
+  startMs: number;
+  endMs: number;
+  status: 'pending' | 'completed' | 'failed' | string;
+  error: string | null;
+  frameCount: number;
+  samplesTotal: number;
+  samples: SrFrameItem[];
+  apps: SegmentAppShare[];
+  titles: SegmentTitleItem[];
+  aiProvider: string | null;
+  aiModel: string | null;
+  outputText: string | null;
+  structuredJson: string | null;
+  categories: string[];
+  merged: boolean;
+  mergeAttempted: boolean;
+  mergeForced: boolean;
+  mergePrevId: number | null;
+  mergeDecisionReason: string | null;
+  usage: SegmentUsageSummary;
+}
+
+export interface DynamicsBatchStatus {
+  running: boolean;
+  mode: '' | 'backfill' | 'rebuild' | 'single' | 'merge' | string;
+  dayKey: string | null;
+  activeSegmentId: number | null;
+  stage: '' | 'summarizing' | 'merging' | string;
+  done: number;
+  total: number;
+  failed: number;
+  streamingText: string;
+}
+
+export interface DynamicsDaySnapshot {
+  dayKey: string;
+  segments: DynamicsSegmentRow[];
+  recordedDays: string[];
+  aiReady: boolean;
+  momentsModelLabel: string | null;
+  chatModelLabel: string | null;
+  batch: DynamicsBatchStatus;
+}
+
+export interface SrAiConversation {
+  id: string;
+  title: string;
+  scopeKind: 'day' | 'week' | 'all' | string;
+  scopeDayKey: string | null;
+  messageCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SrAiSegmentRef {
+  id: number;
+  dayKey: string;
+  startMs: number;
+  endMs: number;
+  title: string;
+}
+
+export interface SrAiEvidence {
+  frames: SrFrameItem[];
+  segments: SrAiSegmentRef[];
+}
+
+export interface SrAiMessage {
+  id: number;
+  convId: string;
+  role: 'user' | 'assistant' | string;
+  content: string;
+  reasoning: string | null;
+  evidence: SrAiEvidence;
+  attachedSegment: SrAiSegmentRef | null;
+  modelLabel: string | null;
+  createdAt: number;
+}
+
+export type SrAiStreamEvent =
+  | { type: 'start'; convId: string; userMsgId: number; model: string }
+  | { type: 'evidence'; evidence: SrAiEvidence }
+  | { type: 'reasoning'; text: string }
+  | { type: 'delta'; text: string }
+  | { type: 'done'; message: SrAiMessage; title: string }
+  | { type: 'error'; message: string };
+
+export interface LifeHighlightPill {
+  kind: 'event' | 'schedule' | 'project' | string;
+  label: string;
+  timeLabel: string;
+  count: number;
+}
+
+export interface LifeDayRow {
+  dayKey: string;
+  summary: string;
+  recordedMs: number;
+  focusPct: number;
+  hourlyTicks: number[];
+  highlights: LifeHighlightPill[];
+  hasMdFile: boolean;
+  mdRelPath: string;
+  mdUpdatedAtMs: number | null;
+  writtenBy: string | null;
+}
+
+export interface LifeProjectRow {
+  id: string;
+  name: string;
+  color: string;
+  groupName: string;
+  daysCount: number;
+  totalMs: number;
+  lastDayKey: string;
+  topApps: string[];
+}
+
+export interface LifeFileEntry {
+  relPath: string;
+  kind: 'daily' | 'memory' | string;
+  bytes: number;
+  updatedAtMs: number;
+}
+
+export interface LifeOverview {
+  folderPath: string;
+  daysWritten: number;
+  totalRecordedDays: number;
+  lastWrittenBy: string | null;
+  lastWrittenAtMs: number | null;
+  days: LifeDayRow[];
+  projects: LifeProjectRow[];
+  files: LifeFileEntry[];
+}
+
+export interface LifeFileContent {
+  relPath: string;
+  absPath: string;
+  content: string;
+  updatedAtMs: number;
+  writtenBy: string | null;
+}
+
+/* ───────────────────────── 时脉（Pulse Timeline）多轨遥测与 categories.json ───────────────────────── */
+
+export interface PulseCollectConfig {
+  enabled: boolean;
+  activity: boolean;
+  idle: boolean;
+  cpuMem: boolean;
+  gpuVram: boolean;
+  netDisk: boolean;
+  audioOut: boolean;
+  audioIn: boolean;
+  media: boolean;
+  batteryPower: boolean;
+}
+
+export interface PulseCategoryDef {
+  id: string;
+  name: string;
+  parent_id?: string | null;
+  color?: string | null;
+}
+
+export interface PulseCategoryRule {
+  exe?: string | null;
+  domain?: string | null;
+  title_contains?: string | null;
+  category_id: string;
+}
+
+export interface PulseCategoriesFile {
+  version: number;
+  categories: PulseCategoryDef[];
+  rules: PulseCategoryRule[];
+}
+
+export interface PulseCategoriesDocument {
+  path: string;
+  rawJson: string;
+  data: PulseCategoriesFile;
+}
+
+export interface PulseAppInfo {
+  id: number;
+  exeKey: string;
+  displayName: string;
+  iconRelPath: string | null;
+  dominantColor: string | null;
+}
+
+export interface PulseActivitySpan {
+  id: number;
+  startMs: number;
+  endMs: number;
+  appId: number | null;
+  title: string;
+  domain: string | null;
+  isAway: boolean;
+}
+
+export interface PulseMediaSpan {
+  id: number;
+  startMs: number;
+  endMs: number;
+  title: string;
+  artist: string;
+  album: string;
+  appId: string;
+}
+
+export interface PulseMetricPoint {
+  tsMs: number;
+  endMs: number;
+  cpuPct: number | null;
+  cpuMax: number | null;
+  memUsedMb: number | null;
+  memMaxMb: number | null;
+  gpuPct: number | null;
+  gpuMax: number | null;
+  vramUsedMb: number | null;
+  vramMaxMb: number | null;
+  netRxMbps: number | null;
+  netRxMax: number | null;
+  netTxMbps: number | null;
+  netTxMax: number | null;
+  diskReadMbps: number | null;
+  diskReadMax: number | null;
+  diskWriteMbps: number | null;
+  diskWriteMax: number | null;
+  audioOutPct: number | null;
+  audioOutMax: number | null;
+  audioInPct: number | null;
+  audioInMax: number | null;
+  batteryPct: number | null;
+  powerState: 'ac' | 'charging' | 'battery' | string | null;
+  sampleMs: number;
+}
+
+export interface PulseOverviewBin {
+  startMs: number;
+  endMs: number;
+  cpuPct: number | null;
+  hasActivity: boolean;
+}
+
+export interface PulseRangeSnapshot {
+  startMs: number;
+  endMs: number;
+  bucketMs: number;
+  totalRawSamples: number;
+  gpuName: string | null;
+  memTotalMb: number | null;
+  vramTotalMb: number | null;
+  apps: PulseAppInfo[];
+  activities: PulseActivitySpan[];
+  mediaSpans: PulseMediaSpan[];
+  samples: PulseMetricPoint[];
+  overview: PulseOverviewBin[];
+  recordedDays: string[];
 }

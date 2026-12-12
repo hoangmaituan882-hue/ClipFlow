@@ -3,7 +3,7 @@
 import './main.css';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ClipboardList, Crop, Images, Keyboard, MonitorSmartphone, PanelTop, ScanText, ScrollText, Settings as SettingsIcon, StickyNote, type LucideIcon } from 'lucide-react';
+import { Activity, ClipboardList, Clock, Crop, Images, Keyboard, MonitorSmartphone, PanelTop, ScanText, ScrollText, Settings as SettingsIcon, StickyNote, type LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -18,6 +18,13 @@ import { TitleBar } from '@/ui/TitleBar';
 import { InputStatsPage } from '@/views/input-stats/InputStatsPage';
 import { formatCompactCount } from '@/views/input-stats/tklLayout';
 import { NotesManagerPanel } from '@/views/notes-manager/NotesManagerPanel';
+import { NotesFrostedSidebar } from '@/views/notes-manager/shelf/NotesFrostedSidebar';
+import { NotesShelfStage } from '@/views/notes-manager/shelf/NotesShelfWorkspace';
+import { NotesShelfProvider, useNotesShelf } from '@/views/notes-manager/shelf/useNotesShelfState';
+import { formatDuration } from '@/views/screen-time/format';
+import { ScreenTimeFrostedSidebar } from '@/views/screen-time/ScreenTimeFrostedSidebar';
+import { ScreenTimeStage } from '@/views/screen-time/ScreenTimeWorkspace';
+import { ScreenTimeProvider, useScreenTime } from '@/views/screen-time/useScreenTimeState';
 
 import { ClipboardPage } from './ClipboardPage';
 import { IslandStudioPage } from './IslandStudioPage';
@@ -27,13 +34,14 @@ import { SettingsPage } from './SettingsPage';
 import { SyncPage } from './SyncPage';
 import { useUpdate } from './UpdateDialog';
 
-export type Page = 'library' | 'clipboard' | 'notes' | 'island' | 'inputStats' | 'ocr' | 'sync' | 'settings';
+export type Page = 'library' | 'clipboard' | 'notes' | 'island' | 'screenTime' | 'inputStats' | 'ocr' | 'sync' | 'settings';
 
 const NAV: { id: Page; icon: LucideIcon }[] = [
   { id: 'library', icon: Images },
   { id: 'clipboard', icon: ClipboardList },
   { id: 'notes', icon: StickyNote },
   { id: 'island', icon: PanelTop },
+  { id: 'screenTime', icon: Clock },
   { id: 'inputStats', icon: Activity },
   { id: 'ocr', icon: ScanText },
   { id: 'sync', icon: MonitorSmartphone },
@@ -41,10 +49,24 @@ const NAV: { id: Page; icon: LucideIcon }[] = [
 ];
 
 export default function MainView() {
+  return (
+    <NotesShelfProvider defaultSidebarOpen={true}>
+      <ScreenTimeProvider defaultSidebarOpen={true}>
+        <MainViewInner />
+      </ScreenTimeProvider>
+    </NotesShelfProvider>
+  );
+}
+
+function MainViewInner() {
   const { t } = useTranslation();
   const qc = useQueryClient();
   useLiveInvalidation();
+  const shelf = useNotesShelf();
+  const screenTime = useScreenTime();
   const [page, setPage] = useState<Page>('library');
+  const [showMainNavInNotes, setShowMainNavInNotes] = useState(false);
+  const [showMainNavInScreenTime, setShowMainNavInScreenTime] = useState(false);
   const [leaving, setLeaving] = useState<{ page: Page; dir: 1 | -1 } | null>(null);
   const [routeDir, setRouteDir] = useState<1 | -1>(1);
   const [section, setSection] = useState<string | null>(null);
@@ -54,8 +76,18 @@ export default function MainView() {
 
   const navigateTo = useCallback((next: Page, nextSection: string | null = null) => {
     setSection(nextSection);
+    if (next === 'notes') {
+      setShowMainNavInNotes(false);
+    }
+    if (next === 'screenTime') {
+      setShowMainNavInScreenTime(false);
+    }
     const cur = pageRef.current;
-    if (next === cur) return;
+    if (next === cur) {
+      if (next === 'notes') shelf.setSidebarOpen(true);
+      if (next === 'screenTime') screenTime.setSidebarOpen(true);
+      return;
+    }
     const prevIdx = NAV.findIndex((n) => n.id === cur);
     const nextIdx = NAV.findIndex((n) => n.id === next);
     const dir: 1 | -1 = nextIdx >= prevIdx ? 1 : -1;
@@ -69,7 +101,7 @@ export default function MainView() {
       leaveTimerRef.current = null;
       setLeaving(null);
     }, outMs + 24);
-  }, []);
+  }, [screenTime, shelf]);
 
   useEffect(() => {
     return () => {
@@ -79,6 +111,13 @@ export default function MainView() {
   const stats = useQuery({ queryKey: ['clip-stats'], queryFn: clipboard.stats });
   const noteStats = useNoteStats();
   const settings = useSettings();
+  const notesLayout = settings?.notes?.managerLayout ?? 'shelf';
+  const isNotesShelfPage = page === 'notes' && (notesLayout !== 'classic' || shelf.onboardingOpen);
+  const showNotesSidebar = isNotesShelfPage && !showMainNavInNotes;
+  const isScreenTimePage = page === 'screenTime';
+  const showScreenTimeSidebar = isScreenTimePage && !showMainNavInScreenTime;
+  const collapseSidebar =
+    (showNotesSidebar && !shelf.sidebarOpen) || (showScreenTimeSidebar && !screenTime.sidebarOpen);
   const todayInput = useQuery({ queryKey: ['input-stats-today'], queryFn: inputStats.today });
   useEvent('input-stats-tick', (tick) => {
     if (document.hidden) return;
@@ -104,6 +143,7 @@ export default function MainView() {
       p === 'clipboard' ||
       p === 'notes' ||
       p === 'island' ||
+      p === 'screenTime' ||
       p === 'inputStats' ||
       p === 'ocr' ||
       p === 'sync' ||
@@ -117,66 +157,101 @@ export default function MainView() {
 
   return (
     <div className="main-root">
-      <aside className="sidebar">
-        <div className="sidebar__brand" data-tauri-drag-region>
-          {/* 标志只在 Windows 上放：macOS 这个位置是系统的红黄绿灯，再挤一个标志太满（样式里藏掉） */}
-          <span className="sidebar__logo">
-            <BrandMark size={16} />
-          </span>
-          <span className="sidebar__name" data-tauri-drag-region>
-            ClipFlow
-          </span>
-        </div>
-        <div className="sidebar__quick">
-          <button type="button" className="sidebar__qbtn" onClick={() => start('normal')}>
-            <Crop size={16} strokeWidth={1.5} />
-            {t('nav.capture')}
-          </button>
-          <button type="button" className="sidebar__qbtn" onClick={() => start('longshot')}>
-            <ScrollText size={16} strokeWidth={1.5} />
-            {t('nav.longshot')}
-          </button>
-          <button type="button" className="sidebar__qbtn" onClick={() => start('ocr')}>
-            <ScanText size={16} strokeWidth={1.5} />
-            {t('nav.ocrCapture')}
-          </button>
-        </div>
-        {NAV.map(({ id, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            className="sidebar__item"
-            data-active={page === id}
-            onClick={() => navigateTo(id, null)}
-          >
-            <Icon size={16} strokeWidth={1.5} />
-            {t(`nav.${id}`)}
-            {id === 'clipboard' && stats.data && <span className="sidebar__count cn-numeric">{stats.data.total.toLocaleString()}</span>}
-            {id === 'notes' && noteStats.data && noteStats.data.active > 0 && (
-              <span className="sidebar__count cn-numeric">{noteStats.data.active}</span>
-            )}
-            {id === 'island' && (settings?.island?.enabled ?? true) && (
-              <span className="sidebar__count cn-numeric">{settings?.island?.widgets?.length ?? 9}</span>
-            )}
-            {id === 'inputStats' && todayInput.data && todayInput.data.todayKeystrokes > 0 && (
-              <span className="sidebar__count cn-numeric">
-                {formatCompactCount(todayInput.data.todayKeystrokes)}
+      <aside
+        className={`sidebar${showNotesSidebar ? ' sidebar--notes-shelf' : ''}${showScreenTimeSidebar ? ' sidebar--screen-time' : ''}${collapseSidebar ? ' sidebar--collapsed' : ''}`}
+      >
+        {showNotesSidebar ? (
+          <div key="notes-sidebar" className="sidebar-morph-panel">
+            <NotesFrostedSidebar
+              embeddedInMain
+              onBackToMainNav={() => setShowMainNavInNotes(true)}
+            />
+          </div>
+        ) : showScreenTimeSidebar ? (
+          <div key="screen-time-sidebar" className="sidebar-morph-panel">
+            <ScreenTimeFrostedSidebar
+              embeddedInMain
+              onBackToMainNav={() => setShowMainNavInScreenTime(true)}
+            />
+          </div>
+        ) : (
+          <div key="main-sidebar" className="sidebar-morph-panel">
+            <div className="sidebar__brand" data-tauri-drag-region>
+              {/* 标志只在 Windows 上放：macOS 这个位置是系统的红黄绿灯，再挤一个标志太满（样式里藏掉） */}
+              <span className="sidebar__logo">
+                <BrandMark size={16} />
               </span>
-            )}
-            {id === 'settings' && updatePrompt && <span className="sidebar__dot" title={t('update.dot')} />}
-          </button>
-        ))}
-        <span className="sidebar__spacer" />
-        <button
-          type="button"
-          className="sidebar__item"
-          onClick={() => navigateTo('settings', 'hotkeys')}
-        >
-          <Keyboard size={16} strokeWidth={1.5} />
-          {t('nav.hotkeys')}
-        </button>
+              <span className="sidebar__name" data-tauri-drag-region>
+                ClipFlow
+              </span>
+            </div>
+            <div className="sidebar__quick">
+              <button type="button" className="sidebar__qbtn" onClick={() => start('normal')}>
+                <Crop size={16} strokeWidth={1.5} />
+                {t('nav.capture')}
+              </button>
+              <button type="button" className="sidebar__qbtn" onClick={() => start('longshot')}>
+                <ScrollText size={16} strokeWidth={1.5} />
+                {t('nav.longshot')}
+              </button>
+              <button type="button" className="sidebar__qbtn" onClick={() => start('ocr')}>
+                <ScanText size={16} strokeWidth={1.5} />
+                {t('nav.ocrCapture')}
+              </button>
+            </div>
+            {NAV.map(({ id, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                className="sidebar__item"
+                data-active={page === id}
+                onClick={() => navigateTo(id, null)}
+              >
+                <Icon size={16} strokeWidth={1.5} />
+                {t(`nav.${id}`)}
+                {id === 'clipboard' && stats.data && <span className="sidebar__count cn-numeric">{stats.data.total.toLocaleString()}</span>}
+                {id === 'notes' && noteStats.data && noteStats.data.active > 0 && (
+                  <span className="sidebar__count cn-numeric">{noteStats.data.active}</span>
+                )}
+                {id === 'island' && (settings?.island?.enabled ?? true) && (
+                  <span className="sidebar__count cn-numeric">{settings?.island?.widgets?.length ?? 9}</span>
+                )}
+                {id === 'screenTime' && (screenTime.sidebarSummary?.totals.activeMs ?? 0) > 0 && (
+                  <span className="sidebar__count cn-numeric">
+                    {formatDuration(screenTime.sidebarSummary!.totals.activeMs)}
+                  </span>
+                )}
+                {id === 'inputStats' && todayInput.data && todayInput.data.todayKeystrokes > 0 && (
+                  <span className="sidebar__count cn-numeric">
+                    {formatCompactCount(todayInput.data.todayKeystrokes)}
+                  </span>
+                )}
+                {id === 'settings' && updatePrompt && <span className="sidebar__dot" title={t('update.dot')} />}
+              </button>
+            ))}
+            <span className="sidebar__spacer" />
+            <button
+              type="button"
+              className="sidebar__item"
+              onClick={() => navigateTo('settings', 'hotkeys')}
+            >
+              <Keyboard size={16} strokeWidth={1.5} />
+              {t('nav.hotkeys')}
+            </button>
+          </div>
+        )}
       </aside>
-      <main className={page === 'settings' || page === 'sync' || page === 'island' ? 'content content--grouped' : 'content'}>
+      <main
+        className={
+          isNotesShelfPage
+            ? 'content content--notes-shelf'
+            : isScreenTimePage
+              ? 'content content--screen-time'
+              : page === 'settings' || page === 'sync' || page === 'island'
+                ? 'content content--grouped'
+                : 'content'
+        }
+      >
         <TitleBar />
         <div className="route-stage">
           {[
@@ -191,12 +266,35 @@ export default function MainView() {
             >
               {slot.id === 'library' && <LibraryPage />}
               {slot.id === 'clipboard' && <ClipboardPage />}
-              {slot.id === 'notes' && <NotesManagerPanel />}
+              {slot.id === 'notes' &&
+                (notesLayout === 'classic' && !shelf.onboardingOpen ? (
+                  <NotesManagerPanel />
+                ) : (
+                  <NotesShelfStage
+                    showTopNav
+                    forceShowSidebarBtn={showMainNavInNotes}
+                    onExpandSidebar={() => setShowMainNavInNotes(false)}
+                  />
+                ))}
               {slot.id === 'island' && <IslandStudioPage />}
+              {slot.id === 'screenTime' && (
+                <ScreenTimeStage
+                  forceShowSidebarBtn={showMainNavInScreenTime}
+                  onExpandSidebar={() => setShowMainNavInScreenTime(false)}
+                />
+              )}
               {slot.id === 'inputStats' && <InputStatsPage />}
               {slot.id === 'ocr' && <OcrHistoryPage />}
               {slot.id === 'sync' && <SyncPage />}
-              {slot.id === 'settings' && <SettingsPage section={section} />}
+              {slot.id === 'settings' && (
+                <SettingsPage
+                  section={section}
+                  onReplayNotesOnboarding={() => {
+                    shelf.replayOnboarding();
+                    navigateTo('notes', null);
+                  }}
+                />
+              )}
             </div>
           ))}
         </div>
