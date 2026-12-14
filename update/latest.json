@@ -1,24 +1,51 @@
 {
-  "version": "0.5.0",
-  "pub_date": "2026-12-12T04:33:20.477Z",
-  "notes": "改进：ClipFlow v0.5.0",
+  "version": "0.6.0",
+  "pub_date": "2026-12-14T14:58:19.303Z",
+  "notes": "新增：屏幕时间时间线支持全量真分页浏览与小时跳转，新增截图备注、收藏与更透明的 800 帧回放 / 180 帧 GIF 均匀采样提示；新增屏幕时间自然语言手动补录（支持空白填补与跨午夜编辑）、AI 助手证据链与思考矩阵、独立设置窗口与灵动岛工具条/系统监控面板；新增旧版数据库迁移前一致性备份、孤儿文件跨重启自动回收与 GIF 导出帧路径权限校验\n改进：默认本地优先与显式授权：云端 OCR、视觉动态归纳、AI 助手与 MCP 外部读取均支持独立开关，离线模式与撤权即时生效且持久化每日额度；采集与计时解耦：主计时循环不再等待 OCR、编码或存储维护，修复 Windows 伴随音频会话识别，优化多 GPU/网卡遥测与周历悬停零重算性能；统一统计与交互口径：自然月/滚动 7 日/自然周清晰区分，周榜按全量跨分期汇总去重，桑基图流量守恒可复算，补齐 Pulse 分类草稿保护与结构化 JSON 校验\n修复：修复局部敏感脱敏对独立 JWT、带密码 URL、云凭据前缀及跨块/越界敏感框的漏检问题，本地检查失败时严格跳帧不落盘不入云；修复暂停与防窥在修改设置后被意外重置、损坏数据库隔离未成套处理 WAL/SHM、Life 手记与看图灯箱误覆盖或误删等数据安全隐患；修复时间线自动翻页失败循环、Pulse 分类弹窗失败重试保存旧稿、AI 助手并发发送/删除/灯箱新提问竞态以及多窗 Esc 误关窗口问题",
   "changes": {
-    "added": [],
-    "fixed": [],
+    "added": [
+      "屏幕时间时间线支持全量真分页浏览与小时跳转，新增截图备注、收藏与更透明的 800 帧回放 / 180 帧 GIF 均匀采样提示",
+      "新增屏幕时间自然语言手动补录（支持空白填补与跨午夜编辑）、AI 助手证据链与思考矩阵、独立设置窗口与灵动岛工具条/系统监控面板",
+      "新增旧版数据库迁移前一致性备份、孤儿文件跨重启自动回收与 GIF 导出帧路径权限校验"
+    ],
+    "fixed": [
+      "修复局部敏感脱敏对独立 JWT、带密码 URL、云凭据前缀及跨块/越界敏感框的漏检问题，本地检查失败时严格跳帧不落盘不入云",
+      "修复暂停与防窥在修改设置后被意外重置、损坏数据库隔离未成套处理 WAL/SHM、Life 手记与看图灯箱误覆盖或误删等数据安全隐患",
+      "修复时间线自动翻页失败循环、Pulse 分类弹窗失败重试保存旧稿、AI 助手并发发送/删除/灯箱新提问竞态以及多窗 Esc 误关窗口问题"
+    ],
     "improved": [
-      "ClipFlow v0.5.0"
+      "默认本地优先与显式授权：云端 OCR、视觉动态归纳、AI 助手与 MCP 外部读取均支持独立开关，离线模式与撤权即时生效且持久化每日额度",
+      "采集与计时解耦：主计时循环不再等待 OCR、编码或存储维护，修复 Windows 伴随音频会话识别，优化多 GPU/网卡遥测与周历悬停零重算性能",
+      "统一统计与交互口径：自然月/滚动 7 日/自然周清晰区分，周榜按全量跨分期汇总去重，桑基图流量守恒可复算，补齐 Pulse 分类草稿保护与结构化 JSON 校验"
+    ]
+  },
+  "changesEn": {
+    "added": [
+      "Full paginated Screen Time frame timeline with hour jumping, frame notes, favorites, and transparent 800-frame replay / 180-frame GIF even sampling notices",
+      "Natural-language manual time backfill with gap-fill and cross-midnight editing, AI Assistant visual citations and Thought Matrix, standalone settings window, and Dynamic Island toolbar & system monitor",
+      "Pre-migration SQLite consistency backups, crash-safe orphan file reaping across restarts, and authorized frame-path verification for GIF exports"
+    ],
+    "fixed": [
+      "Hardened local sensitive credential detection and redaction (standalone JWTs, URL credentials, cloud tokens, cross-block splits, and out-of-bounds boxes) with fail-closed frame skipping",
+      "Fixed pause/privacy-blur resets on settings changes, atomic DB + WAL/SHM quarantine rollback, and draft/confirmation protections in Life journal and Frame Lightbox",
+      "Fixed timeline auto-paging retry loops, stale-cache saves in Pulse categories modal, AI Assistant send/delete/lightbox context races, and multi-window Esc layering"
+    ],
+    "improved": [
+      "Local-first explicit opt-in controls: independent consent toggles for cloud OCR, visual dynamics, AI Assistant, and MCP access with immediate offline/revocation gates and persisted daily quotas",
+      "Decoupled 1s timing loop from visual/OCR/maintenance workers, fixed Windows WASAPI companion audio detection, hardened multi-GPU/NIC Pulse telemetry, and eliminated week-calendar hover recomputations",
+      "Unified date and metric semantics across natural month, rolling 7-day, and natural week views with untruncated week top-app aggregation, conserved Sankey totals, and Pulse categories draft protection"
     ]
   },
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcHNQeTBieVh3REZJRFlZeStXMFUrWTdZOExRZmNkNUhxaUFaNkJHY3BBV1hjQ1lsRmRibUd4WkJLWjAwM09OKzZyeDdvNGhEZkZXcU92ckloQ2dZRWdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDQ5OTk5CWZpbGU6Q2xpcEZsb3dfMC41LjBfeDY0LXNldHVwLmV4ZQo3dzhRUEdJMGgza2dtV1l0bVo3TE8zUk9uZzZXbXZUVXgvNFRSLzVzSDN2S29rckcyc3hhN2JBVEdveDFCSFM5a1NVck9XQ3JGRlVlY2t0NSsrZXpBZz09Cg==",
-      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.5.0/ClipFlow_0.5.0_x64-setup.exe",
-      "size": 82482992
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcG11aVYwTGVQWTE2QVVOVmdydGpzdnkvSlhNZkF0SER4M2dUSEVOcUhBM0l3QTBPREhvVHQ5Y0QrcVdwbEhveU1JUWhIa0hrdC93MHY3ZG80QUpBVXdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjYwMjk4CWZpbGU6Q2xpcEZsb3dfMC42LjBfeDY0LXNldHVwLmV4ZQpyeWhLYjNSeEdhS0hXZU12bStTRXNnQUF0SzVRakJhbzNFVEJMZiszeTNHV0JUb0xMSlR6b3puTC96VklxeDBOZTkwS2doK0pwWFg5S01hUXRzdEhCdz09Cg==",
+      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.6.0/ClipFlow_0.6.0_x64-setup.exe",
+      "size": 82999970
     },
     "windows-x86_64-portable": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcGlianUrdE0xTW5LTjVpUVBxMG40T1NQOWlmM0F0RWY0ZldPdWZtTEZ5MDBuWTF0SEZIS0haeUdyUWNLYzRlME9LOC9MRWhJRkV2QmxXWHZrMUlJUmdvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDUwMDAwCWZpbGU6Q2xpcEZsb3dfMC41LjBfeDY0LXBvcnRhYmxlLnppcAp2ZFdob28zRGxVeXNBMTYzV0VvTUlqYks2K3duWmJmUDYvQ0RvVHhvTFZPZHpZSFJmV0d0TEpJUko3RnZUYTVjWUNXeklhWUZkQkhyc1ZYMmJoN05DUT09Cg==",
-      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.5.0/ClipFlow_0.5.0_x64-portable.zip",
-      "size": 85706497
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcHZHQ2hMMklnWkhxMXl3RzBGaXVOcHB0eC9TVk13UXp1WXA0OFpZL0M2QU1GL1pVcmhXR2FqYkpZdnhGeXlwcXdtTnREekNQUXpvUkZDeHA3T05KYXdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjYwMjk5CWZpbGU6Q2xpcEZsb3dfMC42LjBfeDY0LXBvcnRhYmxlLnppcApYK1A1ZWlTZmMraklOdlBhbE9XUmEvTkVBUDh3eU11VDVla1FJZGpjVk9JTkxoakNPdjFOdmdlb2ZOU0J3OTdQWjNXV3BNMjN6NGEvYjkrbjRiLzhCQT09Cg==",
+      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.6.0/ClipFlow_0.6.0_x64-portable.zip",
+      "size": 86407909
     }
   }
 }
