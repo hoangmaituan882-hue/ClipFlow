@@ -17,9 +17,75 @@ use crate::platform::{self, ClipboardPayload};
 
 /// 前端上报灵动岛当前真正画出来的矩形（窗口逻辑像素），后端据此裁剪窗口区域与判定悬停。
 #[tauri::command]
-pub async fn island_set_region(app: AppHandle, rects: Vec<LogicalRect>) -> AppResult<()> {
-    crate::island::set_region(&app, rects);
+pub async fn island_set_region(
+    app: AppHandle,
+    rects: Vec<LogicalRect>,
+    toolbar: Vec<LogicalRect>,
+    canvas_width: u32,
+) -> AppResult<()> {
+    crate::island::set_region(&app, rects, toolbar, canvas_width);
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+pub struct ToolbarApp {
+    handle: u64,
+    name: String,
+    icon: Option<String>,
+    active: bool,
+}
+
+#[tauri::command]
+pub async fn island_toolbar_apps(app: AppHandle) -> AppResult<Vec<ToolbarApp>> {
+    blocking(move || {
+        let foreground = platform::foreground_window();
+        let mut seen = std::collections::HashSet::new();
+        let mut apps = Vec::new();
+        let mut windows = platform::toolbar_windows()?;
+        windows.sort_by_key(|win| Some(win.handle) != foreground);
+        for win in windows {
+            if win.title.trim().is_empty() {
+                continue;
+            }
+            let Some(info) = platform::app_info_of(win.handle) else { continue };
+            let Some(path) = info.exe_path else { continue };
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            apps.push(ToolbarApp {
+                handle: win.handle.0,
+                name: info.name,
+                icon: crate::clipboard::app_icon(&app, &path),
+                active: Some(win.handle) == foreground,
+            });
+            if apps.len() == 5 {
+                break;
+            }
+        }
+        Ok(apps)
+    }).await
+}
+
+#[tauri::command]
+pub async fn island_toolbar_activate(handle: u64) -> AppResult<()> {
+    blocking(move || {
+        let windows = platform::toolbar_windows()?;
+        let target = windows.iter().find(|win| win.handle.0 == handle && !win.title.trim().is_empty())
+            .ok_or_else(|| crate::error::AppError::msg("窗口已关闭"))?;
+        platform::focus_window(target.handle)
+    }).await
+}
+
+#[tauri::command]
+pub async fn island_windows_menu(search: bool) -> AppResult<()> {
+    platform::open_windows_menu(search)
+}
+
+#[tauri::command]
+pub async fn island_recent_activity(
+    app: AppHandle,
+) -> AppResult<Option<crate::screen_record::dynamics::IslandActivity>> {
+    blocking(move || crate::screen_record::dynamics::latest_island_activity(&app)).await
 }
 
 /// 获取当前系统正在播放的媒体快照（供灵动岛挂载时立即同步首帧状态）。

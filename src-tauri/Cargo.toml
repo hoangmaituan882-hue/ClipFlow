@@ -31,7 +31,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 # 二维码识别（Windows 用；macOS 走系统的 Vision，认得的码更多）
 rqrr = { version = "0.10", default-features = false }
 # 识别出来的表格导出成 Excel 文件

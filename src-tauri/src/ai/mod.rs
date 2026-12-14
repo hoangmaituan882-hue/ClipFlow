@@ -147,6 +147,8 @@ pub struct Params {
     pub max_tokens: u32,
     /// 思考深度 low | medium | high | max；None = 不指定，用模型自己的默认
     pub effort: Option<&'static str>,
+    /// 是否请求结构化 JSON 对象输出（OpenAI 兼容接口附带 `response_format: json_object`，不支持时自动回退）
+    pub json_object: bool,
 }
 
 /// 流里解析出来的一段。
@@ -185,22 +187,59 @@ pub(crate) fn legacy_claude(model: &str) -> bool {
             .any(|k| m.contains(k))
 }
 
+/// 单次受门禁保护的 HTTP 尝试错误分类：严格区分本地请求构造失败、门禁拦截与真实远端失败（B1-B / B5-A）。
+#[derive(Debug)]
+pub enum AttemptDispatchError {
+    /// URL 解析、非 http/https 协议、请求头或请求体序列化等本地构造失败（零 HTTP 请求，绝不扣预算/熔断）
+    LocalPrep(AppError),
+    /// 实时门禁拦截（撤权 / 离线 / 目标变更 / 预算耗尽）
+    Blocked(AppError),
+    /// 真实已发起 HTTP 请求后的网络或服务端错误（含 3xx 重定向拒绝、4xx/5xx、超时）
+    Remote(AppError),
+}
+
+impl AttemptDispatchError {
+    pub fn into_app_error(self) -> AppError {
+        match self {
+            Self::LocalPrep(e) | Self::Blocked(e) | Self::Remote(e) => e,
+        }
+    }
+}
+
 /// 依次试几份请求体：服务不认某个参数（400 / 422）就退到下一份，越往后越保守。
-/// 返回成功的响应和用上的是第几份。
-pub(crate) async fn send_first_ok(
+/// 每轮严格按「先构造并校验完整 `reqwest::Request`（URL/协议/请求头/JSON 体）→ 再执行 `before_attempt(i)` 门禁与计费 → 最后 `client.execute(request)`」顺序执行，
+/// 彻底消除本地构造失败消耗预算或被误记为远程失败的缺陷（B1-B / B5-A）。
+pub(crate) async fn send_first_ok_gated(
     bodies: &[serde_json::Value],
+    mut before_attempt: impl FnMut(usize) -> AppResult<()>,
     send: impl Fn(&serde_json::Value) -> reqwest::RequestBuilder,
-) -> AppResult<(reqwest::Response, usize)> {
+) -> Result<(reqwest::Response, usize), AttemptDispatchError> {
     let mut i = 0;
     loop {
-        let resp = send(&bodies[i]).send().await?;
+        let (client, req_res) = send(&bodies[i]).build_split();
+        let request = req_res.map_err(|e| {
+            AttemptDispatchError::LocalPrep(AppError::msg(format!(
+                "构造 AI 请求失败（请检查接口地址或请求头）：{e}"
+            )))
+        })?;
+        if !matches!(request.url().scheme(), "http" | "https") {
+            return Err(AttemptDispatchError::LocalPrep(AppError::msg(format!(
+                "无效的 AI 接口协议「{}」，仅支持 http/https",
+                request.url().scheme()
+            ))));
+        }
+        before_attempt(i).map_err(AttemptDispatchError::Blocked)?;
+        let resp = client
+            .execute(request)
+            .await
+            .map_err(|e| AttemptDispatchError::Remote(AppError::from(e)))?;
         if resp.status().is_success() {
             return Ok((resp, i));
         }
         let code = resp.status().as_u16();
         let err = api_error(resp).await;
         if !matches!(code, 400 | 422) || i + 1 >= bodies.len() {
-            return Err(err);
+            return Err(AttemptDispatchError::Remote(err));
         }
         tracing::info!("AI 请求参数被拒，换一组更保守的参数重试：{err}");
         i += 1;
@@ -407,6 +446,7 @@ pub async fn chat(app: AppHandle, req: ChatRequest, channel: Channel<ChatEvent>)
             .iter()
             .copied()
             .find(|l| *l == thinking && *l != "auto"),
+        json_object: false,
     };
     let id = req.id.clone();
     let _ = channel.send(ChatEvent::Start {
@@ -451,7 +491,7 @@ pub async fn chat(app: AppHandle, req: ChatRequest, channel: Channel<ChatEvent>)
             }
         };
         let _ = channel.send(match result {
-            Ok(()) => ChatEvent::Done,
+            Ok(_) => ChatEvent::Done,
             Err(err) => {
                 // 日志只记模型和错误，不记对话内容
                 tracing::warn!(model = %params.model, "AI 对话失败：{err}");
@@ -518,6 +558,7 @@ async fn complete_inner(
         temperature: 0.0,
         max_tokens,
         effort: None,
+        json_object: false,
     };
     let messages = [Prepared {
         role: "user".into(),
@@ -536,7 +577,7 @@ async fn complete_inner(
     };
     match provider.kind.as_str() {
         "anthropic" => {
-            anthropic::stream(
+            let _ = anthropic::stream(
                 &client,
                 &provider.base_url,
                 key.as_deref(),
@@ -544,10 +585,10 @@ async fn complete_inner(
                 &messages,
                 collect,
             )
-            .await?
+            .await?;
         }
         _ => {
-            openai::stream(
+            let _ = openai::stream(
                 &client,
                 &provider.base_url,
                 key.as_deref(),
@@ -555,7 +596,7 @@ async fn complete_inner(
                 &messages,
                 collect,
             )
-            .await?
+            .await?;
         }
     }
     tracing::info!(
@@ -573,9 +614,30 @@ async fn complete_inner(
 pub struct CustomCompletion {
     pub text: String,
     pub reasoning: String,
+    pub finish_reason: Option<String>,
     pub provider_name: String,
     pub model: String,
     pub elapsed_ms: u64,
+}
+
+/// 供结构化 JSON、健康探针与动态归纳使用的扩展流式参数。
+#[derive(Clone, Debug)]
+pub struct CustomStreamOptions {
+    pub temperature: f64,
+    pub max_tokens: u32,
+    pub json_object: bool,
+    pub effort: Option<&'static str>,
+    pub timeout: Option<std::time::Duration>,
+}
+
+/// 按服务商 ID 读取配置（供健康探针与自定义 OCR 复用）。
+pub fn provider_by_id(app: &AppHandle, id: &str) -> AppResult<AiProvider> {
+    provider(app, id)
+}
+
+/// 读取指定服务商的请求密钥（供健康探针与自定义 OCR 复用）。
+pub fn provider_request_key(app: &AppHandle, provider_id: &str) -> AppResult<Option<String>> {
+    request_key(app, provider_id)
 }
 
 /// 解析某个用途指定的模型（`服务商id/模型名`），返回 `(provider_id, provider_name, model)`；无可用模型返回 `None`。
@@ -586,6 +648,70 @@ pub fn resolve_model_info(
     resolve(app, wanted)
         .ok()
         .map(|(p, m)| (p.id, p.name, m))
+}
+
+/// 严格校验显式 `服务商id/模型名` 是否指向已启用、配置完整且包含该模型的服务商，绝不静默回退默认模型（P1-11）。
+pub(crate) fn resolve_exact_in_providers(
+    providers: &[AiProvider],
+    spec: &str,
+) -> Option<(String, String, String)> {
+    let trimmed = spec.trim();
+    let (pid, model) = trimmed.split_once('/')?;
+    let model = model.trim();
+    if pid.is_empty() || model.is_empty() {
+        return None;
+    }
+    providers
+        .iter()
+        .find(|p| {
+            p.enabled
+                && !p.base_url.trim().is_empty()
+                && p.id == pid
+                && p.models.iter().any(|m| m == model)
+        })
+        .map(|p| (p.id.clone(), p.name.clone(), model.to_string()))
+}
+
+/// 仅按显式 `服务商id/模型名` 解析（不回退到默认模型），严格校验服务商启用、接口地址非空且该模型仍在服务商模型列表中（B2 / P1-11 / P2-05）。
+pub fn resolve_explicit_model(
+    app: &AppHandle,
+    spec: &str,
+) -> AppResult<(AiProvider, String)> {
+    let ai = state(app).settings.read().ai.clone();
+    resolve_explicit_in_providers(&ai.providers, spec)
+}
+
+pub(crate) fn resolve_explicit_in_providers(
+    providers: &[AiProvider],
+    spec: &str,
+) -> AppResult<(AiProvider, String)> {
+    let trimmed = spec.trim();
+    let Some((pid, model)) = trimmed.split_once('/') else {
+        return Err(AppError::msg("模型格式应为「服务商/模型名」"));
+    };
+    let pid = pid.trim();
+    let model = model.trim();
+    if pid.is_empty() || model.is_empty() {
+        return Err(AppError::msg("未指定有效的服务商或模型名称"));
+    }
+    let p = providers
+        .iter()
+        .find(|p| p.id == pid)
+        .cloned()
+        .ok_or_else(|| AppError::msg(format!("找不到指定的模型服务商「{pid}」，请重新选择模型")))?;
+    if !p.enabled {
+        return Err(AppError::msg(format!("服务商「{}」当前未启用，请重新选择模型", p.name)));
+    }
+    if p.base_url.trim().is_empty() {
+        return Err(AppError::msg(format!("服务商「{}」未填写接口地址", p.name)));
+    }
+    if !p.models.iter().any(|m| m == model) {
+        return Err(AppError::msg(format!(
+            "模型「{model}」已从服务商「{}」移除或不存在，请重新选择模型",
+            p.name
+        )));
+    }
+    Ok((p, model.to_string()))
 }
 
 /// 将磁盘上的截图文件按指定最大边缩放并编码为 base64 PNG（兼容 OpenAI / Anthropic 视觉接口）。
@@ -609,28 +735,49 @@ pub fn encode_image_file_sized(path: &std::path::Path, max_side: u32) -> AppResu
     Ok(base64::engine::general_purpose::STANDARD.encode(png))
 }
 
-/// 复用统一 AI 服务商配置、DPAPI 密钥与代理设置执行流式多轮/多图补全。
-pub async fn stream_custom(
-    app: &AppHandle,
-    model: Option<&str>,
-    system: &str,
-    messages: &[Prepared],
-    temperature: f64,
-    max_tokens: u32,
-    mut on_piece: impl FnMut(Piece<'_>),
-) -> AppResult<CustomCompletion> {
+/// 已在本地完成严格解析、密钥读取与 HTTP 客户端构造的显式流式调用目标（B1 / B5）。
+/// 后续真正发起 HTTP 请求时不再访问数据库或读取密钥，确保最终门禁紧贴每次真实 HTTP 尝试。
+pub struct PreparedExplicitStream {
+    pub provider: AiProvider,
+    pub model_name: String,
+    pub key: Option<String>,
+    pub client: reqwest::Client,
+}
+
+/// 本地准备阶段：检查离线态、严格解析显式 `服务商/模型`、读取 DPAPI 密钥并构造禁止自动重定向的 HTTP 客户端（B1-B / B5-A）。
+/// 任何失败均为本地准备错误，绝未发出任何 HTTP 请求。
+pub fn prepare_explicit_stream(app: &AppHandle, spec: &str) -> AppResult<PreparedExplicitStream> {
     if state(app).settings.read().general.offline_mode {
         return Err(AppError::msg("已开启离线模式，AI 对话不可用"));
     }
-    let (provider, model_name) = resolve(app, model)?;
+    let (provider, model_name) = resolve_explicit_model(app, spec)?;
     let key = request_key(app, &provider.id)?;
-    let client = net::client(app, Purpose::Ai);
+    let client = net::try_client_no_redirect(app, Purpose::Ai)?;
+    Ok(PreparedExplicitStream {
+        provider,
+        model_name,
+        key,
+        client,
+    })
+}
+
+/// 基于已准备好的 `PreparedExplicitStream` 执行带每次 HTTP 尝试前门禁的流式补全（结构化区分本地构造/门禁/远端错误，B1-B / B5-A）。
+/// 整个函数内部零 DB 锁、零密钥查询；每次尝试均先构造并校验请求，再执行 `before_attempt`，再 `execute`。
+pub async fn execute_prepared_stream_gated_typed(
+    prepared: &PreparedExplicitStream,
+    system: &str,
+    messages: &[Prepared],
+    opts: CustomStreamOptions,
+    before_attempt: impl FnMut(usize) -> AppResult<()>,
+    mut on_piece: impl FnMut(Piece<'_>),
+) -> Result<CustomCompletion, AttemptDispatchError> {
     let params = Params {
-        model: model_name.clone(),
+        model: prepared.model_name.clone(),
         system: system.to_string(),
-        temperature,
-        max_tokens,
-        effort: None,
+        temperature: opts.temperature,
+        max_tokens: opts.max_tokens,
+        effort: opts.effort,
+        json_object: opts.json_object,
     };
     let mut text = String::new();
     let mut reasoning = String::new();
@@ -643,37 +790,109 @@ pub async fn stream_custom(
         }
         on_piece(piece);
     };
-    match provider.kind.as_str() {
-        "anthropic" => {
-            anthropic::stream(
-                &client,
-                &provider.base_url,
-                key.as_deref(),
-                &params,
-                messages,
-                collect,
-            )
-            .await?
+    let fut = async {
+        match prepared.provider.kind.as_str() {
+            "anthropic" => {
+                anthropic::stream_gated_typed(
+                    &prepared.client,
+                    &prepared.provider.base_url,
+                    prepared.key.as_deref(),
+                    &params,
+                    messages,
+                    before_attempt,
+                    collect,
+                )
+                .await
+            }
+            _ => {
+                openai::stream_gated_typed(
+                    &prepared.client,
+                    &prepared.provider.base_url,
+                    prepared.key.as_deref(),
+                    &params,
+                    messages,
+                    before_attempt,
+                    collect,
+                )
+                .await
+            }
         }
-        _ => {
-            openai::stream(
-                &client,
-                &provider.base_url,
-                key.as_deref(),
-                &params,
-                messages,
-                collect,
-            )
-            .await?
-        }
-    }
+    };
+    let finish_reason = if let Some(limit) = opts.timeout {
+        tokio::time::timeout(limit, fut)
+            .await
+            .map_err(|_| {
+                AttemptDispatchError::Remote(AppError::Network(format!(
+                    "AI 请求超时（{} 秒），请检查网络或切换响应更快的模型",
+                    limit.as_secs()
+                )))
+            })??
+    } else {
+        fut.await?
+    };
     Ok(CustomCompletion {
         text,
         reasoning,
-        provider_name: provider.name,
-        model: model_name,
+        finish_reason,
+        provider_name: prepared.provider.name.clone(),
+        model: prepared.model_name.clone(),
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+/// 基于已准备好的 `PreparedExplicitStream` 执行带每次 HTTP 尝试前门禁的流式补全（便捷 `AppResult` 包装）。
+pub async fn execute_prepared_stream_gated(
+    prepared: &PreparedExplicitStream,
+    system: &str,
+    messages: &[Prepared],
+    opts: CustomStreamOptions,
+    before_attempt: impl FnMut(usize) -> AppResult<()>,
+    on_piece: impl FnMut(Piece<'_>),
+) -> AppResult<CustomCompletion> {
+    execute_prepared_stream_gated_typed(prepared, system, messages, opts, before_attempt, on_piece)
+        .await
+        .map_err(AttemptDispatchError::into_app_error)
+}
+
+/// 精确指定 `服务商id/模型名` 并附带每次 HTTP 尝试前门禁执行流式补全（B1 / B2 / B5）。
+pub async fn stream_explicit_opts_gated(
+    app: &AppHandle,
+    spec: &str,
+    system: &str,
+    messages: &[Prepared],
+    opts: CustomStreamOptions,
+    before_attempt: impl FnMut(usize) -> AppResult<()>,
+    on_piece: impl FnMut(Piece<'_>),
+) -> AppResult<CustomCompletion> {
+    let prepared = prepare_explicit_stream(app, spec)?;
+    execute_prepared_stream_gated(&prepared, system, messages, opts, before_attempt, on_piece).await
+}
+
+/// 精确指定 `服务商id/模型名` 执行流式补全：绝不静默回退到默认模型或其他服务商，并在每次 HTTP 重试前复核离线态（B1 / B2 / P1-11 / P2-05）。
+pub async fn stream_explicit_opts(
+    app: &AppHandle,
+    spec: &str,
+    system: &str,
+    messages: &[Prepared],
+    opts: CustomStreamOptions,
+    on_piece: impl FnMut(Piece<'_>),
+) -> AppResult<CustomCompletion> {
+    let app_gate = app.clone();
+    stream_explicit_opts_gated(
+        app,
+        spec,
+        system,
+        messages,
+        opts,
+        move |_| {
+            if state(&app_gate).settings.read().general.offline_mode {
+                return Err(AppError::msg("已开启离线模式，AI 对话不可用"));
+            }
+            Ok(())
+        },
+        on_piece,
+    )
+    .await
 }
 
 /// 停止一次进行中的回答。
@@ -765,4 +984,50 @@ pub fn open_window(app: &AppHandle, mut context: AiContext) {
         let _ = window.show();
         let _ = window.set_focus();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage4_r2_b2_explicit_model_rejects_removed_or_disabled_without_fallback() {
+        let mut providers = vec![
+            AiProvider {
+                id: "prov_anthropic".into(),
+                name: "Anthropic A".into(),
+                kind: "anthropic".into(),
+                base_url: "https://api.anthropic.com".into(),
+                models: vec!["claude-vision".into()],
+                enabled: true,
+            },
+            AiProvider {
+                id: "prov_default".into(),
+                name: "OpenAI Default B".into(),
+                kind: "openai".into(),
+                base_url: "https://api.openai.com/v1".into(),
+                models: vec!["gpt-4o-mini".into()],
+                enabled: true,
+            },
+        ];
+
+        // 1. 存在且启用时精准命中 A
+        let (p, m) = resolve_explicit_in_providers(&providers, "prov_anthropic/claude-vision")
+            .expect("explicit anthropic model resolves");
+        assert_eq!(p.id, "prov_anthropic");
+        assert_eq!(m, "claude-vision");
+
+        // 2. 从 A 删除该模型后必须明确报错，绝不静默回退到 B（default_model）
+        providers[0].models.clear();
+        let err = resolve_explicit_in_providers(&providers, "prov_anthropic/claude-vision")
+            .expect_err("removed model must return explicit error without fallback");
+        assert!(err.to_string().contains("claude-vision"));
+        assert!(resolve_exact_in_providers(&providers, "prov_anthropic/claude-vision").is_none());
+
+        // 3. 禁用 A 后同样拒绝回退到 B
+        providers[0].models.push("claude-vision".into());
+        providers[0].enabled = false;
+        assert!(resolve_explicit_in_providers(&providers, "prov_anthropic/claude-vision").is_err());
+        assert!(resolve_exact_in_providers(&providers, "prov_anthropic/claude-vision").is_none());
+    }
 }

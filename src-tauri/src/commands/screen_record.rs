@@ -5,6 +5,7 @@ use tauri::AppHandle;
 
 use crate::commands::blocking;
 use crate::error::AppResult;
+use crate::screen_record::ai_health::{self as sr_health, ProviderProbeResult, SrAiHealthReport};
 use crate::screen_record::assistant::{
     self as sr_ai, SrAiConversation, SrAiMessage, SrAiStreamEvent,
 };
@@ -13,6 +14,10 @@ use crate::screen_record::dynamics::{
 };
 use crate::screen_record::island_bridge::{self, IslandScreenTimePayload};
 use crate::screen_record::life::{self as sr_life, LifeFileContent, LifeOverview};
+use crate::screen_record::manual_backfill::{
+    self as sr_backfill, ApplyBackfillResult, ManualBackfillDraft, ParseBackfillResult,
+};
+use crate::screen_record::ocr_pipeline::{self as sr_ocr, OcrQueueStats, ReocrFrameResult};
 use crate::screen_record::pulse::{self as sr_pulse, PulseRangeSnapshot};
 use crate::screen_record::pulse_categories::{self as sr_cats, PulseCategoriesDocument};
 use crate::screen_record::pulse_sensors::PulseCollectConfig;
@@ -24,10 +29,10 @@ use crate::screen_record::{self as svc, ScreenRecordLiveTick};
 use crate::settings::ScreenRecordMaintenanceRun;
 use crate::storage::notes::NoteItem;
 use crate::storage::screen_record::{
-    AppCardSummary, AppDetailReport, AskMemoryReply, DayOverview, ManualSessionInput,
-    MonthOverview, SidebarSummary, SrApp, SrCalendarEvent, SrEventItem, SrFrameItem, SrProject,
-    SrRule, UpdateAppConfigInput, UpsertCalendarEventInput, UpsertProjectInput, UpsertRuleInput,
-    WeekOverview,
+    AppCardSummary, AppDetailReport, AskMemoryReply, DayFramesSnapshot, DayGapItem, DayOverview,
+    ManualSessionInput, MonthOverview, SidebarSummary, SrApp, SrCalendarEvent, SrEventItem,
+    SrFrameItem, SrProject, SrRule, UpdateAppConfigInput, UpdateManualSessionInput,
+    UpsertCalendarEventInput, UpsertProjectInput, UpsertRuleInput, WeekOverview,
 };
 
 #[tauri::command]
@@ -80,6 +85,47 @@ pub async fn screen_record_app_detail(
 ) -> AppResult<AppDetailReport> {
     blocking(move || svc::query_app_detail(&app, app_id, day_key.as_deref(), range_days.unwrap_or(1)))
         .await
+}
+
+#[tauri::command]
+pub async fn screen_record_day_frames(
+    app: AppHandle,
+    day_key: Option<String>,
+    app_id: Option<i64>,
+    filter: Option<String>,
+    newest_first: Option<bool>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> AppResult<DayFramesSnapshot> {
+    blocking(move || {
+        svc::query_day_frames(
+            &app,
+            day_key.as_deref(),
+            app_id,
+            filter.as_deref().unwrap_or("all"),
+            newest_first.unwrap_or(true),
+            limit.unwrap_or(2000),
+            offset.unwrap_or(0),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_update_frame_note(
+    app: AppHandle,
+    frame_id: i64,
+    note: String,
+) -> AppResult<bool> {
+    blocking(move || st_store::update_frame_note(&app, frame_id, &note)).await
+}
+
+#[tauri::command]
+pub async fn screen_record_reveal_frame_in_folder(
+    app: AppHandle,
+    frame_id: i64,
+) -> AppResult<()> {
+    blocking(move || st_store::reveal_frame_in_folder(&app, frame_id)).await
 }
 
 #[tauri::command]
@@ -143,17 +189,26 @@ pub async fn screen_record_live_tick(app: AppHandle) -> AppResult<ScreenRecordLi
 
 #[tauri::command]
 pub async fn screen_record_set_paused(app: AppHandle, paused: bool) -> AppResult<bool> {
-    Ok(svc::set_capture_paused(&app, paused))
+    blocking(move || svc::set_capture_paused(&app, paused)).await
 }
 
 #[tauri::command]
 pub async fn screen_record_set_privacy_blur(app: AppHandle, blur: bool) -> AppResult<bool> {
-    Ok(svc::set_privacy_blur(&app, blur))
+    blocking(move || svc::set_privacy_blur(&app, blur)).await
 }
 
 #[tauri::command]
 pub async fn screen_record_open_window(app: AppHandle, tab: Option<String>) -> AppResult<()> {
     svc::open_window(&app, tab.as_deref());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn screen_record_open_settings_window(
+    app: AppHandle,
+    section: Option<String>,
+) -> AppResult<()> {
+    svc::open_settings_window(&app, section.as_deref());
     Ok(())
 }
 
@@ -221,10 +276,19 @@ pub async fn screen_record_session_reclassify(
     app: AppHandle,
     session_id: i64,
     stage: Option<String>,
-    project_id: Option<Option<String>>,
+    project_id: Option<String>,
+    clear_project: Option<bool>,
 ) -> AppResult<bool> {
     blocking(move || {
-        let proj = project_id.as_ref().map(|inner| inner.as_deref());
+        let proj = if clear_project == Some(true) {
+            Some(None)
+        } else {
+            project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(Some)
+        };
         svc::reclassify_session(&app, session_id, stage.as_deref(), proj)
     })
     .await
@@ -478,6 +542,7 @@ pub async fn screen_record_ai_send(
     scope_kind: Option<String>,
     scope_day_key: Option<String>,
     attached_segment_id: Option<i64>,
+    attached_frame_id: Option<i64>,
     on_event: Channel<SrAiStreamEvent>,
 ) -> AppResult<()> {
     sr_ai::send_message(
@@ -487,6 +552,7 @@ pub async fn screen_record_ai_send(
         scope_kind.unwrap_or_else(|| "day".into()),
         scope_day_key,
         attached_segment_id,
+        attached_frame_id,
         on_event,
     )
     .await
@@ -591,9 +657,17 @@ pub async fn screen_record_pulse_config_get(app: AppHandle) -> AppResult<PulseCo
 #[tauri::command]
 pub async fn screen_record_pulse_config_set(
     app: AppHandle,
-    config: PulseCollectConfig,
+    config: crate::screen_record::pulse_sensors::PulseCollectConfigPatch,
 ) -> AppResult<PulseCollectConfig> {
     blocking(move || sr_pulse::set_config(&app, config)).await
+}
+
+#[tauri::command]
+pub async fn screen_record_pulse_retention_preview(
+    app: AppHandle,
+    retention_days: u32,
+) -> AppResult<sr_pulse::PulseRetentionPreview> {
+    blocking(move || sr_pulse::preview_retention(&app, retention_days)).await
 }
 
 #[tauri::command]
@@ -621,4 +695,104 @@ pub async fn screen_record_pulse_categories_reset(
 #[tauri::command]
 pub async fn screen_record_pulse_categories_open_file(app: AppHandle) -> AppResult<()> {
     blocking(move || sr_cats::open_categories_file(&app)).await
+}
+
+// ───────────────────────── AI 可用性检测 / 自定义 OCR 降级与重识别 / 自然语言手动补录 ─────────────────────────
+
+#[tauri::command]
+pub async fn screen_record_ai_health_snapshot(app: AppHandle) -> AppResult<SrAiHealthReport> {
+    blocking(move || Ok(sr_health::health_snapshot(&app))).await
+}
+
+#[tauri::command]
+pub async fn screen_record_probe_ai(
+    app: AppHandle,
+    scope: Option<String>,
+) -> AppResult<SrAiHealthReport> {
+    Ok(sr_health::probe_ai(&app, scope.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn screen_record_probe_provider(
+    app: AppHandle,
+    provider_id: String,
+) -> AppResult<ProviderProbeResult> {
+    Ok(sr_health::probe_provider(&app, &provider_id).await)
+}
+
+#[tauri::command]
+pub async fn screen_record_ocr_queue_stats() -> AppResult<OcrQueueStats> {
+    Ok(sr_ocr::queue_stats())
+}
+
+#[tauri::command]
+pub async fn screen_record_enqueue_day_ocr_upgrade(
+    app: AppHandle,
+    day_key: Option<String>,
+) -> AppResult<usize> {
+    blocking(move || sr_ocr::enqueue_day_low_conf_frames(&app, day_key.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn screen_record_reocr_frame(
+    app: AppHandle,
+    frame_id: i64,
+    engine_override: Option<String>,
+    model_override: Option<String>,
+) -> AppResult<ReocrFrameResult> {
+    sr_ocr::reocr_frame(&app, frame_id, engine_override, model_override).await
+}
+
+#[tauri::command]
+pub async fn screen_record_dynamics_reset_malformed(
+    app: AppHandle,
+    day_key: Option<String>,
+) -> AppResult<usize> {
+    blocking(move || sr_dyn::reset_malformed_segments(&app, day_key.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn screen_record_list_day_gaps(
+    app: AppHandle,
+    day_key: Option<String>,
+    min_gap_mins: Option<u32>,
+) -> AppResult<Vec<DayGapItem>> {
+    blocking(move || sr_backfill::list_day_gaps(&app, day_key.as_deref(), min_gap_mins.unwrap_or(5)))
+        .await
+}
+
+#[tauri::command]
+pub async fn screen_record_parse_manual_backfill(
+    app: AppHandle,
+    day_key: Option<String>,
+    prompt: String,
+    hint_start_ms: Option<i64>,
+    hint_end_ms: Option<i64>,
+) -> AppResult<ParseBackfillResult> {
+    sr_backfill::parse_manual_backfill(&app, day_key, prompt, hint_start_ms, hint_end_ms).await
+}
+
+#[tauri::command]
+pub async fn screen_record_apply_manual_backfill(
+    app: AppHandle,
+    entries: Vec<ManualBackfillDraft>,
+    conflict_policy: Option<String>,
+) -> AppResult<ApplyBackfillResult> {
+    blocking(move || sr_backfill::apply_manual_backfill(&app, entries, conflict_policy)).await
+}
+
+#[tauri::command]
+pub async fn screen_record_update_manual_session(
+    app: AppHandle,
+    input: UpdateManualSessionInput,
+) -> AppResult<bool> {
+    blocking(move || sr_backfill::update_manual_session(&app, input)).await
+}
+
+#[tauri::command]
+pub async fn screen_record_delete_manual_sessions(
+    app: AppHandle,
+    session_ids: Vec<i64>,
+) -> AppResult<usize> {
+    blocking(move || sr_backfill::delete_manual_sessions(&app, session_ids)).await
 }

@@ -44,6 +44,14 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
 }
 
 pub fn enumerate_top_level() -> AppResult<Vec<WindowInfo>> {
+    enumerate(false)
+}
+
+pub fn enumerate_apps() -> AppResult<Vec<WindowInfo>> {
+    enumerate(true)
+}
+
+fn enumerate(apps: bool) -> AppResult<Vec<WindowInfo>> {
     let mut hwnds: Vec<HWND> = Vec::with_capacity(256);
     // SAFETY: 回调只往 Vec 里 push。
     unsafe { EnumWindows(Some(collect), LPARAM(&mut hwnds as *mut _ as isize))? };
@@ -56,7 +64,7 @@ pub fn enumerate_top_level() -> AppResult<Vec<WindowInfo>> {
     for h in hwnds {
         // SAFETY: 以下都是只读查询；窗口可能在枚举后被销毁，各调用会安全失败。
         unsafe {
-            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            if !IsWindowVisible(h).as_bool() || (!apps && IsIconic(h).as_bool()) {
                 continue;
             }
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
@@ -69,6 +77,9 @@ pub fn enumerate_top_level() -> AppResult<Vec<WindowInfo>> {
             let mut pid = 0u32;
             GetWindowThreadProcessId(h, Some(&mut pid));
             if pid == own_pid {
+                continue;
+            }
+            if apps && matches!(window_class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
                 continue;
             }
             let Some(bounds) = frame_bounds(h) else {

@@ -299,6 +299,16 @@ fn require_write(app: &AppHandle) -> AppResult<()> {
     }
 }
 
+fn require_screen_memory(app: &AppHandle) -> AppResult<()> {
+    if state(app).settings.read().mcp.allow_screen_memory {
+        Ok(())
+    } else {
+        Err(AppError::msg(
+            "Screen Time & visual recall MCP access is turned off. Ask the user to enable \"Allow reading Screen Time & journal\" in DATO OCR settings → AI tools.",
+        ))
+    }
+}
+
 pub fn call(app: &AppHandle, name: &str, args: &Value) -> AppResult<Vec<Value>> {
     let st = state(app);
     match name {
@@ -486,6 +496,7 @@ pub fn call(app: &AppHandle, name: &str, args: &Value) -> AppResult<Vec<Value>> 
             Ok(text(json!({ "count": out.len(), "results": out })))
         }
         "search_screen_memory" => {
+            require_screen_memory(app)?;
             let query = str_arg(args, "query").unwrap_or("");
             let day_key = str_arg(args, "day_key");
             let starred_only = args
@@ -497,8 +508,16 @@ pub fn call(app: &AppHandle, name: &str, args: &Value) -> AppResult<Vec<Value>> 
                 .and_then(Value::as_i64)
                 .unwrap_or(10)
                 .clamp(1, 30);
-            let frames =
-                crate::screen_record::search_frames(app, query, None, day_key, starred_only, limit)?;
+            let frames = state(app).db.with(|c| {
+                crate::storage::screen_record::search_frames_fts_capture_only(
+                    c,
+                    query,
+                    None,
+                    day_key,
+                    starred_only,
+                    limit,
+                )
+            })?;
             let items: Vec<Value> = frames
                 .into_iter()
                 .map(|f| {
@@ -516,8 +535,14 @@ pub fn call(app: &AppHandle, name: &str, args: &Value) -> AppResult<Vec<Value>> 
             Ok(text(json!({ "count": items.len(), "frames": items })))
         }
         "get_screen_timeline" => {
+            require_screen_memory(app)?;
             let day_key = str_arg(args, "day_key");
-            let overview = crate::screen_record::query_day_overview(app, day_key)?;
+            let dk = day_key
+                .map(str::to_string)
+                .unwrap_or_else(crate::storage::screen_record::today_day_key);
+            let overview = st
+                .db
+                .with(|c| crate::storage::screen_record::query_day_overview_capture_only(c, &dk))?;
             Ok(text(json!({
                 "day_key": overview.day_key,
                 "active_mins": overview.totals.active_ms / 60_000,
@@ -540,11 +565,18 @@ pub fn call(app: &AppHandle, name: &str, args: &Value) -> AppResult<Vec<Value>> 
             })))
         }
         "get_daily_standup" => {
+            require_screen_memory(app)?;
             let day_key = str_arg(args, "day_key");
-            let md = crate::screen_record::export_standup_md(app, day_key)?;
+            let dk = day_key
+                .map(str::to_string)
+                .unwrap_or_else(crate::storage::screen_record::today_day_key);
+            let md = st.db.with(|c| {
+                crate::storage::screen_record::generate_markdown_standup_capture_only(c, &dk)
+            })?;
             Ok(vec![json!({ "type": "text", "text": md })])
         }
         "read_life_journal" => {
+            require_screen_memory(app)?;
             if let Some(rel) = str_arg(args, "rel_path") {
                 let file = crate::screen_record::life::read_life_file(app, rel)?;
                 Ok(text(json!({
@@ -553,7 +585,7 @@ pub fn call(app: &AppHandle, name: &str, args: &Value) -> AppResult<Vec<Value>> 
                     "content": file.content,
                 })))
             } else {
-                let ov = crate::screen_record::life::query_life_overview(app, 14)?;
+                let ov = crate::screen_record::life::query_life_overview_capture_only(app, 14)?;
                 Ok(text(json!({
                     "folder_path": ov.folder_path,
                     "days_written": ov.days_written,

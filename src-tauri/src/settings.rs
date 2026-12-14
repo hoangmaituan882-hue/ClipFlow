@@ -62,9 +62,17 @@ pub struct ScreenRecordSettings {
     pub capture_enabled: bool,
     /// 自定义视觉回溯图片保存目录（空字符串 = 默认 `<数据目录>/screen_record`）
     pub capture_dir: String,
-    /// 全局最小截屏间隔（秒，2..=300，默认 10）
+    /// 全局最小截屏间隔（秒，1..=300，默认 5）
     pub capture_interval_secs: u32,
-    /// 全局每帧目标体积上限（KB，0 = 不限制，默认 160）
+    /// 画面去重灵敏度（`"off"` | `"loose"` | `"balanced"` | `"strict"`，默认 `"balanced"`）
+    pub dedupe_sensitivity: String,
+    /// 是否限制每帧目标体积（关闭时按下方格式保存清晰原图，开启后自动质量二分压缩为 JPEG）
+    pub target_size_enabled: bool,
+    /// 原图保存格式（`"webp"` | `"jpeg"` | `"png"`，默认 `"webp"`）
+    pub image_format: String,
+    /// 打开窗口时若未在录制则自动开始录制
+    pub auto_start_capture_on_open: bool,
+    /// 全局每帧目标体积上限（KB，开启 target_size_enabled 时生效，默认 240）
     pub target_kb: u32,
     /// 帧库总空间配额（MB，100..=10000，默认 500）
     pub storage_quota_mb: u32,
@@ -98,13 +106,13 @@ pub struct ScreenRecordSettings {
     pub daily_focus_goal_mins: u32,
     /// 每日分心预算上限（分钟，默认 45）
     pub daily_distract_budget_mins: u32,
-    /// AI 动态归纳窗口大小（5 | 15 | 30 分钟，默认 5）
+    /// 遗留兼容字段（已由 `segment_duration_secs` 取代，保留以兼容旧配置反序列化，P3-03）
     pub event_window_mins: u32,
     /// AI 助手对话绑定的模型（`服务商id/模型名`，空 = 跟随全局默认 AI 模型）
     pub chat_model: String,
     /// 动态归纳与合并绑定的模型（`服务商id/模型名`，空 = 优先全局视觉模型，再跟随默认模型）
     pub moments_model: String,
-    /// AI 助手图片生成模型（可选，留空不启用）
+    /// 遗留兼容字段（当前未接入生图管线，保留以兼容旧配置反序列化，P3-03）
     pub image_model: String,
     /// 动态分段时长（秒，默认 300 = 5 分钟；支持 300 / 900 / 1800）
     pub segment_duration_secs: u32,
@@ -122,6 +130,32 @@ pub struct ScreenRecordSettings {
     pub merge_max_events: u32,
     /// 追加到动态归纳系统提示词的个人偏好说明（可选）
     pub moments_prompt_addon: String,
+    /// 屏幕时间首选 OCR 引擎：`auto` | `siliconflow` | `custom_vlm` | `paddle` | `rapid` | `system`
+    pub ocr_primary_engine: String,
+    /// 屏幕时间硅基流动 OCR 模型 ID（留空则跟随主设置 `settings.ocr.siliconflow_model`）
+    pub ocr_siliconflow_model: String,
+    /// 屏幕时间自定义视觉模型 OCR（`服务商id/模型名`，复用已连 AI 服务商，如本机 Ollama VL）
+    pub ocr_custom_model: String,
+    /// 后台云端大模型 OCR 升级策略：`background_slow`（默认：本地快扫+后台限速补全）| `smart_low_conf` | `manual` | `local_only`
+    pub ocr_upgrade_mode: String,
+    /// OCR 失败/离线/限流时是否自动按降级链回退
+    pub ocr_auto_fallback: bool,
+    /// OCR 有序后备降级链（默认 `["paddle", "rapid", "system"]`）
+    pub ocr_fallback_chain: Vec<String>,
+    /// 低于该可信度阈值（0.3..=0.95，默认 0.78）的帧优先排队升级
+    pub ocr_confidence_threshold: f32,
+    /// 后台云端 OCR 最小请求间隔（秒，3..=300，默认 10，保护互联网接口不触发限流）
+    pub ocr_cloud_min_interval_secs: u32,
+    /// 每日后台云端 OCR 帧数上限（0 = 不限制，默认 600）
+    pub ocr_cloud_daily_cap: u32,
+    /// 显式授权：允许将已完成本地脱敏的截帧发送至云端/视觉大模型 OCR（默认关闭，旧配置不自动推定授权）
+    pub allow_cloud_ocr: bool,
+    /// 显式授权：允许将屏幕动态时段发送至 AI 模型生成语义归纳（默认关闭）
+    pub allow_ai_moments: bool,
+    /// 显式授权：允许屏幕记忆 AI 助手将本机屏幕记忆上下文发送至 AI 模型（默认关闭）
+    pub allow_ai_assistant: bool,
+    /// 显式授权：允许 Life 日常手记调用 AI 模型润色当日活动（默认关闭，关闭时纯本地生成）
+    pub allow_ai_life: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -132,8 +166,12 @@ impl Default for ScreenRecordSettings {
             enabled: true,
             capture_enabled: false,
             capture_dir: String::new(),
-            capture_interval_secs: 10,
-            target_kb: 160,
+            capture_interval_secs: 5,
+            dedupe_sensitivity: "balanced".into(),
+            target_size_enabled: false,
+            image_format: "webp".into(),
+            auto_start_capture_on_open: false,
+            target_kb: 240,
             storage_quota_mb: 500,
             retention_days: 14,
             compress_after_days: 30,
@@ -162,6 +200,19 @@ impl Default for ScreenRecordSettings {
             merge_max_gap_secs: 600,
             merge_max_events: 12,
             moments_prompt_addon: String::new(),
+            ocr_primary_engine: "auto".into(),
+            ocr_siliconflow_model: String::new(),
+            ocr_custom_model: String::new(),
+            ocr_upgrade_mode: "local_only".into(),
+            ocr_auto_fallback: true,
+            ocr_fallback_chain: vec!["paddle".into(), "rapid".into(), "system".into()],
+            ocr_confidence_threshold: 0.78,
+            ocr_cloud_min_interval_secs: 10,
+            ocr_cloud_daily_cap: 600,
+            allow_cloud_ocr: false,
+            allow_ai_moments: false,
+            allow_ai_assistant: false,
+            allow_ai_life: false,
             extra: Map::new(),
         }
     }
@@ -189,6 +240,7 @@ pub struct WeatherCity {
 pub struct IslandSettings {
     /// 是否启用灵动岛
     pub enabled: bool,
+    pub toolbar_enabled: bool,
     /// 启用的小组件及顺序：calendar | weather | bento | shelf | focus | system | year | input
     pub widgets: Vec<String>,
     /// 前台全屏时自动隐藏
@@ -235,6 +287,7 @@ impl Default for IslandSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            toolbar_enabled: false,
             widgets: vec![
                 "calendar".into(),
                 "weather".into(),
@@ -645,6 +698,8 @@ pub struct McpSettings {
     pub port: u16,
     /// 允许 AI 往剪贴板里加内容、建分组、把内容放进分组（关掉就只能查）
     pub allow_write: bool,
+    /// 允许外部 MCP 客户端读取屏幕时间、视觉回溯与 Life 本地手记（默认关闭，需显式授权）
+    pub allow_screen_memory: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -655,6 +710,7 @@ impl Default for McpSettings {
             enabled: false,
             port: 47390,
             allow_write: true,
+            allow_screen_memory: false,
             extra: Map::new(),
         }
     }
@@ -2326,18 +2382,26 @@ impl Settings {
             isl.weather_selected = -1;
         }
         let sr = &mut self.screen_record;
-        sr.capture_interval_secs = sr.capture_interval_secs.clamp(2, 300);
+        sr.capture_interval_secs = sr.capture_interval_secs.clamp(1, 300);
         sr.target_kb = sr.target_kb.min(2048);
         sr.storage_quota_mb = sr.storage_quota_mb.clamp(100, 10_000);
         if !matches!(sr.retention_days, 0 | 7 | 14 | 30 | 90) {
             sr.retention_days = 14;
         }
         sr.idle_away_secs = sr.idle_away_secs.clamp(30, 3600);
-        sr.drift_nudge_mins = sr.drift_nudge_mins.clamp(3, 60);
+        if sr.drift_nudge_mins != 0 {
+            sr.drift_nudge_mins = sr.drift_nudge_mins.clamp(3, 60);
+        }
         sr.daily_focus_goal_mins = sr.daily_focus_goal_mins.clamp(30, 960);
         sr.daily_distract_budget_mins = sr.daily_distract_budget_mins.clamp(10, 360);
         if !matches!(sr.event_window_mins, 5 | 15 | 30) {
             sr.event_window_mins = 5;
+        }
+        if !matches!(
+            sr.ocr_upgrade_mode.trim().to_ascii_lowercase().as_str(),
+            "local_only" | "manual" | "smart_low_conf" | "background_slow"
+        ) {
+            sr.ocr_upgrade_mode = "local_only".into();
         }
         self
     }
@@ -2569,6 +2633,16 @@ mod tests {
     }
 
     #[test]
+    fn island_toolbar_is_opt_in_and_preserves_style() {
+        let mut cfg: IslandSettings = serde_json::from_str(r#"{"style":"floating"}"#).unwrap();
+        assert!(!cfg.toolbar_enabled);
+        cfg.toolbar_enabled = true;
+        let saved = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(saved["toolbarEnabled"], true);
+        assert_eq!(saved["style"], "floating");
+    }
+
+    #[test]
     fn missing_fields_take_defaults_and_unknown_fields_survive() {
         let text = r#"{"capture":{"maskOpacity":0.3,"futureFlag":true},"newSection":{"a":1}}"#;
         let settings: Settings = serde_json::from_str(text).unwrap();
@@ -2715,5 +2789,21 @@ mod tests {
         let s = s.sanitized();
         assert_eq!(s.notes.font_style, "yozai");
         assert_eq!(s.notes.font_weight, 800);
+    }
+
+    #[test]
+    fn stage5_p303_one_second_capture_interval_preserved_after_sanitize() {
+        let mut s = Settings::default();
+        s.screen_record.capture_interval_secs = 1;
+        let sanitized = s.sanitized();
+        assert_eq!(sanitized.screen_record.capture_interval_secs, 1);
+
+        let mut s0 = Settings::default();
+        s0.screen_record.capture_interval_secs = 0;
+        assert_eq!(s0.sanitized().screen_record.capture_interval_secs, 1);
+
+        let mut s_hi = Settings::default();
+        s_hi.screen_record.capture_interval_secs = 999;
+        assert_eq!(s_hi.sanitized().screen_record.capture_interval_secs, 300);
     }
 }

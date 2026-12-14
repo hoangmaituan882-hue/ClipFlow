@@ -38,14 +38,85 @@ pub(crate) fn update_settings_with(
     st.update_settings(app, next)
 }
 
+/// 跨窗口设置三路合并：仅把客户端相对其 `base` 快照真正修改过的字段写到服务端最新 `server` 上，
+/// 未改动的字段保留服务端最新值，避免多窗口旧快照回退彼此的授权开关、抓帧目录或维护策略（Important 4）。
+pub(crate) fn merge_json_three_way(
+    server: &mut serde_json::Value,
+    base: &serde_json::Value,
+    next: &serde_json::Value,
+) {
+    if next == base {
+        return;
+    }
+    match (server, base, next) {
+        (
+            serde_json::Value::Object(srv_map),
+            serde_json::Value::Object(base_map),
+            serde_json::Value::Object(next_map),
+        ) => {
+            for (k, next_v) in next_map {
+                match base_map.get(k) {
+                    Some(base_v) if base_v == next_v => {}
+                    Some(base_v) => {
+                        if let Some(srv_v) = srv_map.get_mut(k) {
+                            merge_json_three_way(srv_v, base_v, next_v);
+                        } else {
+                            srv_map.insert(k.clone(), next_v.clone());
+                        }
+                    }
+                    None => {
+                        srv_map.insert(k.clone(), next_v.clone());
+                    }
+                }
+            }
+            for k in base_map.keys() {
+                if !next_map.contains_key(k) {
+                    srv_map.remove(k);
+                }
+            }
+        }
+        (srv, _, _) => {
+            *srv = next.clone();
+        }
+    }
+}
+
 #[tauri::command]
-pub async fn settings_set(app: AppHandle, mut settings: Settings) -> AppResult<Settings> {
-    crate::i18n::set_language(&settings.general.language);
-    settings.ai.follow_language(crate::i18n::english());
+pub async fn settings_set(
+    app: AppHandle,
+    mut settings: Settings,
+    base: Option<Settings>,
+) -> AppResult<Settings> {
     let st = state(&app);
     let (before, next) = {
         let _guard = SETTINGS_LOCK.lock();
         let before = st.settings();
+        if let Some(base_snap) = base {
+            if let (Ok(mut srv_v), Ok(base_v), Ok(next_v)) = (
+                serde_json::to_value(&before),
+                serde_json::to_value(&base_snap),
+                serde_json::to_value(&settings),
+            ) {
+                merge_json_three_way(&mut srv_v, &base_v, &next_v);
+                if let Ok(merged) = serde_json::from_value::<Settings>(srv_v) {
+                    settings = merged;
+                }
+            }
+        }
+        crate::i18n::set_language(&settings.general.language);
+        settings.ai.follow_language(crate::i18n::english());
+        // 保护后台维护线程刚写入的 last_maintenance，避免前端旧快照保存时将其回退覆盖（I7）
+        if let Some(ref prev_maint) = before.screen_record.last_maintenance {
+            let incoming_ts = settings
+                .screen_record
+                .last_maintenance
+                .as_ref()
+                .map(|m| m.finished_at_ms)
+                .unwrap_or(0);
+            if incoming_ts < prev_maint.finished_at_ms {
+                settings.screen_record.last_maintenance = Some(prev_maint.clone());
+            }
+        }
         let next = st.update_settings(&app, settings)?;
         (before, next)
     };
@@ -127,7 +198,7 @@ pub async fn settings_set(app: AppHandle, mut settings: Settings) -> AppResult<S
 
 #[tauri::command]
 pub async fn settings_reset(app: AppHandle) -> AppResult<Settings> {
-    settings_set(app, Settings::default()).await
+    settings_set(app, Settings::default(), None).await
 }
 
 #[tauri::command]

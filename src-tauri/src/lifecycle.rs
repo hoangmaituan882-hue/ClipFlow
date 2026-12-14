@@ -28,6 +28,7 @@ const RELEASE_AFTER: &[(&str, Duration)] = &[
     (crate::ocr::WINDOW, Duration::from_secs(120)),
     (crate::notes::MANAGER_WINDOW, Duration::from_secs(120)),
     (crate::screen_record::WINDOW, Duration::from_secs(120)),
+    (crate::screen_record::SETTINGS_WINDOW, Duration::from_secs(120)),
 ];
 
 /// 巡检间隔

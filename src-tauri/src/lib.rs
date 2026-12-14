@@ -532,6 +532,10 @@ pub fn run() {
             commands::input_stats::input_stats_export,
             commands::input_stats::input_stats_hardware,
             commands::island::island_set_region,
+            commands::island::island_toolbar_apps,
+            commands::island::island_toolbar_activate,
+            commands::island::island_windows_menu,
+            commands::island::island_recent_activity,
             commands::island::island_media_get,
             commands::island::island_media_art,
             commands::island::island_media_control,
@@ -583,6 +587,7 @@ pub fn run() {
             commands::screen_record::screen_record_set_paused,
             commands::screen_record::screen_record_set_privacy_blur,
             commands::screen_record::screen_record_open_window,
+            commands::screen_record::screen_record_open_settings_window,
             commands::screen_record::screen_record_focus_last_flow,
             commands::screen_record::screen_record_add_manual_session,
             commands::screen_record::screen_record_projects_list,
@@ -611,6 +616,9 @@ pub fn run() {
             commands::screen_record::screen_record_open_frames_dir,
             commands::screen_record::screen_record_clear_cache,
             commands::screen_record::screen_record_toggle_frame_star,
+            commands::screen_record::screen_record_day_frames,
+            commands::screen_record::screen_record_update_frame_note,
+            commands::screen_record::screen_record_reveal_frame_in_folder,
             commands::screen_record::screen_record_dynamics_day,
             commands::screen_record::screen_record_dynamics_plan,
             commands::screen_record::screen_record_dynamics_run,
@@ -618,6 +626,18 @@ pub fn run() {
             commands::screen_record::screen_record_dynamics_delete,
             commands::screen_record::screen_record_dynamics_force_merge,
             commands::screen_record::screen_record_dynamics_frames,
+            commands::screen_record::screen_record_dynamics_reset_malformed,
+            commands::screen_record::screen_record_ai_health_snapshot,
+            commands::screen_record::screen_record_probe_ai,
+            commands::screen_record::screen_record_probe_provider,
+            commands::screen_record::screen_record_ocr_queue_stats,
+            commands::screen_record::screen_record_enqueue_day_ocr_upgrade,
+            commands::screen_record::screen_record_reocr_frame,
+            commands::screen_record::screen_record_list_day_gaps,
+            commands::screen_record::screen_record_parse_manual_backfill,
+            commands::screen_record::screen_record_apply_manual_backfill,
+            commands::screen_record::screen_record_update_manual_session,
+            commands::screen_record::screen_record_delete_manual_sessions,
             commands::screen_record::screen_record_ai_conversations,
             commands::screen_record::screen_record_ai_create_conversation,
             commands::screen_record::screen_record_ai_rename_conversation,
@@ -638,6 +658,7 @@ pub fn run() {
             commands::screen_record::screen_record_pulse_range,
             commands::screen_record::screen_record_pulse_config_get,
             commands::screen_record::screen_record_pulse_config_set,
+            commands::screen_record::screen_record_pulse_retention_preview,
             commands::screen_record::screen_record_pulse_categories_get,
             commands::screen_record::screen_record_pulse_categories_save,
             commands::screen_record::screen_record_pulse_categories_reset,
@@ -716,25 +737,33 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let db = match Db::open(&paths.db_file()) {
         Ok(db) => db,
-        Err(err) => {
-            // 库坏了不能让应用起不来：挪到一边，建个新的
-            tracing::error!("打开数据库失败，改名保留后重建：{err}");
-            let broken = paths.db_file().with_extension(format!(
-                "db.broken.{}",
-                chrono::Local::now().format("%Y%m%d%H%M%S")
-            ));
-            let _ = std::fs::rename(paths.db_file(), broken);
+        Err(err) if storage::is_corrupt_db_error(&err) => {
+            // 仅确认库文件损坏时成套隔离主库 + WAL/SHM 后重建；锁定/空间不足/迁移异常绝不误换空库（P1-06）
+            tracing::error!("检测到数据库损坏，成套隔离主库及 WAL/SHM 后重建：{err}");
+            let tag = chrono::Local::now().format("%Y%m%d%H%M%S").to_string();
+            storage::quarantine_corrupt_db_files(&paths.db_file(), &tag)?;
             Db::open(&paths.db_file())?
+        }
+        Err(err) => {
+            tracing::error!("打开数据库失败（非损坏错误，拒绝重建以免覆盖历史数据）：{err}");
+            return Err(err.into());
         }
     };
 
-    // 授权 asset: 协议访问当前数据目录与用户自定义的屏幕回溯图片目录
+    // 授权 asset: 协议访问当前数据目录、当前自定义抓帧目录以及历史未迁移自定义目录（P2-02）
     let _ = app.asset_protocol_scope().allow_directory(paths.root(), true);
     let custom_sr_dir = settings.screen_record.capture_dir.trim();
     if !custom_sr_dir.is_empty() {
         let p = std::path::PathBuf::from(custom_sr_dir);
         let _ = std::fs::create_dir_all(&p);
         let _ = app.asset_protocol_scope().allow_directory(&p, true);
+    }
+    if let Ok(extra_dirs) = db.with(screen_record::storage_stats::list_historical_frame_dirs) {
+        for dir in extra_dirs {
+            if dir.is_dir() {
+                let _ = app.asset_protocol_scope().allow_directory(&dir, true);
+            }
+        }
     }
 
     app.manage(AppState::new(paths, settings, db, log_guard));
@@ -912,8 +941,12 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                     quit(app);
                 }
             }
-            // 识字窗口、AI 窗口、所有笔记窗口、屏幕时间工作台复用，关闭 = 隐藏
-            ocr::WINDOW | ai::WINDOW | notes::MANAGER_WINDOW | screen_record::WINDOW => {
+            // 识字窗口、AI 窗口、所有笔记窗口、屏幕时间工作台与设置窗口复用，关闭 = 隐藏
+            ocr::WINDOW
+            | ai::WINDOW
+            | notes::MANAGER_WINDOW
+            | screen_record::WINDOW
+            | screen_record::SETTINGS_WINDOW => {
                 api.prevent_close();
                 let _ = window.hide();
             }

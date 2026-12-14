@@ -19,6 +19,7 @@ pub struct ClassificationOutcome {
     pub stage: String,
     pub project_id: Option<String>,
     pub rule_id: Option<i64>,
+    pub matched_rule_ids: Vec<i64>,
     pub is_video_learn: bool,
     pub is_browser: bool,
 }
@@ -155,8 +156,21 @@ pub fn parse_window_title(exe_key: &str, raw_title: &str) -> ParsedTitle {
     }
 }
 
+fn is_browser_profile_suffix(tail: &str) -> bool {
+    let lower = tail.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "personal" | "work" | "guest" | "个人" | "工作" | "访客" | "inprivate"
+    ) {
+        return true;
+    }
+    lower.starts_with("profile ")
+        || lower.starts_with("配置文件 ")
+        || lower.starts_with("配置文件")
+}
+
 fn strip_app_suffix(title: &str) -> String {
-    const SUFFIXES: &[&str] = &[
+    const BROWSER_SUFFIXES: &[&str] = &[
         " - Google Chrome",
         " - Microsoft\u{200b} Edge",
         " - Microsoft Edge",
@@ -164,6 +178,9 @@ fn strip_app_suffix(title: &str) -> String {
         " - Mozilla Firefox",
         " - Arc",
         " - Brave",
+        " - Chromium",
+    ];
+    const NON_BROWSER_SUFFIXES: &[&str] = &[
         " - Visual Studio Code",
         " - Cursor",
         " - Windsurf",
@@ -174,23 +191,100 @@ fn strip_app_suffix(title: &str) -> String {
         " - Figma",
     ];
     let mut s = title.trim().to_string();
-    for suf in SUFFIXES {
+    let mut stripped_browser = false;
+
+    for suf in BROWSER_SUFFIXES {
+        if let Some(prefix) = s.strip_suffix(suf) {
+            s = prefix.trim().to_string();
+            stripped_browser = true;
+            break;
+        }
+    }
+    if !stripped_browser {
+        // 兼容 "<标题> - Google Chrome - Personal" 顺序：先剥末尾 Profile，再剥浏览器名
+        if let Some(pos) = s.rfind(" - ") {
+            let tail = &s[pos + 3..];
+            if is_browser_profile_suffix(tail) {
+                let before = s[..pos].trim();
+                for suf in BROWSER_SUFFIXES {
+                    if let Some(prefix) = before.strip_suffix(suf) {
+                        s = prefix.trim().to_string();
+                        stripped_browser = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if stripped_browser {
+        // 兼容 "<标题> - Personal - Microsoft Edge"：剥掉浏览器名后，再剥一层 Profile 后缀（P2-06）
+        if let Some(pos) = s.rfind(" - ") {
+            let tail = &s[pos + 3..];
+            if is_browser_profile_suffix(tail) {
+                s = s[..pos].trim().to_string();
+            }
+        }
+        return s;
+    }
+
+    for suf in NON_BROWSER_SUFFIXES {
         if let Some(prefix) = s.strip_suffix(suf) {
             s = prefix.trim().to_string();
             break;
         }
     }
-    // 浏览器后缀可能还带着 " - Personal" / " - Work" 等 profile 名，再剥一层
-    if let Some(pos) = s.rfind(" - ") {
-        let tail = &s[pos + 3..];
-        if matches!(
-            tail.to_ascii_lowercase().as_str(),
-            "google chrome" | "microsoft edge" | "brave" | "arc" | "chromium"
-        ) {
-            s = s[..pos].trim().to_string();
+    s
+}
+
+/// 严格域名边界匹配：仅允许完全相等或子域名后缀（如 `api.x.com` 匹配 `x.com`，但 `box.com` 绝不匹配 `x.com`，P2-06）。
+pub(crate) fn domain_matches(domain: &str, pattern: &str) -> bool {
+    let d = domain
+        .trim()
+        .to_ascii_lowercase()
+        .trim_start_matches("www.")
+        .trim_end_matches('.')
+        .to_string();
+    let p = pattern
+        .trim()
+        .to_ascii_lowercase()
+        .trim_start_matches("www.")
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_string();
+    if d.is_empty() || p.is_empty() {
+        return false;
+    }
+    d == p || (d.len() > p.len() && d.ends_with(&p) && d.as_bytes()[d.len() - p.len() - 1] == b'.')
+}
+
+/// 英文词边界匹配（P2-06）：
+/// - 对纯 ASCII 关键词要求匹配边界前后不为 ASCII 字母/数字（避免 `hig` 命中 `highlight`、`css` 命中 `success`、`rust` 命中 `trust`）；
+/// - 中文字符不算 ASCII 字母数字，因此 `"学习rust教程"` 仍可正常命中 `"rust"`；
+/// - 含非 ASCII 字符（中文）的词走常规子串匹配。
+pub(crate) fn contains_keyword_boundary(haystack_lower: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return false;
+    }
+    if !needle_lower.is_ascii() {
+        return haystack_lower.contains(needle_lower);
+    }
+    let h_bytes = haystack_lower.as_bytes();
+    let n_len = needle_lower.len();
+    let mut offset = 0usize;
+    while let Some(rel) = haystack_lower[offset..].find(needle_lower) {
+        let start = offset + rel;
+        let end = start + n_len;
+        let left_ok = start == 0 || !h_bytes[start - 1].is_ascii_alphanumeric();
+        let right_ok = end == h_bytes.len() || !h_bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start + 1;
+        while offset < haystack_lower.len() && !haystack_lower.is_char_boundary(offset) {
+            offset += 1;
         }
     }
-    s
+    false
 }
 
 fn infer_domain_from_title(title: &str) -> Option<String> {
@@ -250,7 +344,7 @@ fn infer_domain_from_title(title: &str) -> Option<String> {
     ];
 
     for (patterns, dom) in SITE_MAP {
-        if patterns.iter().any(|p| lower.contains(p)) {
+        if patterns.iter().any(|p| contains_keyword_boundary(&lower, p)) {
             return Some((*dom).to_string());
         }
     }
@@ -317,8 +411,9 @@ pub fn classify(
     let mut stage: Option<String> = None;
     let mut project_id: Option<String> = None;
     let mut matched_rule_id: Option<i64> = None;
+    let mut matched_rule_ids: Vec<i64> = Vec::new();
 
-    // 1. 优先命中用户确定性规则（按 priority ASC 已排序）
+    // 1. 优先命中用户确定性规则（按 priority ASC 已排序），按 D4 / P2-06 阶段与项目分别匹配互不截断
     for rule in rules {
         if !rule.enabled {
             continue;
@@ -334,20 +429,41 @@ pub fn classify(
         }
         let hit = match rule.match_kind.as_str() {
             "app" => lower_exe == pat || lower_exe.contains(&pat),
-            "domain" => !lower_domain.is_empty() && (lower_domain == pat || lower_domain.ends_with(&format!(".{pat}")) || lower_domain.contains(&pat)),
+            "domain" => !lower_domain.is_empty() && domain_matches(&lower_domain, &pat),
             "path" => !lower_path.is_empty() && lower_path.contains(&pat),
             "title" => lower_title.contains(&pat),
-            _ => lower_title.contains(&pat) || lower_domain.contains(&pat) || lower_exe.contains(&pat),
+            _ => {
+                contains_keyword_boundary(&lower_title, &pat)
+                    || (!lower_domain.is_empty() && domain_matches(&lower_domain, &pat))
+                    || lower_exe == pat
+                    || contains_keyword_boundary(&lower_exe, &pat)
+            }
         };
         if hit {
-            if let Some(st) = &rule.target_stage {
-                stage = Some(normalize_stage(st).to_string());
+            let mut applied = false;
+            if stage.is_none() {
+                if let Some(st) = &rule.target_stage {
+                    stage = Some(normalize_stage(st).to_string());
+                    applied = true;
+                }
             }
-            if let Some(pid) = &rule.target_project_id {
-                project_id = Some(pid.clone());
+            if project_id.is_none() {
+                if let Some(pid) = &rule.target_project_id {
+                    project_id = Some(pid.clone());
+                    applied = true;
+                }
             }
-            matched_rule_id = Some(rule.id);
-            break;
+            if applied {
+                if matched_rule_id.is_none() {
+                    matched_rule_id = Some(rule.id);
+                }
+                if !matched_rule_ids.contains(&rule.id) {
+                    matched_rule_ids.push(rule.id);
+                }
+            }
+            if stage.is_some() && project_id.is_some() {
+                break;
+            }
         }
     }
 
@@ -372,6 +488,7 @@ pub fn classify(
         stage: final_stage,
         project_id,
         rule_id: matched_rule_id,
+        matched_rule_ids,
         is_video_learn,
         is_browser,
     }
@@ -397,20 +514,29 @@ fn classify_browser_content(domain: &str, lower_title: &str) -> Option<(&'static
         "weibo.com", "douyin.com", "x.com", "reddit.com", "xiaohongshu.com", "douban.com",
     ];
 
-    if VIDEO_SITES.iter().any(|v| domain.contains(v)) {
-        if LEARN_KEYWORDS.iter().any(|kw| lower_title.contains(kw)) {
+    if VIDEO_SITES.iter().any(|v| domain_matches(domain, v)) {
+        if LEARN_KEYWORDS
+            .iter()
+            .any(|kw| contains_keyword_boundary(lower_title, kw))
+        {
             return Some(("create", true));
         }
         return Some(("distract", false));
     }
-    if DEV_DOMAINS.iter().any(|d| domain.contains(d)) {
+    if DEV_DOMAINS.iter().any(|d| domain_matches(domain, d)) {
         return Some(("flow", false));
     }
-    if CREATE_DOMAINS.iter().any(|d| domain.contains(d)) {
+    if CREATE_DOMAINS.iter().any(|d| domain_matches(domain, d)) {
         return Some(("create", false));
     }
-    if SOCIAL_DISTRACT_DOMAINS.iter().any(|d| domain.contains(d)) {
-        if LEARN_KEYWORDS.iter().any(|kw| lower_title.contains(kw)) {
+    if SOCIAL_DISTRACT_DOMAINS
+        .iter()
+        .any(|d| domain_matches(domain, d))
+    {
+        if LEARN_KEYWORDS
+            .iter()
+            .any(|kw| contains_keyword_boundary(lower_title, kw))
+        {
             return Some(("browse", false));
         }
         return Some(("distract", false));
@@ -436,12 +562,16 @@ fn match_project(
             if p.is_empty() {
                 continue;
             }
-            if repo.contains(&p) || path.contains(&p) || lower_title.contains(&p) || lower_domain.contains(&p) {
+            if contains_keyword_boundary(&repo, &p)
+                || contains_keyword_boundary(&path, &p)
+                || contains_keyword_boundary(lower_title, &p)
+                || domain_matches(lower_domain, &p)
+            {
                 return Some(proj.id.clone());
             }
         }
         let pname = proj.name.trim().to_ascii_lowercase();
-        if pname.len() >= 3 && (repo == pname || lower_title.contains(&pname)) {
+        if pname.len() >= 3 && (repo == pname || contains_keyword_boundary(lower_title, &pname)) {
             return Some(proj.id.clone());
         }
     }
@@ -501,5 +631,66 @@ mod tests {
         let parsed = parse_window_title("code.exe", title);
         assert_eq!(parsed.file_path.as_deref(), Some("IslandView.tsx"));
         assert_eq!(parsed.git_repo.as_deref(), Some("DATO-OCR"));
+    }
+
+    #[test]
+    fn stage4_rules_domain_word_boundary_profile_and_independent_stage_project() {
+        // 1. 域名边界：x.com 不命中 box.com / netflix.com（P2-06）
+        assert!(domain_matches("x.com", "x.com"));
+        assert!(domain_matches("api.x.com", "x.com"));
+        assert!(!domain_matches("box.com", "x.com"));
+        assert!(!domain_matches("netflix.com", "x.com"));
+
+        // 2. 英文词边界：hig 不命中 highlight，css 不命中 success，rust 不命中 trust，但中文包裹可命中（P2-06）
+        assert!(!contains_keyword_boundary("youtube highlight reel", "hig"));
+        assert!(!contains_keyword_boundary("startup success story", "css"));
+        assert!(!contains_keyword_boundary("building trust in teams", "rust"));
+        assert!(contains_keyword_boundary("学习rust教程", "rust"));
+        assert!(contains_keyword_boundary("apple hig design", "hig"));
+
+        // 3. 浏览器 Profile 后缀剥离（P2-06）
+        let p1 = parse_window_title("msedge.exe", "GitHub Dashboard - Personal - Microsoft Edge");
+        assert_eq!(p1.subwindow_name, "GitHub Dashboard");
+        let p2 = parse_window_title("chrome.exe", "API Docs - Google Chrome - Work");
+        assert_eq!(p2.subwindow_name, "API Docs");
+
+        // 4. D4：阶段规则与项目规则独立匹配，首条仅设项目的规则绝不截断后续阶段规则
+        let rules = vec![
+            SrRule {
+                id: 11,
+                match_kind: "title".into(),
+                pattern: "sprint board".into(),
+                app_id: None,
+                target_stage: None,
+                target_project_id: Some("proj-apollo".into()),
+                priority: 10,
+                hits_total: 0,
+                hits_week: 0,
+                enabled: true,
+                origin: "user".into(),
+                created_at: 0,
+            },
+            SrRule {
+                id: 12,
+                match_kind: "domain".into(),
+                pattern: "linear.app".into(),
+                app_id: None,
+                target_stage: Some("flow".into()),
+                target_project_id: None,
+                priority: 20,
+                hits_total: 0,
+                hits_week: 0,
+                enabled: true,
+                origin: "user".into(),
+                created_at: 0,
+            },
+        ];
+        let title = "Sprint Board - Linear (linear.app) - Google Chrome";
+        let parsed = parse_window_title("chrome.exe", title);
+        assert_eq!(parsed.domain.as_deref(), Some("linear.app"));
+        let out = classify("chrome.exe", Some(1), "browse", title, &parsed, &rules, &[]);
+        assert_eq!(out.project_id.as_deref(), Some("proj-apollo"));
+        assert_eq!(out.stage, "flow");
+        assert_eq!(out.matched_rule_ids, vec![11, 12]);
     }
 }

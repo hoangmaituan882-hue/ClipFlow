@@ -92,6 +92,7 @@ pub const NOTES_TRIGGER_FIRED: &str = "notes-trigger-fired";
 pub const INPUT_STATS_TICK: &str = "input-stats-tick";
 /// 光标进出灵动岛当前画出来的区域（Rust 侧轮询判定，绕开 WebView2 在裁剪区变化时丢失 mouseenter/leave）
 pub const ISLAND_HOVER: &str = "island-hover";
+pub const ISLAND_APPS_CHANGED: &str = "island-apps-changed";
 /// 系统里正在播放的媒体变了（歌名、播放状态、播放器推送了新进度）
 pub const ISLAND_MEDIA: &str = "island-media";
 /// 默认播放设备的实时音量峰值（只在灵动岛要画声波时推，约 25 帧/秒）

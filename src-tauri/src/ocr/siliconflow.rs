@@ -90,7 +90,7 @@ pub fn endpoint_url(base_url: &str) -> String {
     }
 }
 
-fn short_model_name(model: &str) -> &str {
+pub fn short_model_name(model: &str) -> &str {
     model
         .trim()
         .rsplit('/')
@@ -110,7 +110,7 @@ pub fn supports_grounding(app: &AppHandle) -> bool {
     is_deepseek_ocr(effective)
 }
 
-fn is_deepseek_ocr(model: &str) -> bool {
+pub fn is_deepseek_ocr(model: &str) -> bool {
     model.to_ascii_lowercase().contains("deepseek-ocr")
 }
 
@@ -532,14 +532,11 @@ async fn request_ocr_with(
     });
 
     let client = net::client(app, Purpose::Ai);
-    let resp = tokio::time::timeout(
-        timeout,
-        client
-            .post(url)
-            .bearer_auth(api_key)
-            .json(&body)
-            .send(),
-    )
+    let mut req = client.post(url).json(&body);
+    if !api_key.trim().is_empty() {
+        req = req.bearer_auth(api_key);
+    }
+    let resp = tokio::time::timeout(timeout, req.send())
     .await
     .map_err(|_| {
         AppError::msg(format!(
@@ -636,6 +633,194 @@ pub(crate) fn make_probe_image() -> RgbaImage {
         }
     }
     img
+}
+
+pub(crate) fn make_probe_image_png_base64() -> AppResult<String> {
+    let png = imaging::encode_png(&make_probe_image())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(png))
+}
+
+/// 本地图片预编码为 OpenAI 兼容 `data:image/...;base64,...`（供后台 OCR 在预算预扣与最终门禁之前完成，B1）。
+pub(crate) fn prepare_openai_compat_data_url(image: &RgbaImage) -> AppResult<String> {
+    encode_image_data_url(image)
+}
+
+/// 构造 OpenAI 兼容 `/chat/completions` 请求地址（B1）。
+pub(crate) fn openai_compat_endpoint_url(base_url: &str) -> String {
+    endpoint_url(base_url)
+}
+
+/// 在最终门禁和预算预扣之前构造并校验完整的 OpenAI 兼容 OCR `reqwest::Request`（含 URL 协议、请求头与 JSON 体，B1-B / B5-A）。
+pub(crate) fn build_openai_compat_request(
+    client: &reqwest::Client,
+    url: &str,
+    api_key: &str,
+    model: &str,
+    data_url: &str,
+) -> AppResult<reqwest::Request> {
+    let (system_prompt, user_prompt) = prompts_for_model(model, false);
+    let mut messages = Vec::with_capacity(2);
+    if !system_prompt.is_empty() {
+        messages.push(json!({
+            "role": "system",
+            "content": system_prompt,
+        }));
+    }
+    messages.push(json!({
+        "role": "user",
+        "content": [
+            {
+                "type": "image_url",
+                "image_url": { "url": data_url },
+            },
+            {
+                "type": "text",
+                "text": user_prompt,
+            }
+        ],
+    }));
+
+    let body = json!({
+        "model": model,
+        "messages": messages,
+        "temperature": 0.0,
+        "max_tokens": 4096,
+        "stream": false,
+    });
+
+    let mut req = client.post(url).json(&body);
+    if !api_key.trim().is_empty() {
+        req = req.bearer_auth(api_key);
+    }
+    let built = req
+        .build()
+        .map_err(|e| AppError::msg(format!("构造云端 OCR 请求失败（请检查接口地址或密钥）：{e}")))?;
+    if !matches!(built.url().scheme(), "http" | "https") {
+        return Err(AppError::msg(format!(
+            "无效的云端 OCR 接口协议「{}」，仅支持 http/https",
+            built.url().scheme()
+        )));
+    }
+    Ok(built)
+}
+
+/// 直接执行已构造并校验好的单次 OCR `reqwest::Request`（零 DB 锁、零 URL 解析、零 JSON 序列化、零图片编码，B1-B / B5-A）。
+pub(crate) async fn execute_openai_compat_request(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    timeout: Duration,
+) -> AppResult<String> {
+    let resp = tokio::time::timeout(timeout, client.execute(request))
+        .await
+        .map_err(|_| {
+            AppError::msg(format!(
+                "云端 OCR 请求超时（{} 秒），请检查网络或换个模型再试",
+                timeout.as_secs()
+            ))
+        })?
+        .map_err(|e| AppError::msg(format!("云端 OCR 网络连接失败：{e}")))?;
+
+    let status = resp.status();
+    let text = tokio::time::timeout(timeout, resp.text())
+        .await
+        .map_err(|_| AppError::msg("读取云端 OCR 响应超时"))?
+        .map_err(|e| AppError::msg(format!("读取云端 OCR 响应失败：{e}")))?;
+
+    if !status.is_success() {
+        let detail = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v["error"]["message"]
+                    .as_str()
+                    .or_else(|| v["message"].as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| text.chars().take(160).collect());
+        let hint = match status.as_u16() {
+            401 => "API Key 无效或已过期，请检查密钥配置",
+            402 => "账户余额不足或当前所选模型不在免费额度内",
+            404 => "未找到该模型，请检查模型 ID 是否正确",
+            429 => "请求频率超限（429），请稍后再试",
+            300..=399 => "云端 OCR 接口返回重定向（已禁止自动重发截图），请配置最终接口地址",
+            _ => "云端 OCR 请求失败",
+        };
+        return Err(AppError::msg(format!("{hint}（HTTP {}）：{detail}", status.as_u16())));
+    }
+
+    let parsed: Value = serde_json::from_str(&text)
+        .map_err(|e| AppError::msg(format!("云端 OCR 返回格式异常：{e}")))?;
+    let raw = extract_message_content(&parsed)
+        .ok_or_else(|| AppError::msg("云端 OCR 返回为空"))?;
+    Ok(clean_model_output(&raw))
+}
+
+/// 实测任意 OpenAI 兼容视觉/OCR 模型的端到端识别延迟与可用性（支持无密钥的本机 Ollama）。
+pub async fn probe_openai_compat(
+    app: &AppHandle,
+    base_url: &str,
+    api_key: Option<&str>,
+    model: &str,
+) -> SiliconFlowProbeResult {
+    let model = model.trim().to_string();
+    if state(app).settings.read().general.offline_mode {
+        return SiliconFlowProbeResult {
+            model,
+            ok: false,
+            latency_ms: 0,
+            preview: String::new(),
+            error: Some("已开启离线模式".into()),
+        };
+    }
+    let url = endpoint_url(base_url);
+    let data_url = match encode_image_data_url(&make_probe_image()) {
+        Ok(u) => u,
+        Err(err) => {
+            return SiliconFlowProbeResult {
+                model,
+                ok: false,
+                latency_ms: 0,
+                preview: String::new(),
+                error: Some(err.to_string()),
+            };
+        }
+    };
+    let started = Instant::now();
+    let res = request_ocr_with(
+        app,
+        &url,
+        api_key.unwrap_or(""),
+        &model,
+        data_url,
+        false,
+        96,
+        PROBE_TIMEOUT,
+    )
+    .await;
+    let latency_ms = started.elapsed().as_millis() as u64;
+    match res {
+        Ok(raw) => {
+            let preview: String = clean_model_output(&raw)
+                .replace('\n', " ")
+                .trim()
+                .chars()
+                .take(40)
+                .collect();
+            SiliconFlowProbeResult {
+                model,
+                ok: true,
+                latency_ms,
+                preview,
+                error: None,
+            }
+        }
+        Err(err) => SiliconFlowProbeResult {
+            model,
+            ok: false,
+            latency_ms,
+            preview: String::new(),
+            error: Some(err.to_string()),
+        },
+    }
 }
 
 /// 实测指定（或当前配置的）硅基流动 OCR 模型的端到端视觉识别延迟与可用性。

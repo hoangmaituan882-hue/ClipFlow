@@ -8,9 +8,9 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use windows::core::Interface;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, S_OK};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL,
 };
 use windows::Win32::Media::Audio::{
     eMultimedia, eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
@@ -119,6 +119,14 @@ pub fn sample_active_window() -> ActiveWindowSample {
     }
 }
 
+/// 判断 WASAPI `IAudioSessionControl2::IsSystemSoundsSession()` 返回值是否应跳过：
+/// `S_OK`（0）表示系统提示音，`S_FALSE`（1）表示正常应用音频会话；
+/// 因 `S_FALSE.is_ok() == true`，绝不能使用 `.is_ok()` 判定系统音，否则会过滤掉全部正常媒体与通话会话（P1-02）。
+#[inline]
+pub(crate) fn should_skip_system_sounds_hr(hr: windows::core::HRESULT) -> bool {
+    hr == S_OK || hr.is_err()
+}
+
 /// 枚举当前默认播放设备上的活跃发声应用（跳过系统提示音与零 PID）。
 pub fn list_active_audio_apps() -> Vec<ActiveAudioApp> {
     let mut out = Vec::new();
@@ -144,7 +152,7 @@ pub fn list_active_audio_apps() -> Vec<ActiveAudioApp> {
                 let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
                     continue;
                 };
-                if ctrl2.IsSystemSoundsSession().is_ok() {
+                if should_skip_system_sounds_hr(ctrl2.IsSystemSoundsSession()) {
                     continue;
                 }
                 let Ok(st) = ctrl2.GetState() else {
@@ -203,7 +211,8 @@ pub fn monitor_rect_for_window(handle: u64) -> Option<PhysicalRect> {
         if !IsWindow(Some(h)).as_bool() {
             return None;
         }
-        let hmon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        // 严格使用 MONITOR_DEFAULTTONULL：窗口完全离屏/无交集时返回无效句柄，绝不退回到邻近屏幕误拍（R1 / B3）
+        let hmon = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
         if hmon.is_invalid() {
             return None;
         }
@@ -406,4 +415,23 @@ fn is_call_app(exe_key: &str, display_name: &str) -> bool {
         "facetime",
     ];
     CALL_TOKENS.iter().any(|t| hay.contains(t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{E_FAIL, S_FALSE, S_OK};
+
+    #[test]
+    fn wasapi_audio_session_distinguishes_system_media_and_call() {
+        // S_OK = 系统提示音，必须跳过；S_FALSE = 普通应用音频会话，绝不能因为 S_FALSE.is_ok() 被误过滤（P1-02）
+        assert!(should_skip_system_sounds_hr(S_OK));
+        assert!(!should_skip_system_sounds_hr(S_FALSE));
+        assert!(should_skip_system_sounds_hr(E_FAIL));
+
+        assert!(!is_call_app("spotify.exe", "Spotify"));
+        assert!(!is_call_app("cloudmusic.exe", "网易云音乐"));
+        assert!(is_call_app("zoom.exe", "Zoom Workplace"));
+        assert!(is_call_app("wemeetapp.exe", "腾讯会议"));
+    }
 }

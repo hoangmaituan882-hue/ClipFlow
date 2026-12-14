@@ -12,7 +12,7 @@ use crate::paths::AppPaths;
 const MAX_MEMORY_BYTES: usize = 32 * 1024;
 
 const DEFAULT_MEMORY_MD: &str = "# ClipFlow 屏幕时间偏好记忆 (Memory.md)\n\n\
-此文件纯本地保存，用于记住你的工作语境、项目别名与免误报例外，AI 归纳与灵动岛分心判断会优先尊重这里的规则。\n\n\
+此文件纯本地保存，用于记录你的工作语境、项目别名与免误报备注，供 AI 助手问答参考；灵动岛「不算分心」纠偏会同步写入分类规则表并追加备注到此文件。\n\n\
 ## 核心工作项目\n\
 - （例如：DATO-OCR —— VS Code / Terminal / Figma 中涉及剪贴板、便签、灵动岛均属核心开发）\n\n\
 ## 不算分心的例外\n\
@@ -40,19 +40,19 @@ pub fn write_memory(paths: &AppPaths, content: &str) -> AppResult<String> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = file.with_extension("md.tmp");
+    let tmp_name = format!("Memory.md.tmp.{}", uuid::Uuid::new_v4().simple());
+    let tmp = file.with_file_name(tmp_name);
     {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(content.as_bytes())?;
         f.sync_all()?;
     }
-    if let Err(err) = std::fs::rename(&tmp, &file) {
-        // Windows 目标存在时兜底覆盖
-        let _ = std::fs::copy(&tmp, &file);
+    if let Err(rename_err) = std::fs::rename(&tmp, &file) {
+        // 禁止退回截断式 fs::copy 以免损坏原有 Memory.md，直接清理临时文件并上报错误（I12）
         let _ = std::fs::remove_file(&tmp);
-        if !file.exists() {
-            return Err(AppError::msg(format!("保存 Memory.md 失败：{err}")));
-        }
+        return Err(AppError::msg(format!(
+            "保存 Memory.md 失败（文件可能被其他程序占用或磁盘空间不足）：{rename_err}"
+        )));
     }
     Ok(content.to_string())
 }

@@ -93,6 +93,9 @@ pub struct SrSessionItem {
     pub rule_id: Option<i64>,
     pub source: String,
     pub manual_note: Option<String>,
+    /// 手动补充的活动分类标签（如 sleep | rest | phone | meeting | study | exercise 或自定义新分类）
+    #[serde(default)]
+    pub manual_tag: Option<String>,
     pub keystrokes: i64,
     pub brief_glance: bool,
 }
@@ -301,6 +304,18 @@ pub struct SankeyLink {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WeekTopApp {
+    pub app_id: i64,
+    pub display_name: String,
+    pub icon_rel_path: Option<String>,
+    pub dominant_color: Option<String>,
+    pub stage: String,
+    pub duration_ms: i64,
+    pub delta_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WeekOverview {
     pub start_day: String,
     pub end_day: String,
@@ -313,9 +328,15 @@ pub struct WeekOverview {
     pub heatmap: Vec<WeekHeatCell>,
     pub days: Vec<WeekDayStrip>,
     pub treemap: Vec<WeekCategoryGroup>,
+    /// 基于截断前本期/上期全量应用累计的周榜（跨分期合并时长与真实同比，B8 / P3-01）
+    #[serde(default)]
+    pub top_apps: Vec<WeekTopApp>,
     pub network_nodes: Vec<AppNetworkNode>,
     pub network_edges: Vec<AppNetworkEdge>,
     pub sankey_links: Vec<SankeyLink>,
+    /// 桑基图全量未截断链路总时长（与 sankey_links 同口径，供覆盖率精确复算，B8 / P3-01）
+    #[serde(default)]
+    pub sankey_total_ms: i64,
 }
 
 // ── 月视图（三环 / 热力双模月历） ──
@@ -344,6 +365,7 @@ pub struct MonthOverview {
     pub best_day_key: Option<String>,
     pub best_day_ms: i64,
     pub days: Vec<MonthDayCell>,
+    pub top_apps: Vec<TopAppEntry>,
 }
 
 // ── 侧栏常驻摘要（Trace TODAY 占比条 + 项目树） ──
@@ -410,6 +432,50 @@ pub struct ManualSessionInput {
     pub stage: String,
     pub project_id: Option<String>,
     pub note: String,
+    #[serde(default)]
+    pub manual_tag: Option<String>,
+    /// 与已有自动记录重叠时的策略：`fill_gaps_only`（默认：仅填充空白与离开段）| `keep_both`
+    #[serde(default)]
+    pub conflict_policy: Option<String>,
+}
+
+/// 当日空白/未说明离开区间（供手动补充芯片与自然语言解析对齐使用）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DayGapItem {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub duration_ms: i64,
+    /// `blank`（无任何记录空窗）| `away`（自动离开电脑段）| `mixed`
+    pub kind: String,
+}
+
+/// 三态 PATCH 反序列化器（P1-08）：
+/// - JSON 省略字段 → `#[serde(default)]` 返回 `None`（不修改）
+/// - JSON 显式 `null` → 返回 `Some(None)`（显式清空为 NULL）
+/// - JSON 有值 → 返回 `Some(Some(v))`（设置为新值）
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateManualSessionInput {
+    pub session_id: i64,
+    pub start_ms: Option<i64>,
+    pub end_ms: Option<i64>,
+    pub stage: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub project_id: Option<Option<String>>,
+    pub note: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub manual_tag: Option<Option<String>>,
+    #[serde(default)]
+    pub conflict_policy: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -441,7 +507,9 @@ pub struct UpdateAppConfigInput {
     pub default_stage: Option<String>,
     pub privacy_mode: Option<String>,
     pub custom_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub custom_interval_s: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub custom_target_kb: Option<Option<i64>>,
 }
 
@@ -479,23 +547,24 @@ pub fn local_day_bounds(day_key: &str) -> AppResult<(i64, i64)> {
     Ok((start_dt.timestamp_millis(), end_dt.timestamp_millis()))
 }
 
-/// 将任意 `[start_ms, end_ms]` 按本地午夜 `00:00:00.000` 切分为若干不跨日的片段。
-/// 拒绝 `end_ms <= start_ms` 或超长脏数据（单次写入上限 24 小时）。
-pub fn split_across_local_midnights(start_ms: i64, end_ms: i64) -> Vec<(i64, i64)> {
+/// 单次手动/采集写入允许的最大跨度（26 小时，完整覆盖 25 小时夏令时回拨日，P2-10 / B7）。
+pub(crate) const MAX_SINGLE_WRITE_SPAN_MS: i64 = 26 * 3_600_000;
+
+/// 将任意 `[start_ms, end_ms]` 按本地午夜 `00:00:00.000` 切分为若干不跨日的片段（无 26h 上限，供周/月跨日并集聚合读取使用，B7）。
+pub(crate) fn split_across_local_midnights_unbounded(start_ms: i64, end_ms: i64) -> Vec<(i64, i64)> {
     if end_ms <= start_ms {
         return Vec::new();
     }
-    let capped_end = end_ms.min(start_ms.saturating_add(86_400_000));
     let mut slices = Vec::new();
     let mut cur = start_ms;
 
-    // 最多切 3 段即可覆盖 24h + 夏令时边界
-    for _ in 0..4 {
-        if cur >= capped_end {
+    // 上限 400 天防异常输入死循环，完整覆盖周/月乃至全年聚合窗口
+    for _ in 0..400 {
+        if cur >= end_ms {
             break;
         }
         let Some(local_dt) = Local.timestamp_millis_opt(cur).earliest() else {
-            slices.push((cur, capped_end));
+            slices.push((cur, end_ms));
             break;
         };
         let next_date = local_dt.date_naive() + Duration::days(1);
@@ -508,19 +577,29 @@ pub fn split_across_local_midnights(start_ms: i64, end_ms: i64) -> Vec<(i64, i64
                     .or_else(|| Local.from_local_datetime(&n).latest())
             })
             .map(|dt| dt.timestamp_millis())
-            .unwrap_or(capped_end);
+            .unwrap_or(end_ms);
 
-        let seg_end = capped_end.min(next_midnight);
+        let seg_end = end_ms.min(next_midnight);
         if seg_end > cur {
             slices.push((cur, seg_end));
         }
-        if seg_end >= capped_end || next_midnight <= cur {
+        if seg_end >= end_ms || next_midnight <= cur {
             break;
         }
         cur = next_midnight;
     }
 
     slices
+}
+
+/// 将任意 `[start_ms, end_ms]` 按本地午夜 `00:00:00.000` 切分为若干不跨日的片段。
+/// 拒绝 `end_ms <= start_ms` 或超长脏数据（单次写入上限 26 小时，完整容纳 25 小时夏令时回拨日，P2-10）。
+pub fn split_across_local_midnights(start_ms: i64, end_ms: i64) -> Vec<(i64, i64)> {
+    if end_ms <= start_ms {
+        return Vec::new();
+    }
+    let capped_end = end_ms.min(start_ms.saturating_add(MAX_SINGLE_WRITE_SPAN_MS));
+    split_across_local_midnights_unbounded(start_ms, capped_end)
 }
 
 pub fn normalize_stage(stage: &str) -> &'static str {
@@ -669,6 +748,15 @@ pub fn record_session_slice(
     conn: &Connection,
     input: &SessionSliceInput<'_>,
 ) -> AppResult<Option<i64>> {
+    record_session_slice_with_merge(conn, input, true)
+}
+
+/// 与 `record_session_slice` 相同，但允许调用方显式禁止与上一条会话跨空缺合并（例如中间经过隐私窗口/忽略应用时，I2）。
+pub fn record_session_slice_with_merge(
+    conn: &Connection,
+    input: &SessionSliceInput<'_>,
+    allow_merge: bool,
+) -> AppResult<Option<i64>> {
     let slices = split_across_local_midnights(input.start_ms, input.end_ms);
     if slices.is_empty() {
         return Ok(None);
@@ -691,7 +779,7 @@ pub fn record_session_slice(
         };
 
         // 检查同一日内最后一条会话是否可以直接无缝延展（避免产生高频碎片）
-        let merged = if source != "manual" {
+        let merged = if allow_merge && source != "manual" {
             struct MergeCandidate {
                 id: i64,
                 start_ms: i64,
@@ -707,6 +795,7 @@ pub fn record_session_slice(
                     "SELECT id, start_ms, end_ms, app_id, title_id, stage, project_id, source
                      FROM sr_sessions
                      WHERE end_ms <= ?1 AND end_ms >= ?2
+                       AND manual_override = 0
                      ORDER BY end_ms DESC LIMIT 1",
                     params![seg_start + 500, seg_start - MERGE_GAP_MS],
                     |r| {
@@ -789,41 +878,493 @@ pub fn record_session_slice(
     Ok(last_id)
 }
 
-pub fn insert_manual_session(conn: &Connection, input: &ManualSessionInput) -> AppResult<i64> {
+/// 原子裁剪 `[cut_start, cut_end)` 内重叠的未备注自动离开段（`source = 'away'`），
+/// 防止手动补录后同一时段出现重复记录或总时长超 24 小时。
+fn carve_away_sessions_in_range(
+    conn: &Connection,
+    cut_start: i64,
+    cut_end: i64,
+) -> AppResult<()> {
+    if cut_end <= cut_start {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, start_ms, end_ms, stage, project_id, rule_id, device_id
+         FROM sr_sessions
+         WHERE source = 'away' AND end_ms > ?1 AND start_ms < ?2",
+    )?;
+    let rows: Vec<(i64, i64, i64, String, Option<String>, Option<i64>, String)> = stmt
+        .query_map(params![cut_start, cut_end], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    for (id, s0, s1, stage, project_id, rule_id, device_id) in rows {
+        let keep_left = s0 < cut_start;
+        let keep_right = s1 > cut_end;
+        match (keep_left, keep_right) {
+            (false, false) => {
+                conn.execute("DELETE FROM sr_sessions WHERE id = ?1", [id])?;
+            }
+            (true, false) => {
+                conn.execute(
+                    "UPDATE sr_sessions SET end_ms = ?1 WHERE id = ?2",
+                    params![cut_start, id],
+                )?;
+            }
+            (false, true) => {
+                conn.execute(
+                    "UPDATE sr_sessions SET start_ms = ?1 WHERE id = ?2",
+                    params![cut_end, id],
+                )?;
+            }
+            (true, true) => {
+                // 左右两侧均剩余：原行缩为左残段，另插右残段
+                conn.execute(
+                    "UPDATE sr_sessions SET end_ms = ?1 WHERE id = ?2",
+                    params![cut_start, id],
+                )?;
+                conn.execute(
+                    "INSERT INTO sr_sessions (
+                       start_ms, end_ms, app_id, title_id, stage, project_id, rule_id,
+                       source, manual_note, manual_tag, keystrokes, brief_glance, device_id
+                     ) VALUES (?1, ?2, NULL, NULL, ?3, ?4, ?5, 'away', NULL, NULL, 0, 0, ?6)",
+                    params![cut_end, s1, stage, project_id, rule_id, device_id],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+struct SavepointGuard<'a> {
+    conn: &'a Connection,
+    name: &'static str,
+    committed: bool,
+}
+
+impl<'a> SavepointGuard<'a> {
+    fn begin(conn: &'a Connection, name: &'static str) -> AppResult<Self> {
+        conn.execute_batch(&format!("SAVEPOINT {name};"))?;
+        Ok(Self {
+            conn,
+            name,
+            committed: false,
+        })
+    }
+
+    fn commit(mut self) -> AppResult<()> {
+        self.conn
+            .execute_batch(&format!("RELEASE SAVEPOINT {};", self.name))?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for SavepointGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = self.conn.execute_batch(&format!(
+                "ROLLBACK TO SAVEPOINT {0}; RELEASE SAVEPOINT {0};",
+                self.name
+            ));
+        }
+    }
+}
+
+/// 从 `[start_ms, end_ms)` 中剔除所有已占用区间（自动活跃段与已有手动补录段，不含未说明自动离开段），
+/// 支持排除指定会话 ID（用于编辑已有手动记录时避让其他记录而不自冲突，P1-07 / D4）。
+pub fn subtract_occupied_overlaps(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+    exclude_session_id: Option<i64>,
+) -> AppResult<Vec<(i64, i64)>> {
+    if end_ms <= start_ms {
+        return Ok(Vec::new());
+    }
+    let busy: Vec<(i64, i64)> = if let Some(excl) = exclude_session_id {
+        let mut stmt = conn.prepare(
+            "SELECT start_ms, end_ms FROM sr_sessions
+             WHERE (source = 'manual' OR stage <> 'away')
+               AND id <> ?3
+               AND end_ms > ?1 AND start_ms < ?2
+             ORDER BY start_ms ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![start_ms, end_ms, excl], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT start_ms, end_ms FROM sr_sessions
+             WHERE (source = 'manual' OR stage <> 'away')
+               AND end_ms > ?1 AND start_ms < ?2
+             ORDER BY start_ms ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![start_ms, end_ms], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+
+    let mut free = Vec::new();
+    let mut cursor = start_ms;
+    for (b0, b1) in busy {
+        let lo = b0.max(start_ms);
+        let hi = b1.min(end_ms);
+        if lo > cursor {
+            free.push((cursor, lo));
+        }
+        cursor = cursor.max(hi);
+    }
+    if cursor < end_ms {
+        free.push((cursor, end_ms));
+    }
+    Ok(free)
+}
+
+/// 从 `[start_ms, end_ms)` 中剔除已有已占用时段（含自动前台活跃段与已有手动补录段），
+/// 返回可用于填充的空白/离开子区间，确保同段补录两次不会覆盖或双算时长（P1-07）。
+pub fn subtract_auto_overlaps(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+) -> AppResult<Vec<(i64, i64)>> {
+    subtract_occupied_overlaps(conn, start_ms, end_ms, None)
+}
+
+/// 统计某区间与已有活跃/补录会话的重叠毫秒数（用于 AI 补录草稿冲突提示）。
+pub fn overlap_with_auto_ms(conn: &Connection, start_ms: i64, end_ms: i64) -> AppResult<i64> {
+    if end_ms <= start_ms {
+        return Ok(0);
+    }
+    let free = subtract_auto_overlaps(conn, start_ms, end_ms)?;
+    let free_ms: i64 = free.iter().map(|(a, b)| (b - a).max(0)).sum();
+    Ok(((end_ms - start_ms) - free_ms).max(0))
+}
+
+fn clean_manual_tag(tag: Option<&str>) -> Option<String> {
+    tag.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(32).collect())
+}
+
+/// 写入一条手动补充时段：在 SAVEPOINT 事务内自动裁剪重叠的 `source = 'away'` 段，并按策略避让已有自动/手动记录（P1-07）。
+pub fn insert_manual_session_multi(
+    conn: &Connection,
+    input: &ManualSessionInput,
+) -> AppResult<Vec<i64>> {
     if input.end_ms <= input.start_ms {
         return Err(AppError::msg("结束时间必须晚于开始时间"));
     }
+    if input.end_ms - input.start_ms > MAX_SINGLE_WRITE_SPAN_MS {
+        return Err(AppError::msg("单次手动补录时长不能超过 26 小时"));
+    }
     let note = input.note.trim();
     if note.is_empty() {
-        return Err(AppError::msg("请填写离线活动说明"));
+        return Err(AppError::msg("请填写活动说明"));
     }
-    let id = record_session_slice(
-        conn,
-        &SessionSliceInput {
-            start_ms: input.start_ms,
-            end_ms: input.end_ms,
-            app_id: None,
-            title_id: None,
-            stage: normalize_stage(&input.stage),
-            project_id: input.project_id.as_deref(),
-            rule_id: None,
-            source: "manual",
-            manual_note: Some(note),
-            keystrokes_delta: 0,
-        },
-    )?
-    .ok_or_else(|| AppError::msg("写入离线补录失败"))?;
-    Ok(id)
+    let fill_gaps_only = input
+        .conflict_policy
+        .as_deref()
+        .map(|s| s != "keep_both")
+        .unwrap_or(true);
+    let sp = SavepointGuard::begin(conn, "sr_manual_insert")?;
+    let segments = if fill_gaps_only {
+        let free = subtract_occupied_overlaps(conn, input.start_ms, input.end_ms, None)?;
+        if free.is_empty() {
+            return Err(AppError::msg("该时段全部已有记录，如需强制叠加请取消「仅填空白」"));
+        }
+        // 过滤极小 15 秒缝隙
+        let kept: Vec<(i64, i64)> = free.into_iter().filter(|(a, b)| (b - a) >= 15_000).collect();
+        if kept.is_empty() {
+            return Err(AppError::msg("该时段无足够空白区间可补充"));
+        }
+        kept
+    } else {
+        vec![(input.start_ms, input.end_ms)]
+    };
+
+    let stage = normalize_stage(&input.stage);
+    let tag = clean_manual_tag(input.manual_tag.as_deref());
+    let mut created_ids = Vec::new();
+
+    for (seg_lo, seg_hi) in segments {
+        carve_away_sessions_in_range(conn, seg_lo, seg_hi)?;
+        for (day_lo, day_hi) in split_across_local_midnights(seg_lo, seg_hi) {
+            conn.execute(
+                "INSERT INTO sr_sessions (
+                   start_ms, end_ms, app_id, title_id, stage, project_id, rule_id,
+                   source, manual_note, manual_tag, keystrokes, brief_glance
+                 ) VALUES (?1, ?2, NULL, NULL, ?3, ?4, NULL, 'manual', ?5, ?6, 0, 0)",
+                params![
+                    day_lo,
+                    day_hi,
+                    stage,
+                    input.project_id.as_deref(),
+                    note,
+                    tag.as_deref()
+                ],
+            )?;
+            created_ids.push(conn.last_insert_rowid());
+        }
+    }
+    if created_ids.is_empty() {
+        return Err(AppError::msg("写入手动补录失败"));
+    }
+    sp.commit()?;
+    Ok(created_ids)
+}
+
+pub fn insert_manual_session(conn: &Connection, input: &ManualSessionInput) -> AppResult<i64> {
+    let ids = insert_manual_session_multi(conn, input)?;
+    Ok(*ids.last().unwrap())
+}
+
+/// 修改一条已有的手动补充记录（仅允许修改 `source = 'manual'`），在 SAVEPOINT 内复用冲突避让、away 裁剪与跨午夜分片规则（P1-07）。
+pub fn update_manual_session(
+    conn: &Connection,
+    input: &UpdateManualSessionInput,
+) -> AppResult<bool> {
+    let sp = SavepointGuard::begin(conn, "sr_manual_update")?;
+    let existing: Option<(i64, i64, String, Option<String>, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT start_ms, end_ms, stage, project_id, manual_note, manual_tag
+             FROM sr_sessions WHERE id = ?1 AND source = 'manual'",
+            [input.session_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .optional()?;
+    let Some((old_start, old_end, old_stage, old_proj, old_note, old_tag)) = existing else {
+        return Ok(false);
+    };
+    let next_start = input.start_ms.unwrap_or(old_start);
+    let next_end = input.end_ms.unwrap_or(old_end);
+    if next_end <= next_start {
+        return Err(AppError::msg("结束时间必须晚于开始时间"));
+    }
+    if next_end - next_start > MAX_SINGLE_WRITE_SPAN_MS {
+        return Err(AppError::msg("单次手动补录时长不能超过 26 小时"));
+    }
+    let next_stage = input
+        .stage
+        .as_deref()
+        .map(normalize_stage)
+        .unwrap_or_else(|| normalize_stage(&old_stage));
+    let next_proj = match &input.project_id {
+        Some(p) => p.clone(),
+        None => old_proj,
+    };
+    let next_note = match &input.note {
+        Some(n) => {
+            let t = n.trim();
+            if t.is_empty() {
+                return Err(AppError::msg("活动说明不能为空"));
+            }
+            Some(t.to_string())
+        }
+        None => old_note,
+    };
+    let next_tag = match &input.manual_tag {
+        Some(t) => clean_manual_tag(t.as_deref()),
+        None => old_tag,
+    };
+
+    let time_changed = next_start != old_start || next_end != old_end;
+    let fill_gaps_only = input
+        .conflict_policy
+        .as_deref()
+        .map(|s| s != "keep_both")
+        .unwrap_or(true);
+    let segments = if fill_gaps_only && (time_changed || input.conflict_policy.is_some()) {
+        let free = subtract_occupied_overlaps(conn, next_start, next_end, Some(input.session_id))?;
+        if free.is_empty() {
+            return Err(AppError::msg("该时段全部已有记录，如需强制叠加请取消「仅填空白」"));
+        }
+        let kept: Vec<(i64, i64)> = free.into_iter().filter(|(a, b)| (b - a) >= 15_000).collect();
+        if kept.is_empty() {
+            return Err(AppError::msg("该时段无足够空白区间可补充"));
+        }
+        kept
+    } else {
+        vec![(next_start, next_end)]
+    };
+
+    let mut slices: Vec<(i64, i64)> = Vec::new();
+    for (seg_lo, seg_hi) in segments {
+        carve_away_sessions_in_range(conn, seg_lo, seg_hi)?;
+        slices.extend(split_across_local_midnights(seg_lo, seg_hi));
+    }
+    if slices.is_empty() {
+        return Err(AppError::msg("修改手动补录失败：未产生有效时段"));
+    }
+
+    let (first_lo, first_hi) = slices[0];
+    let changed = conn.execute(
+        "UPDATE sr_sessions
+         SET start_ms = ?1, end_ms = ?2, stage = ?3, project_id = ?4, manual_note = ?5, manual_tag = ?6
+         WHERE id = ?7 AND source = 'manual'",
+        params![
+            first_lo,
+            first_hi,
+            next_stage,
+            next_proj.as_deref(),
+            next_note.as_deref(),
+            next_tag.as_deref(),
+            input.session_id
+        ],
+    )?;
+    for &(day_lo, day_hi) in &slices[1..] {
+        conn.execute(
+            "INSERT INTO sr_sessions (
+               start_ms, end_ms, app_id, title_id, stage, project_id, rule_id,
+               source, manual_note, manual_tag, keystrokes, brief_glance
+             ) VALUES (?1, ?2, NULL, NULL, ?3, ?4, NULL, 'manual', ?5, ?6, 0, 0)",
+            params![
+                day_lo,
+                day_hi,
+                next_stage,
+                next_proj.as_deref(),
+                next_note.as_deref(),
+                next_tag.as_deref()
+            ],
+        )?;
+    }
+    sp.commit()?;
+    Ok(changed > 0)
+}
+
+/// 删除一条或多条手动补充记录（严格限制仅删 `source = 'manual'`，绝不伤及自动记录）。
+pub fn delete_manual_sessions(conn: &Connection, session_ids: &[i64]) -> AppResult<usize> {
+    let mut deleted = 0usize;
+    for &id in session_ids {
+        deleted += conn.execute(
+            "DELETE FROM sr_sessions WHERE id = ?1 AND source = 'manual'",
+            [id],
+        )?;
+    }
+    Ok(deleted)
+}
+
+/// 检测指定日期所有真实空白与未说明离开区间（供手动补录芯片与自然语言解析对齐）。
+/// 规则：仅扫描 `[day_start, min(day_end, now)]`，合入无记录空窗与 `source = 'away'` 段，过滤短于 `min_gap_mins` 的缝隙。
+pub fn detect_day_gaps(
+    conn: &Connection,
+    day_key: &str,
+    min_gap_mins: u32,
+) -> AppResult<Vec<DayGapItem>> {
+    let (day_start, day_end) = local_day_bounds(day_key)?;
+    let upper = day_end.min(now_ms());
+    if upper <= day_start {
+        return Ok(Vec::new());
+    }
+    let min_gap_ms = i64::from(min_gap_mins.clamp(1, 240)) * 60_000;
+
+    // 所有已占用（非未说明离开）的时间段：包含 auto 活跃段 + 已手动补充的 manual 段
+    let mut stmt = conn.prepare(
+        "SELECT start_ms, end_ms, source FROM sr_sessions
+         WHERE end_ms > ?1 AND start_ms < ?2
+         ORDER BY start_ms ASC",
+    )?;
+    let mut occupied: Vec<(i64, i64)> = Vec::new();
+    let mut away_spans: Vec<(i64, i64)> = Vec::new();
+    let rows = stmt.query_map(params![day_start, upper], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (s0, s1, src) = row?;
+        let lo = s0.max(day_start);
+        let hi = s1.min(upper);
+        if hi <= lo {
+            continue;
+        }
+        if src == "away" {
+            away_spans.push((lo, hi));
+        } else {
+            occupied.push((lo, hi));
+        }
+    }
+
+    // 合并重叠的已占用段
+    let mut merged_occ: Vec<(i64, i64)> = Vec::new();
+    for (lo, hi) in occupied {
+        if let Some(last) = merged_occ.last_mut() {
+            if lo <= last.1 + 30_000 {
+                last.1 = last.1.max(hi);
+                continue;
+            }
+        }
+        merged_occ.push((lo, hi));
+    }
+
+    // 取补集得到全部空白/离开区间（若全天尚无任何活跃记录，从当天 00:00 到 upper 作为单段空白）
+    let mut raw_gaps: Vec<(i64, i64)> = Vec::new();
+    let mut cursor = day_start;
+    for (lo, hi) in merged_occ {
+        if lo > cursor {
+            raw_gaps.push((cursor, lo));
+        }
+        cursor = cursor.max(hi);
+    }
+    if cursor < upper {
+        raw_gaps.push((cursor, upper));
+    }
+
+    let mut out = Vec::new();
+    for (g0, g1) in raw_gaps {
+        let dur = g1 - g0;
+        if dur < min_gap_ms {
+            continue;
+        }
+        let away_ms: i64 = away_spans
+            .iter()
+            .map(|(a0, a1)| (a1.min(&g1) - a0.max(&g0)).max(0))
+            .sum();
+        let kind = if away_ms == 0 {
+            "blank"
+        } else if away_ms * 10 >= dur * 8 {
+            "away"
+        } else {
+            "mixed"
+        };
+        out.push(DayGapItem {
+            start_ms: g0,
+            end_ms: g1,
+            duration_ms: dur,
+            kind: kind.into(),
+        });
+    }
+    Ok(out)
 }
 
 /// 写入或合并伴随轨片段（后台音乐 / 语音通话，绝不计入前台时长）。
-pub fn record_companion_slice(
+/// 生产伴随音轨合并查询 SQL（与阶段 3 `EXPLAIN QUERY PLAN` 回归测试共享同一语句常量，Item 4）。
+pub(crate) const COMPANION_MERGE_SQL: &str =
+    "SELECT id, start_ms, end_ms FROM sr_companion_spans
+     WHERE kind = ?1 AND label = ?2 AND end_ms >= ?3 AND end_ms <= ?4
+     ORDER BY end_ms DESC LIMIT 1";
+
+pub fn record_companion_slice_with_min_end(
     conn: &Connection,
     start_ms: i64,
     end_ms: i64,
     kind: &str,
     label: &str,
     app_id: Option<i64>,
+    min_merge_end_ms: i64,
 ) -> AppResult<()> {
     let slices = split_across_local_midnights(start_ms, end_ms);
     if slices.is_empty() {
@@ -840,15 +1381,17 @@ pub fn record_companion_slice(
     }
 
     for (seg_start, seg_end) in slices {
-        let existing: Option<(i64, i64, i64)> = conn
-            .query_row(
-                "SELECT id, start_ms, end_ms FROM sr_companion_spans
-                 WHERE kind = ?1 AND label = ?2 AND end_ms >= ?3 AND end_ms <= ?4
-                 ORDER BY end_ms DESC LIMIT 1",
-                params![kind, clean_label, seg_start - COMPANION_MERGE_GAP_MS, seg_start + 500],
+        let lower_bound = (seg_start - COMPANION_MERGE_GAP_MS).max(min_merge_end_ms);
+        let existing: Option<(i64, i64, i64)> = if seg_start >= min_merge_end_ms {
+            conn.query_row(
+                COMPANION_MERGE_SQL,
+                params![kind, clean_label, lower_bound, seg_start + 500],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .optional()?;
+            .optional()?
+        } else {
+            None
+        };
 
         if let Some((id, old_start, old_end)) = existing {
             if same_local_day(old_start, seg_start) {
@@ -1064,6 +1607,7 @@ pub fn reclassify_recent_sessions(conn: &Connection, days: i64) -> AppResult<usi
              LEFT JOIN sr_title_dict t ON t.id = s.title_id
              WHERE s.source = 'auto'
                AND s.stage <> 'away'
+               AND s.manual_override = 0
                AND s.end_ms >= ?1",
         )?;
         let rows = stmt.query_map([cutoff_ms], |r| {
@@ -1096,8 +1640,8 @@ pub fn reclassify_recent_sessions(conn: &Connection, days: i64) -> AppResult<usi
             &rules,
             &projects,
         );
-        if let Some(rid) = outcome.rule_id {
-            *week_hits.entry(rid).or_insert(0) += 1;
+        for rid in &outcome.matched_rule_ids {
+            *week_hits.entry(*rid).or_insert(0) += 1;
         }
         if outcome.stage != old_stage
             || outcome.project_id != old_proj
@@ -1136,6 +1680,9 @@ pub fn upsert_calendar_event(
     }
     if input.end_ms <= input.start_ms {
         return Err(AppError::msg("结束时间必须晚于开始时间"));
+    }
+    if input.end_ms - input.start_ms > MAX_SINGLE_WRITE_SPAN_MS {
+        return Err(AppError::msg("单次手动补录时长不能超过 26 小时"));
     }
     let id = input
         .id
@@ -1259,13 +1806,13 @@ pub fn reclassify_session(
     let mut updated = 0usize;
     if let Some(s) = stage {
         updated += conn.execute(
-            "UPDATE sr_sessions SET stage = ?1 WHERE id = ?2",
+            "UPDATE sr_sessions SET stage = ?1, manual_override = 1, rule_id = NULL WHERE id = ?2",
             params![normalize_stage(s), session_id],
         )?;
     }
     if let Some(proj) = project_id {
         updated += conn.execute(
-            "UPDATE sr_sessions SET project_id = ?1 WHERE id = ?2",
+            "UPDATE sr_sessions SET project_id = ?1, manual_override = 1 WHERE id = ?2",
             params![proj, session_id],
         )?;
     }
@@ -1279,20 +1826,36 @@ fn load_sessions_in_range(
     start_ms: i64,
     end_ms: i64,
 ) -> AppResult<Vec<SrSessionItem>> {
-    let mut stmt = conn.prepare(
+    load_sessions_in_range_inner(conn, start_ms, end_ms, false)
+}
+
+fn load_sessions_in_range_inner(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+    capture_only: bool,
+) -> AppResult<Vec<SrSessionItem>> {
+    let cap_clause = if capture_only {
+        "AND (s.app_id IS NULL OR COALESCE(a.privacy_mode, 'ignore') = 'capture')"
+    } else {
+        ""
+    };
+    let sql = format!(
         "SELECT s.id, s.start_ms, s.end_ms, s.app_id,
                 COALESCE(a.exe_key, ''), COALESCE(a.display_name, ''), a.icon_rel_path, a.dominant_color,
                 s.title_id, COALESCE(t.raw_title, ''), COALESCE(t.subwindow_name, ''),
                 t.domain, t.file_path, t.git_repo,
                 s.stage, s.project_id, p.name, p.color,
-                s.rule_id, s.source, s.manual_note, s.keystrokes, s.brief_glance
+                s.rule_id, s.source, s.manual_note, s.keystrokes, s.brief_glance, s.manual_tag
          FROM sr_sessions s
          LEFT JOIN sr_apps a ON a.id = s.app_id
          LEFT JOIN sr_title_dict t ON t.id = s.title_id
          LEFT JOIN sr_projects p ON p.id = s.project_id
          WHERE s.end_ms > ?1 AND s.start_ms < ?2
-         ORDER BY s.start_ms ASC",
-    )?;
+           {cap_clause}
+         ORDER BY s.start_ms ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![start_ms, end_ms], |r| {
         let raw_start: i64 = r.get(1)?;
         let raw_end: i64 = r.get(2)?;
@@ -1301,6 +1864,7 @@ fn load_sessions_in_range(
         let dur = (clamped_end - clamped_start).max(0);
         let source: String = r.get(19)?;
         let manual_note: Option<String> = r.get(20)?;
+        let manual_tag: Option<String> = r.get(23).unwrap_or(None);
         let app_name: String = r.get(5)?;
         let display_app = if !app_name.is_empty() {
             app_name
@@ -1333,6 +1897,7 @@ fn load_sessions_in_range(
             rule_id: r.get(18)?,
             source,
             manual_note,
+            manual_tag,
             keystrokes: r.get(21)?,
             brief_glance: r.get::<_, i64>(22)? != 0,
         })
@@ -1378,6 +1943,102 @@ fn add_to_totals(totals: &mut StageTotals, stage: &str, dur_ms: i64) {
     }
 }
 
+fn stage_priority_idx(stage: &str) -> usize {
+    match stage {
+        "flow" => 0,
+        "create" => 1,
+        "browse" => 2,
+        "distract" => 3,
+        "away" => 4,
+        _ => 2,
+    }
+}
+
+fn idx_to_stage_str(idx: usize) -> &'static str {
+    match idx {
+        0 => "flow",
+        1 => "create",
+        2 => "browse",
+        3 => "distract",
+        _ => "away",
+    }
+}
+
+/// 对可能重叠的区间做 O(N log N) 扫描线并集消解（P1-07 / D4）：
+/// 活跃阶段优先于 `away`；重叠活跃阶段按确定优先级 `flow > create > browse > distract` 归属，
+/// 保证 `active_ms == flow + create + browse + distract == union(非 away)`，绝不重复累计。
+pub(crate) fn resolve_stage_union_segments<'a, I>(intervals: I) -> Vec<(i64, i64, &'static str)>
+where
+    I: IntoIterator<Item = (i64, i64, &'a str)>,
+{
+    let mut events: Vec<(i64, i32, usize)> = Vec::new();
+    for (s, e, stage) in intervals {
+        if e <= s {
+            continue;
+        }
+        let idx = stage_priority_idx(stage);
+        events.push((s, 1, idx));
+        events.push((e, -1, idx));
+    }
+    if events.is_empty() {
+        return Vec::new();
+    }
+    events.sort_unstable_by_key(|&(ts, delta, idx)| (ts, delta, idx));
+
+    let mut counts = [0i32; 5];
+    let mut out: Vec<(i64, i64, &'static str)> = Vec::new();
+    let mut prev_ts: Option<i64> = None;
+    let mut i = 0;
+
+    while i < events.len() {
+        let ts = events[i].0;
+        if let Some(p) = prev_ts {
+            if ts > p {
+                if let Some(win_idx) = (0..5).find(|&k| counts[k] > 0) {
+                    let st = idx_to_stage_str(win_idx);
+                    if let Some(last) = out.last_mut() {
+                        if last.1 == p && last.2 == st {
+                            last.1 = ts;
+                        } else {
+                            out.push((p, ts, st));
+                        }
+                    } else {
+                        out.push((p, ts, st));
+                    }
+                }
+            }
+        }
+        while i < events.len() && events[i].0 == ts {
+            counts[events[i].2] += events[i].1;
+            i += 1;
+        }
+        prev_ts = Some(ts);
+    }
+    out
+}
+
+pub(crate) fn compute_stage_totals_union<'a, I>(intervals: I) -> StageTotals
+where
+    I: IntoIterator<Item = (i64, i64, &'a str)>,
+{
+    let mut totals = StageTotals::default();
+    for (s, e, st) in resolve_stage_union_segments(intervals) {
+        add_to_totals(&mut totals, st, (e - s).max(0));
+    }
+    totals
+}
+
+fn dominant_stage_from_map(stage_ms: &HashMap<String, i64>, fallback: &str) -> String {
+    stage_ms
+        .iter()
+        .max_by(|(st_a, ms_a), (st_b, ms_b)| {
+            ms_a.cmp(ms_b)
+                .then_with(|| stage_priority_idx(st_b).cmp(&stage_priority_idx(st_a)))
+        })
+        .map(|(st, _)| st.clone())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
 fn calc_focus_pct(totals: &StageTotals) -> f64 {
     if totals.active_ms <= 0 {
         return 0.0;
@@ -1391,21 +2052,39 @@ fn stage_totals_in_range(conn: &Connection, start_ms: i64, end_ms: i64) -> AppRe
         "SELECT stage, start_ms, end_ms FROM sr_sessions
          WHERE end_ms > ?1 AND start_ms < ?2",
     )?;
-    let mut totals = StageTotals::default();
     let rows = stmt.query_map(params![start_ms, end_ms], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
     })?;
+    let mut raw: Vec<(i64, i64, String)> = Vec::new();
     for r in rows {
         let (stage, s, e) = r?;
-        let dur = (e.min(end_ms) - s.max(start_ms)).max(0);
-        add_to_totals(&mut totals, &stage, dur);
+        let lo = s.max(start_ms);
+        let hi = e.min(end_ms);
+        if hi > lo {
+            raw.push((lo, hi, stage));
+        }
     }
-    Ok(totals)
+    Ok(compute_stage_totals_union(
+        raw.iter().map(|(s, e, st)| (*s, *e, st.as_str())),
+    ))
 }
 
 pub fn query_day_overview(conn: &Connection, day_key: &str) -> AppResult<DayOverview> {
+    query_day_overview_inner(conn, day_key, false)
+}
+
+/// 仅供 MCP 与 AI 外部/模型上下文使用：排除已设为 `ignore` 或 `track_only` 的应用（B2 / B3）。
+pub fn query_day_overview_capture_only(conn: &Connection, day_key: &str) -> AppResult<DayOverview> {
+    query_day_overview_inner(conn, day_key, true)
+}
+
+fn query_day_overview_inner(
+    conn: &Connection,
+    day_key: &str,
+    capture_only: bool,
+) -> AppResult<DayOverview> {
     let (day_start_ms, day_end_ms) = local_day_bounds(day_key)?;
-    let sessions = load_sessions_in_range(conn, day_start_ms, day_end_ms)?;
+    let sessions = load_sessions_in_range_inner(conn, day_start_ms, day_end_ms, capture_only)?;
 
     let mut totals = StageTotals::default();
     let mut total_keystrokes = 0i64;
@@ -1430,6 +2109,7 @@ pub fn query_day_overview(conn: &Connection, day_key: &str) -> AppResult<DayOver
 
     // 应用与项目汇总
     let mut app_map: HashMap<i64, TopAppEntry> = HashMap::new();
+    let mut app_stage_ms: HashMap<i64, HashMap<String, i64>> = HashMap::new();
     let mut proj_map: HashMap<String, ProjectShare> = HashMap::new();
     let mut drift_map: HashMap<(String, String), (i64, i64)> = HashMap::new();
 
@@ -1438,12 +2118,20 @@ pub fn query_day_overview(conn: &Connection, day_key: &str) -> AppResult<DayOver
     let mut frame_count = 0i64;
     let mut frame_bytes = 0i64;
     {
-        let mut stmt = conn.prepare(
+        let sql = if capture_only {
+            "SELECT f.app_id, COUNT(*), COALESCE(SUM(f.bytes), 0)
+             FROM sr_frames f
+             JOIN sr_apps a ON a.id = f.app_id
+             WHERE f.ts_ms >= ?1 AND f.ts_ms < ?2
+               AND a.privacy_mode = 'capture'
+             GROUP BY f.app_id"
+        } else {
             "SELECT app_id, COUNT(*), COALESCE(SUM(bytes), 0)
              FROM sr_frames
              WHERE ts_ms >= ?1 AND ts_ms < ?2
-             GROUP BY app_id",
-        )?;
+             GROUP BY app_id"
+        };
+        let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params![day_start_ms, day_end_ms], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
         })?;
@@ -1455,8 +2143,16 @@ pub fn query_day_overview(conn: &Connection, day_key: &str) -> AppResult<DayOver
         }
     }
 
+    // 总时长与小时桶按并集区间计算，避免重叠会话重复累计（P1-07 / D4）
+    let union_segs = resolve_stage_union_segments(
+        sessions.iter().map(|s| (s.start_ms, s.end_ms, s.stage.as_str())),
+    );
+    for (u_lo, u_hi, u_stage) in union_segs {
+        add_to_totals(&mut totals, u_stage, (u_hi - u_lo).max(0));
+        distribute_session_to_hours(u_lo, u_hi, u_stage, &mut hourly);
+    }
+
     for s in &sessions {
-        add_to_totals(&mut totals, &s.stage, s.duration_ms);
         total_keystrokes += s.keystrokes;
         if s.brief_glance {
             brief_glance_count += 1;
@@ -1502,9 +2198,6 @@ pub fn query_day_overview(conn: &Connection, day_key: &str) -> AppResult<DayOver
             }
         }
 
-        // 精确按小时桶切分当前会话
-        distribute_session_to_hours(s.start_ms, s.end_ms, &s.stage, &mut hourly);
-
         if let Some(aid) = s.app_id {
             if s.stage != "away" {
                 let entry = app_map.entry(aid).or_insert_with(|| TopAppEntry {
@@ -1521,6 +2214,11 @@ pub fn query_day_overview(conn: &Connection, day_key: &str) -> AppResult<DayOver
                 });
                 entry.duration_ms += s.duration_ms;
                 entry.keystrokes += s.keystrokes;
+                *app_stage_ms
+                    .entry(aid)
+                    .or_default()
+                    .entry(s.stage.clone())
+                    .or_insert(0) += s.duration_ms;
             }
         }
 
@@ -1543,6 +2241,9 @@ pub fn query_day_overview(conn: &Connection, day_key: &str) -> AppResult<DayOver
     let mut top_apps: Vec<TopAppEntry> = app_map
         .into_values()
         .map(|mut a| {
+            if let Some(sm) = app_stage_ms.get(&a.app_id) {
+                a.stage = dominant_stage_from_map(sm, &a.stage);
+            }
             a.share_pct = ((a.duration_ms as f64 / denom) * 100.0).clamp(0.0, 100.0);
             a
         })
@@ -1805,12 +2506,14 @@ pub fn query_week_overview(conn: &Connection, end_day_key: &str) -> AppResult<We
 
     let prev_totals = stage_totals_in_range(conn, prev_start_ms, prev_end_ms)?;
     let mut prev_stage_app_ms: HashMap<(String, i64), i64> = HashMap::new();
+    let mut prev_app_ms: HashMap<i64, i64> = HashMap::new();
     {
         let prev_sessions = load_sessions_in_range(conn, prev_start_ms, prev_end_ms)?;
         for s in prev_sessions {
             if let Some(aid) = s.app_id {
                 if s.stage != "away" {
                     *prev_stage_app_ms.entry((s.stage, aid)).or_insert(0) += s.duration_ms;
+                    *prev_app_ms.entry(aid).or_insert(0) += s.duration_ms;
                 }
             }
         }
@@ -1864,20 +2567,37 @@ pub fn query_week_overview(conn: &Connection, end_day_key: &str) -> AppResult<We
         duration_ms: i64,
     }
     let mut app_meta: HashMap<i64, AppMeta> = HashMap::new();
+    let mut app_stage_ms: HashMap<i64, HashMap<String, i64>> = HashMap::new();
     let mut stage_app_ms: HashMap<(String, i64), i64> = HashMap::new();
     let mut edge_counts: HashMap<(i64, i64), (i64, bool)> = HashMap::new();
     let mut last_active_app: Option<(i64, String)> = None;
 
-    for s in &sessions {
-        add_to_totals(&mut totals, &s.stage, s.duration_ms);
-        if let Some(dt) = Local.timestamp_millis_opt(s.start_ms).earliest() {
-            let dk = dt.format("%Y-%m-%d").to_string();
-            if let Some(acc) = day_buckets.get_mut(&dk) {
-                add_to_totals(&mut acc.totals, &s.stage, s.duration_ms);
-                if s.stage != "away" {
-                    *acc.apps.entry(s.app_name.clone()).or_insert(0) += s.duration_ms;
+    // 并集消解周总计与每日分期/小时桶（P1-07 / P2-10）
+    let week_union_segs = resolve_stage_union_segments(
+        sessions.iter().map(|s| (s.start_ms, s.end_ms, s.stage.as_str())),
+    );
+    for (u_lo, u_hi, u_stage) in week_union_segs {
+        add_to_totals(&mut totals, u_stage, (u_hi - u_lo).max(0));
+        for (d_lo, d_hi) in split_across_local_midnights_unbounded(u_lo, u_hi) {
+            if let Some(dt) = Local.timestamp_millis_opt(d_lo).earliest() {
+                let dk = dt.format("%Y-%m-%d").to_string();
+                if let Some(acc) = day_buckets.get_mut(&dk) {
+                    add_to_totals(&mut acc.totals, u_stage, (d_hi - d_lo).max(0));
+                    distribute_session_to_hours(d_lo, d_hi, u_stage, &mut acc.hours);
                 }
-                distribute_session_to_hours(s.start_ms, s.end_ms, &s.stage, &mut acc.hours);
+            }
+        }
+    }
+
+    for s in &sessions {
+        if s.stage != "away" {
+            for (d_lo, d_hi) in split_across_local_midnights_unbounded(s.start_ms, s.end_ms) {
+                if let Some(dt) = Local.timestamp_millis_opt(d_lo).earliest() {
+                    let dk = dt.format("%Y-%m-%d").to_string();
+                    if let Some(acc) = day_buckets.get_mut(&dk) {
+                        *acc.apps.entry(s.app_name.clone()).or_insert(0) += (d_hi - d_lo).max(0);
+                    }
+                }
             }
         }
 
@@ -1891,6 +2611,11 @@ pub fn query_week_overview(conn: &Connection, end_day_key: &str) -> AppResult<We
                     duration_ms: 0,
                 });
                 m.duration_ms += s.duration_ms;
+                *app_stage_ms
+                    .entry(aid)
+                    .or_default()
+                    .entry(s.stage.clone())
+                    .or_insert(0) += s.duration_ms;
                 *stage_app_ms.entry((s.stage.clone(), aid)).or_insert(0) += s.duration_ms;
 
                 if let Some((prev_id, prev_stage)) = &last_active_app {
@@ -1912,6 +2637,11 @@ pub fn query_week_overview(conn: &Connection, end_day_key: &str) -> AppResult<We
                 }
                 last_active_app = Some((aid, s.stage.clone()));
             }
+        }
+    }
+    for (aid, m) in app_meta.iter_mut() {
+        if let Some(sm) = app_stage_ms.get(aid) {
+            m.stage = dominant_stage_from_map(sm, &m.stage);
         }
     }
 
@@ -2005,6 +2735,30 @@ pub fn query_week_overview(conn: &Connection, end_day_key: &str) -> AppResult<We
         }
     }
 
+    // 周榜 Top 应用（基于截断前的本期/上期全量应用累计，跨分期转移时长相同则 delta_ms == 0，B8 / P3-01）
+    let mut top_apps: Vec<WeekTopApp> = app_meta
+        .iter()
+        .filter(|(_, m)| m.duration_ms > 0)
+        .map(|(aid, m)| {
+            let prev = *prev_app_ms.get(aid).unwrap_or(&0);
+            WeekTopApp {
+                app_id: *aid,
+                display_name: m.display_name.clone(),
+                icon_rel_path: m.icon.clone(),
+                dominant_color: m.color.clone(),
+                stage: m.stage.clone(),
+                duration_ms: m.duration_ms,
+                delta_ms: m.duration_ms - prev,
+            }
+        })
+        .collect();
+    top_apps.sort_by(|a, b| {
+        b.duration_ms
+            .cmp(&a.duration_ms)
+            .then_with(|| a.app_id.cmp(&b.app_id))
+    });
+    top_apps.truncate(10);
+
     // Card 4: App Interaction Network (Top 10 apps + edges between them)
     let mut network_nodes: Vec<AppNetworkNode> = app_meta
         .iter()
@@ -2034,6 +2788,7 @@ pub fn query_week_overview(conn: &Connection, end_day_key: &str) -> AppResult<We
     network_edges.truncate(24);
 
     // Card 5: 3-Tier Sankey (Total -> Stage -> Top Apps)
+    let sankey_total_ms: i64 = stage_app_ms.values().copied().sum();
     let mut sankey_links: Vec<SankeyLink> = stage_app_ms
         .into_iter()
         .filter_map(|((stage, aid), ms)| {
@@ -2063,9 +2818,11 @@ pub fn query_week_overview(conn: &Connection, end_day_key: &str) -> AppResult<We
         heatmap,
         days,
         treemap,
+        top_apps,
         network_nodes,
         network_edges,
         sankey_links,
+        sankey_total_ms,
     })
 }
 
@@ -2091,34 +2848,91 @@ pub fn query_month_overview(conn: &Connection, year: i32, month: u32) -> AppResu
     let mut day_totals: HashMap<String, (StageTotals, HashMap<String, i64>)> = HashMap::new();
     let mut month_totals = StageTotals::default();
 
-    for s in &sessions {
-        add_to_totals(&mut month_totals, &s.stage, s.duration_ms);
-        if let Some(dt) = Local.timestamp_millis_opt(s.start_ms).earliest() {
-            let dk = dt.format("%Y-%m-%d").to_string();
-            let entry = day_totals
-                .entry(dk)
-                .or_insert_with(|| (StageTotals::default(), HashMap::new()));
-            add_to_totals(&mut entry.0, &s.stage, s.duration_ms);
-            if s.stage != "away" {
-                *entry.1.entry(s.app_name.clone()).or_insert(0) += s.duration_ms;
+    // 并集消解月总计与每日分期（P1-07 / P2-10）
+    let month_union_segs = resolve_stage_union_segments(
+        sessions.iter().map(|s| (s.start_ms, s.end_ms, s.stage.as_str())),
+    );
+    for (u_lo, u_hi, u_stage) in month_union_segs {
+        add_to_totals(&mut month_totals, u_stage, (u_hi - u_lo).max(0));
+        for (d_lo, d_hi) in split_across_local_midnights_unbounded(u_lo, u_hi) {
+            if let Some(dt) = Local.timestamp_millis_opt(d_lo).earliest() {
+                let dk = dt.format("%Y-%m-%d").to_string();
+                let entry = day_totals
+                    .entry(dk)
+                    .or_insert_with(|| (StageTotals::default(), HashMap::new()));
+                add_to_totals(&mut entry.0, u_stage, (d_hi - d_lo).max(0));
             }
         }
     }
 
-    // 按本地日期统计当月帧数
+    // 自然月按本地日期与按应用汇总帧数（P2-10：月报应用严格统计当前自然月，不再混用滚动 30 天）
     let mut day_frames: HashMap<String, i64> = HashMap::new();
+    let mut app_frames: HashMap<i64, i64> = HashMap::new();
     {
         let mut stmt = conn.prepare(
-            "SELECT ts_ms FROM sr_frames WHERE ts_ms >= ?1 AND ts_ms < ?2",
+            "SELECT ts_ms, app_id FROM sr_frames WHERE ts_ms >= ?1 AND ts_ms < ?2",
         )?;
-        let rows = stmt.query_map(params![m_start_ms, m_end_ms], |r| r.get::<_, i64>(0))?;
+        let rows = stmt.query_map(params![m_start_ms, m_end_ms], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?;
         for r in rows {
-            let ts = r?;
+            let (ts, aid) = r?;
+            *app_frames.entry(aid).or_insert(0) += 1;
             if let Some(dt) = Local.timestamp_millis_opt(ts).earliest() {
                 *day_frames.entry(dt.format("%Y-%m-%d").to_string()).or_insert(0) += 1;
             }
         }
     }
+
+    let mut app_map: HashMap<i64, TopAppEntry> = HashMap::new();
+    let mut app_stage_ms: HashMap<i64, HashMap<String, i64>> = HashMap::new();
+    for s in &sessions {
+        if s.stage != "away" {
+            for (d_lo, d_hi) in split_across_local_midnights_unbounded(s.start_ms, s.end_ms) {
+                if let Some(dt) = Local.timestamp_millis_opt(d_lo).earliest() {
+                    let dk = dt.format("%Y-%m-%d").to_string();
+                    let entry = day_totals
+                        .entry(dk)
+                        .or_insert_with(|| (StageTotals::default(), HashMap::new()));
+                    *entry.1.entry(s.app_name.clone()).or_insert(0) += (d_hi - d_lo).max(0);
+                }
+            }
+            if let Some(aid) = s.app_id {
+                let entry = app_map.entry(aid).or_insert_with(|| TopAppEntry {
+                    app_id: aid,
+                    exe_key: s.exe_key.clone(),
+                    display_name: s.app_name.clone(),
+                    icon_rel_path: s.app_icon.clone(),
+                    dominant_color: s.app_color.clone(),
+                    stage: s.stage.clone(),
+                    duration_ms: 0,
+                    share_pct: 0.0,
+                    keystrokes: 0,
+                    frame_count: *app_frames.get(&aid).unwrap_or(&0),
+                });
+                entry.duration_ms += s.duration_ms;
+                entry.keystrokes += s.keystrokes;
+                *app_stage_ms
+                    .entry(aid)
+                    .or_default()
+                    .entry(s.stage.clone())
+                    .or_insert(0) += s.duration_ms;
+            }
+        }
+    }
+
+    let denom = month_totals.active_ms.max(1) as f64;
+    let mut top_apps: Vec<TopAppEntry> = app_map
+        .into_values()
+        .map(|mut a| {
+            if let Some(sm) = app_stage_ms.get(&a.app_id) {
+                a.stage = dominant_stage_from_map(sm, &a.stage);
+            }
+            a.share_pct = ((a.duration_ms as f64 / denom) * 100.0).clamp(0.0, 100.0);
+            a
+        })
+        .collect();
+    top_apps.sort_by(|a, b| b.duration_ms.cmp(&a.duration_ms));
 
     let mut days = Vec::with_capacity(num_days as usize);
     let mut active_days = 0u32;
@@ -2170,7 +2984,16 @@ pub fn query_month_overview(conn: &Connection, year: i32, month: u32) -> AppResu
         best_day_key,
         best_day_ms,
         days,
+        top_apps,
     })
+}
+
+/// 轻量单日分期总计（仅供 `tracker_loop` 与 `live_tick` 使用，不扫描 `sr_frames` 全表体积，也不查询项目列表，P2-01）。
+pub fn query_day_stage_totals(conn: &Connection, day_key: &str) -> AppResult<(StageTotals, f64)> {
+    let (day_start_ms, day_end_ms) = local_day_bounds(day_key)?;
+    let totals = stage_totals_in_range(conn, day_start_ms, day_end_ms)?;
+    let focus_pct = calc_focus_pct(&totals);
+    Ok((totals, focus_pct))
 }
 
 /// 侧栏常驻摘要（Trace 风格 TODAY 占比条 + 项目树今日时长 + 待归类池计数）。
@@ -2249,6 +3072,15 @@ pub fn query_sidebar_summary(
 
 /// 应用墙汇总（今日 / 7日 / 30日 时长、帧数与 30 日热力微条）。
 pub fn query_apps_summary(conn: &Connection, day_key: &str) -> AppResult<Vec<AppCardSummary>> {
+    query_apps_summary_filtered(conn, day_key, None)
+}
+
+/// 可选按单个 `app_id` 窄化的应用汇总（供单应用详情复用，避免每次查看单应用详情触发全库 `GROUP BY app_id` 聚合，Item 3）。
+fn query_apps_summary_filtered(
+    conn: &Connection,
+    day_key: &str,
+    only_app_id: Option<i64>,
+) -> AppResult<Vec<AppCardSummary>> {
     let target_date = parse_day_key(day_key)?;
     let start_30 = target_date - Duration::days(29);
     let start_7 = target_date - Duration::days(6);
@@ -2257,16 +3089,31 @@ pub fn query_apps_summary(conn: &Connection, day_key: &str) -> AppResult<Vec<App
     let (w_start, _) = local_day_bounds(&start_7.format("%Y-%m-%d").to_string())?;
     let (m_start, _) = local_day_bounds(&start_30.format("%Y-%m-%d").to_string())?;
 
-    let mut apps_stmt = conn.prepare(
-        "SELECT id, exe_key, display_name, exe_path, icon_rel_path, dominant_color,
-                default_stage, privacy_mode, custom_enabled, custom_interval_s,
-                custom_target_kb, updated_at
-         FROM sr_apps ORDER BY updated_at DESC",
-    )?;
-    let apps: Vec<SrApp> = apps_stmt
-        .query_map([], row_to_app)?
-        .filter_map(Result::ok)
-        .collect();
+    let apps: Vec<SrApp> = if let Some(aid) = only_app_id {
+        let mut apps_stmt = conn.prepare(
+            "SELECT id, exe_key, display_name, exe_path, icon_rel_path, dominant_color,
+                    default_stage, privacy_mode, custom_enabled, custom_interval_s,
+                    custom_target_kb, updated_at
+             FROM sr_apps WHERE id = ?1",
+        )?;
+        let out = apps_stmt
+            .query_map([aid], row_to_app)?
+            .filter_map(Result::ok)
+            .collect();
+        out
+    } else {
+        let mut apps_stmt = conn.prepare(
+            "SELECT id, exe_key, display_name, exe_path, icon_rel_path, dominant_color,
+                    default_stage, privacy_mode, custom_enabled, custom_interval_s,
+                    custom_target_kb, updated_at
+             FROM sr_apps ORDER BY updated_at DESC",
+        )?;
+        let out = apps_stmt
+            .query_map([], row_to_app)?
+            .filter_map(Result::ok)
+            .collect();
+        out
+    };
 
     if apps.is_empty() {
         return Ok(Vec::new());
@@ -2285,20 +3132,12 @@ pub fn query_apps_summary(conn: &Connection, day_key: &str) -> AppResult<Vec<App
     let mut per_app_hours: HashMap<i64, [i64; 12]> = HashMap::new(); // 每 2 小时一档
 
     {
-        let mut stmt = conn.prepare(
-            "SELECT app_id, start_ms, end_ms FROM sr_sessions
-             WHERE app_id IS NOT NULL AND stage != 'away' AND end_ms > ?1 AND start_ms < ?2",
-        )?;
-        let rows = stmt.query_map(params![m_start, t_end], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
-        })?;
-        for r in rows {
-            let (aid, s, e) = r?;
+        let mut accum_session = |aid: i64, s: i64, e: i64| {
             let cs = s.max(m_start);
             let ce = e.min(t_end);
             let dur = (ce - cs).max(0);
             if dur <= 0 {
-                continue;
+                return;
             }
             *per_app_month.entry(aid).or_insert(0) += dur;
             if ce > w_start {
@@ -2317,6 +3156,31 @@ pub fn query_apps_summary(conn: &Connection, day_key: &str) -> AppResult<Vec<App
                 let arr = per_app_hours.entry(aid).or_insert([0; 12]);
                 arr[slot] += dur;
             }
+        };
+        if let Some(aid) = only_app_id {
+            let mut stmt = conn.prepare(
+                "SELECT app_id, start_ms, end_ms FROM sr_sessions
+                 WHERE app_id = ?1 AND stage != 'away' AND end_ms > ?2 AND start_ms < ?3",
+            )?;
+            let rows = stmt.query_map(params![aid, m_start, t_end], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            })?;
+            for r in rows {
+                let (a, s, e) = r?;
+                accum_session(a, s, e);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT app_id, start_ms, end_ms FROM sr_sessions
+                 WHERE app_id IS NOT NULL AND stage != 'away' AND end_ms > ?1 AND start_ms < ?2",
+            )?;
+            let rows = stmt.query_map(params![m_start, t_end], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            })?;
+            for r in rows {
+                let (a, s, e) = r?;
+                accum_session(a, s, e);
+            }
         }
     }
 
@@ -2324,14 +3188,7 @@ pub fn query_apps_summary(conn: &Connection, day_key: &str) -> AppResult<Vec<App
     let mut f_week: HashMap<i64, i64> = HashMap::new();
     let mut f_month: HashMap<i64, i64> = HashMap::new();
     {
-        let mut stmt = conn.prepare(
-            "SELECT app_id, ts_ms FROM sr_frames WHERE ts_ms >= ?1 AND ts_ms < ?2",
-        )?;
-        let rows = stmt.query_map(params![m_start, t_end], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-        })?;
-        for r in rows {
-            let (aid, ts) = r?;
+        let mut accum_frame = |aid: i64, ts: i64| {
             *f_month.entry(aid).or_insert(0) += 1;
             if ts >= w_start {
                 *f_week.entry(aid).or_insert(0) += 1;
@@ -2348,31 +3205,42 @@ pub fn query_apps_summary(conn: &Connection, day_key: &str) -> AppResult<Vec<App
                     }
                 }
             }
+        };
+        if let Some(aid) = only_app_id {
+            let mut stmt = conn.prepare(
+                "SELECT app_id, ts_ms FROM sr_frames WHERE app_id = ?1 AND ts_ms >= ?2 AND ts_ms < ?3",
+            )?;
+            let rows = stmt.query_map(params![aid, m_start, t_end], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for r in rows {
+                let (a, ts) = r?;
+                accum_frame(a, ts);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT app_id, ts_ms FROM sr_frames WHERE ts_ms >= ?1 AND ts_ms < ?2",
+            )?;
+            let rows = stmt.query_map(params![m_start, t_end], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for r in rows {
+                let (a, ts) = r?;
+                accum_frame(a, ts);
+            }
         }
     }
 
-    // 全量帧数、磁盘占用与最近一帧缩略图（单次聚合扫描，SQLite 保证 MAX(ts_ms) 裸列取对应行 rel_path）
+    // 帧数、磁盘占用与最近一帧缩略图（单应用详情时走 `idx_sr_frames_app_ts` 仅扫该应用，绝不扫全库，Item 3）
     let mut f_total: HashMap<i64, i64> = HashMap::new();
     let mut f_bytes: HashMap<i64, i64> = HashMap::new();
     let mut f_latest_ts: HashMap<i64, i64> = HashMap::new();
     let mut f_latest_path: HashMap<i64, String> = HashMap::new();
     {
-        let mut stmt = conn.prepare(
-            "SELECT app_id, COUNT(*), COALESCE(SUM(bytes), 0), MAX(ts_ms), rel_path
-             FROM sr_frames
-             GROUP BY app_id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, Option<String>>(4)?,
-            ))
-        })?;
-        for r in rows {
-            let (aid, cnt, bytes, max_ts, rel_path) = r?;
+        let mut record_frame_agg = |aid: i64, cnt: i64, bytes: i64, max_ts: i64, rel_path: Option<String>| {
+            if cnt <= 0 {
+                return;
+            }
             f_total.insert(aid, cnt);
             f_bytes.insert(aid, bytes);
             f_latest_ts.insert(aid, max_ts);
@@ -2381,25 +3249,80 @@ pub fn query_apps_summary(conn: &Connection, day_key: &str) -> AppResult<Vec<App
                     f_latest_path.insert(aid, p);
                 }
             }
+        };
+        if let Some(aid) = only_app_id {
+            let mut stmt = conn.prepare(
+                "SELECT app_id, COUNT(*), COALESCE(SUM(bytes), 0), COALESCE(MAX(ts_ms), 0), rel_path
+                 FROM sr_frames
+                 WHERE app_id = ?1",
+            )?;
+            let rows = stmt.query_map([aid], |r| {
+                Ok((
+                    r.get::<_, Option<i64>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })?;
+            for r in rows {
+                let (opt_aid, cnt, bytes, max_ts, rel_path) = r?;
+                if let Some(a) = opt_aid {
+                    record_frame_agg(a, cnt, bytes, max_ts, rel_path);
+                }
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT app_id, COUNT(*), COALESCE(SUM(bytes), 0), MAX(ts_ms), rel_path
+                 FROM sr_frames
+                 GROUP BY app_id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })?;
+            for r in rows {
+                let (a, cnt, bytes, max_ts, rel_path) = r?;
+                record_frame_agg(a, cnt, bytes, max_ts, rel_path);
+            }
         }
     }
 
     // 最近一次真实会话结束时间（与最新截帧时间取较大值，避免编辑设置误改「最近」排序）
     let mut per_app_last_session: HashMap<i64, i64> = HashMap::new();
     {
-        let mut stmt = conn.prepare(
-            "SELECT app_id, MAX(end_ms)
-             FROM sr_sessions
-             WHERE app_id IS NOT NULL AND stage != 'away'
-             GROUP BY app_id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
-        })?;
-        for r in rows {
-            let (aid, max_end) = r?;
+        if let Some(aid) = only_app_id {
+            let max_end: Option<i64> = conn
+                .query_row(
+                    "SELECT MAX(end_ms) FROM sr_sessions WHERE app_id = ?1 AND stage != 'away'",
+                    [aid],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
             if let Some(ts) = max_end {
                 per_app_last_session.insert(aid, ts);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT app_id, MAX(end_ms)
+                 FROM sr_sessions
+                 WHERE app_id IS NOT NULL AND stage != 'away'
+                 GROUP BY app_id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+            })?;
+            for r in rows {
+                let (aid, max_end) = r?;
+                if let Some(ts) = max_end {
+                    per_app_last_session.insert(aid, ts);
+                }
             }
         }
     }
@@ -2477,6 +3400,69 @@ pub struct SrFrameItem {
     pub kpm: i64,
     #[serde(default)]
     pub starred: bool,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default = "default_ocr_engine")]
+    pub ocr_engine: String,
+    #[serde(default)]
+    pub ocr_confidence: Option<f64>,
+    #[serde(default)]
+    pub ocr_degraded: bool,
+    #[serde(default)]
+    pub ocr_upgraded_at: Option<i64>,
+}
+
+fn default_ocr_engine() -> String {
+    "system".into()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DayFrameAppSummary {
+    pub app_id: i64,
+    pub exe_key: String,
+    pub display_name: String,
+    pub icon_rel_path: Option<String>,
+    pub dominant_color: Option<String>,
+    pub frame_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DayFrameHourSeg {
+    pub app_id: i64,
+    pub app_name: String,
+    pub color: Option<String>,
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DayFrameHourBucket {
+    pub hour: u32,
+    pub count: i64,
+    pub segments: Vec<DayFrameHourSeg>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DayFramesSnapshot {
+    pub day_key: String,
+    pub total_count: i64,
+    pub starred_count: i64,
+    pub noted_count: i64,
+    pub total_bytes: i64,
+    pub first_ts_ms: Option<i64>,
+    pub last_ts_ms: Option<i64>,
+    pub apps: Vec<DayFrameAppSummary>,
+    pub hours: Vec<DayFrameHourBucket>,
+    pub frames: Vec<SrFrameItem>,
+    /// 当前筛选条件（日期 + 应用 + filter）下实际命中的总帧数，供真正分页判断（P2-07）
+    #[serde(default)]
+    pub matched_count: i64,
+    /// 当前页之后是否还有更多帧可翻页加载（P2-07）
+    #[serde(default)]
+    pub has_more: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2502,6 +3488,12 @@ pub struct AppDetailReport {
     pub week_frames: i64,
     pub month_ms: i64,
     pub month_frames: i64,
+    /// 该应用历史累计总帧数（含 30 天之前，用于避免仅有早期历史帧时误禁用删除按钮，P2-07）
+    #[serde(default)]
+    pub total_frames: i64,
+    /// 当前所选时间范围内的实际总帧数（当大于 frames.len()=600 时供前端明确提示抽样/上限，P2-07）
+    #[serde(default)]
+    pub range_total_frames: i64,
     pub active_days_30: i64,
     pub daily_avg_ms: i64,
     pub peak_window: Option<String>,
@@ -2549,6 +3541,10 @@ pub struct AskMemoryReply {
     pub matched_frames: Vec<SrFrameItem>,
     pub matched_sessions: Vec<SrSessionItem>,
     pub mode: String,
+    #[serde(default)]
+    pub total_frames: i64,
+    #[serde(default)]
+    pub ambient_frames: Vec<SrFrameItem>,
 }
 
 pub struct InsertFrameParams<'a> {
@@ -2569,11 +3565,23 @@ pub struct InsertFrameParams<'a> {
 }
 
 pub fn insert_frame(conn: &Connection, p: &InsertFrameParams<'_>) -> AppResult<i64> {
-    conn.execute(
+    insert_frame_with_ocr(conn, p, "system", None, false)
+}
+
+pub fn insert_frame_with_ocr(
+    conn: &Connection,
+    p: &InsertFrameParams<'_>,
+    ocr_engine: &str,
+    ocr_confidence: Option<f64>,
+    ocr_degraded: bool,
+) -> AppResult<i64> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "INSERT INTO sr_frames (
            ts_ms, session_id, app_id, title_id, rel_path, width, height, bytes,
-           dhash_hex, ocr_text, ocr_blocks_json, redactions_json, kpm
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+           dhash_hex, ocr_text, ocr_blocks_json, redactions_json, kpm,
+           ocr_engine, ocr_confidence, ocr_degraded
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             p.ts_ms,
             p.session_id,
@@ -2587,69 +3595,275 @@ pub fn insert_frame(conn: &Connection, p: &InsertFrameParams<'_>) -> AppResult<i
             p.ocr_text,
             p.ocr_blocks_json,
             p.redactions_json,
-            p.kpm
+            p.kpm,
+            ocr_engine,
+            ocr_confidence,
+            if ocr_degraded { 1i64 } else { 0i64 }
         ],
     )?;
-    let id = conn.last_insert_rowid();
+    let id = tx.last_insert_rowid();
     let index_text = format!("{} {}", p.fts_extra, p.ocr_text);
-    fts_upsert(conn, "sr_frames_fts", id, &index_text)?;
+    fts_upsert(&tx, "sr_frames_fts", id, &index_text)?;
+    tx.commit()?;
     Ok(id)
 }
 
-/// 按空间配额与保留天数 FIFO 淘汰最旧帧（先删 SQLite + FTS5，返回待删磁盘路径列表在锁外清理）。
-pub fn prune_frames_by_quota_and_age(
+/// 异步/手动重新识别单帧后回写 OCR 文本、引擎标识、可信度与 FTS5 全文索引（单事务提交，杜绝帧与索引分裂）。
+pub fn update_frame_ocr(
     conn: &Connection,
-    quota_bytes: i64,
-    retention_days: u32,
-) -> AppResult<Vec<String>> {
-    let mut to_delete: Vec<(i64, String)> = Vec::new();
-
-    if retention_days > 0 {
-        let cutoff = now_ms() - i64::from(retention_days) * 86_400_000;
-        let mut stmt = conn.prepare(
-            "SELECT id, rel_path FROM sr_frames WHERE ts_ms < ?1 AND starred = 0 ORDER BY ts_ms ASC LIMIT 400",
-        )?;
-        let rows = stmt.query_map([cutoff], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-        for r in rows {
-            to_delete.push(r?);
-        }
+    frame_id: i64,
+    ocr_text: &str,
+    ocr_engine: &str,
+    ocr_confidence: Option<f64>,
+    ocr_degraded: bool,
+    upgraded_at: Option<i64>,
+) -> AppResult<Option<SrFrameItem>> {
+    let tx = conn.unchecked_transaction()?;
+    let changed = tx.execute(
+        "UPDATE sr_frames
+         SET ocr_text = ?1,
+             ocr_engine = ?2,
+             ocr_confidence = ?3,
+             ocr_degraded = ?4,
+             ocr_upgraded_at = COALESCE(?5, ocr_upgraded_at)
+         WHERE id = ?6",
+        params![
+            ocr_text,
+            ocr_engine,
+            ocr_confidence,
+            if ocr_degraded { 1i64 } else { 0i64 },
+            upgraded_at,
+            frame_id
+        ],
+    )?;
+    if changed == 0 {
+        return Ok(None);
     }
+    let frame = get_frame_by_id(&tx, frame_id)?;
+    if let Some(ref f) = frame {
+        let index_text = format!(
+            "{} {} {}\n{}\n{}",
+            f.app_name,
+            f.subwindow_name,
+            f.domain.as_deref().unwrap_or(""),
+            f.ocr_text,
+            f.note,
+        );
+        fts_upsert(&tx, "sr_frames_fts", frame_id, &index_text)?;
+    }
+    tx.commit()?;
+    Ok(frame)
+}
 
-    if quota_bytes > 0 {
-        let total_bytes: i64 =
-            conn.query_row("SELECT COALESCE(SUM(bytes), 0) FROM sr_frames", [], |r| r.get(0))?;
-        if total_bytes > quota_bytes {
-            let mut excess = total_bytes - quota_bytes;
-            let mut stmt = conn.prepare(
-                "SELECT id, rel_path, bytes FROM sr_frames WHERE starred = 0 ORDER BY ts_ms ASC LIMIT 600",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-            })?;
-            for r in rows {
-                let (id, path, bytes) = r?;
-                if excess <= 0 {
-                    break;
-                }
-                if !to_delete.iter().any(|(x, _)| *x == id) {
-                    to_delete.push((id, path));
-                }
-                excess -= bytes.max(1);
+/// 迁移重建 `sr_frames_fts` 后补回存量帧的全文索引（包含 OCR 文字、备注、应用与窗口标题）。
+pub fn rebuild_frames_fts(conn: &Connection) -> AppResult<()> {
+    let mut stmt = conn.prepare(
+        "SELECT f.id, f.ocr_text, COALESCE(f.note, ''), a.display_name,
+                COALESCE(t.subwindow_name, ''), COALESCE(t.domain, '')
+         FROM sr_frames f
+         JOIN sr_apps a ON a.id = f.app_id
+         LEFT JOIN sr_title_dict t ON t.id = f.title_id",
+    )?;
+    let rows: Vec<(i64, String)> = stmt
+        .query_map([], |r| {
+            let id: i64 = r.get(0)?;
+            let ocr: String = r.get(1)?;
+            let note: String = r.get(2)?;
+            let app: String = r.get(3)?;
+            let sub: String = r.get(4)?;
+            let dom: String = r.get(5)?;
+            Ok((id, format!("{app} {sub} {dom}\n{ocr}\n{note}")))
+        })?
+        .filter_map(Result::ok)
+        .collect();
+    for (id, text) in rows {
+        fts_upsert(conn, "sr_frames_fts", id, &text)?;
+    }
+    Ok(())
+}
+
+/// 更新单帧个人备注并同步到 FTS5 全文索引（单事务提交，支持在 ⌘K 搜索与时间线「有备注」筛选）。
+pub fn update_frame_note(conn: &Connection, frame_id: i64, note: &str) -> AppResult<bool> {
+    let tx = conn.unchecked_transaction()?;
+    let trimmed = note.trim();
+    let changed = tx.execute(
+        "UPDATE sr_frames SET note = ?1 WHERE id = ?2",
+        params![trimmed, frame_id],
+    )?;
+    if changed == 0 {
+        return Ok(false);
+    }
+    if let Some(frame) = get_frame_by_id(&tx, frame_id)? {
+        let index_text = format!(
+            "{} {} {}\n{}\n{}",
+            frame.app_name,
+            frame.subwindow_name,
+            frame.domain.as_deref().unwrap_or(""),
+            frame.ocr_text,
+            frame.note,
+        );
+        fts_upsert(&tx, "sr_frames_fts", frame_id, &index_text)?;
+    }
+    tx.commit()?;
+    Ok(true)
+}
+
+/// 全屏视觉时间线分页查询（P2-07）：支持任意 `offset` 翻页（如 3001 帧首尾完全可达），使用 `(ts_ms, id)` 确定性排序。
+pub fn query_day_frames_page(
+    conn: &Connection,
+    day_key: &str,
+    app_id: Option<i64>,
+    filter: &str,
+    newest_first: bool,
+    limit: i64,
+    offset: i64,
+) -> AppResult<DayFramesSnapshot> {
+    let (day_start, day_end) = local_day_bounds(day_key)?;
+    let lim = limit.clamp(1, 3000);
+    let off = offset.max(0);
+    let order = if newest_first { "DESC" } else { "ASC" };
+
+    // 1. 拉取当日全部帧的轻量元数据（用于准确统计 24h 应用色堆叠柱、应用下拉与三态计数）
+    let mut meta_stmt = conn.prepare(
+        "SELECT f.ts_ms, f.app_id, a.exe_key, a.display_name, a.icon_rel_path, a.dominant_color,
+                f.bytes, COALESCE(f.starred, 0), COALESCE(f.note, '')
+         FROM sr_frames f
+         JOIN sr_apps a ON a.id = f.app_id
+         WHERE f.ts_ms >= ?1 AND f.ts_ms < ?2
+         ORDER BY f.ts_ms ASC",
+    )?;
+    let meta_rows = meta_stmt.query_map(params![day_start, day_end], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, i64>(6)?,
+            r.get::<_, i64>(7)? != 0,
+            r.get::<_, String>(8)?,
+        ))
+    })?;
+
+    let mut app_map: HashMap<i64, DayFrameAppSummary> = HashMap::new();
+    let mut hour_counts: Vec<HashMap<i64, (String, Option<String>, i64)>> =
+        (0..24).map(|_| HashMap::new()).collect();
+    let mut total_count = 0i64;
+    let mut starred_count = 0i64;
+    let mut noted_count = 0i64;
+    let mut total_bytes = 0i64;
+    let mut first_ts_ms: Option<i64> = None;
+    let mut last_ts_ms: Option<i64> = None;
+
+    for r in meta_rows {
+        let (ts, aid, exe_key, name, icon, color, bytes, starred, note) = r?;
+        let entry = app_map.entry(aid).or_insert_with(|| DayFrameAppSummary {
+            app_id: aid,
+            exe_key,
+            display_name: name.clone(),
+            icon_rel_path: icon,
+            dominant_color: color.clone(),
+            frame_count: 0,
+        });
+        entry.frame_count += 1;
+
+        let matches_app = app_id.map(|target| target == aid).unwrap_or(true);
+        if matches_app {
+            total_count += 1;
+            if starred {
+                starred_count += 1;
+            }
+            if !note.trim().is_empty() {
+                noted_count += 1;
+            }
+            total_bytes += bytes;
+            if first_ts_ms.is_none() {
+                first_ts_ms = Some(ts);
+            }
+            last_ts_ms = Some(ts);
+
+            if let Some(dt) = Local.timestamp_millis_opt(ts).earliest() {
+                let h = dt.hour().min(23) as usize;
+                let seg = hour_counts[h]
+                    .entry(aid)
+                    .or_insert_with(|| (name, color, 0));
+                seg.2 += 1;
             }
         }
     }
 
-    if to_delete.is_empty() {
-        return Ok(Vec::new());
-    }
+    let mut apps: Vec<DayFrameAppSummary> = app_map.into_values().collect();
+    apps.sort_by(|a, b| b.frame_count.cmp(&a.frame_count).then(a.display_name.cmp(&b.display_name)));
 
-    let mut rels = Vec::with_capacity(to_delete.len());
-    for (id, rel) in to_delete {
-        let _ = fts_delete(conn, "sr_frames_fts", id);
-        conn.execute("DELETE FROM sr_frames WHERE id = ?1", [id])?;
-        rels.push(rel);
+    let hours: Vec<DayFrameHourBucket> = hour_counts
+        .into_iter()
+        .enumerate()
+        .map(|(h, map)| {
+            let mut segs: Vec<DayFrameHourSeg> = map
+                .into_iter()
+                .map(|(aid, (name, color, count))| DayFrameHourSeg {
+                    app_id: aid,
+                    app_name: name,
+                    color,
+                    count,
+                })
+                .collect();
+            segs.sort_by(|a, b| b.count.cmp(&a.count));
+            let count = segs.iter().map(|s| s.count).sum();
+            DayFrameHourBucket {
+                hour: h as u32,
+                count,
+                segments: segs,
+            }
+        })
+        .collect();
+
+    // 2. 按筛选条件查询实际帧记录（使用 ts_ms + id 双键稳定排序，支持任意 offset 翻页，P2-07）
+    let filter_norm = filter.trim().to_ascii_lowercase();
+    let (filter_clause, matched_count) = match filter_norm.as_str() {
+        "starred" => ("AND COALESCE(f.starred, 0) <> 0", starred_count),
+        "noted" => ("AND TRIM(COALESCE(f.note, '')) <> ''", noted_count),
+        _ => ("", total_count),
+    };
+    let sql = format!(
+        "SELECT f.id, f.ts_ms, f.session_id, f.app_id,
+                a.exe_key, a.display_name, a.icon_rel_path, a.dominant_color,
+                COALESCE(t.subwindow_name, ''), t.domain,
+                f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
+                COALESCE(f.starred, 0), COALESCE(f.note, ''),
+                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
+         FROM sr_frames f
+         JOIN sr_apps a ON a.id = f.app_id
+         LEFT JOIN sr_title_dict t ON t.id = f.title_id
+         WHERE f.ts_ms >= ?1 AND f.ts_ms < ?2
+           AND (?3 IS NULL OR f.app_id = ?3)
+           {filter_clause}
+         ORDER BY f.ts_ms {order}, f.id {order}
+         LIMIT ?4 OFFSET ?5"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![day_start, day_end, app_id, lim, off], row_to_frame)?;
+    let mut frames = Vec::new();
+    for r in rows {
+        frames.push(r?);
     }
-    Ok(rels)
+    let has_more = off.saturating_add(frames.len() as i64) < matched_count;
+
+    Ok(DayFramesSnapshot {
+        day_key: day_key.to_string(),
+        total_count,
+        starred_count,
+        noted_count,
+        total_bytes,
+        first_ts_ms,
+        last_ts_ms,
+        apps,
+        hours,
+        frames,
+        matched_count,
+        has_more,
+    })
 }
 
 fn row_to_frame(r: &rusqlite::Row<'_>) -> rusqlite::Result<SrFrameItem> {
@@ -2672,6 +3886,11 @@ fn row_to_frame(r: &rusqlite::Row<'_>) -> rusqlite::Result<SrFrameItem> {
         redactions_json: r.get(15)?,
         kpm: r.get(16)?,
         starred: r.get::<_, i64>(17).unwrap_or(0) != 0,
+        note: r.get::<_, String>(18).unwrap_or_default(),
+        ocr_engine: r.get::<_, String>(19).unwrap_or_else(|_| "system".into()),
+        ocr_confidence: r.get::<_, Option<f64>>(20).unwrap_or(None),
+        ocr_degraded: r.get::<_, i64>(21).unwrap_or(0) != 0,
+        ocr_upgraded_at: r.get::<_, Option<i64>>(22).unwrap_or(None),
     })
 }
 
@@ -2682,7 +3901,8 @@ pub fn get_frame_by_id(conn: &Connection, frame_id: i64) -> AppResult<Option<SrF
                     a.exe_key, a.display_name, a.icon_rel_path, a.dominant_color,
                     COALESCE(t.subwindow_name, ''), t.domain,
                     f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
-                    COALESCE(f.starred, 0)
+                    COALESCE(f.starred, 0), COALESCE(f.note, ''),
+                    COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
              FROM sr_frames f
              JOIN sr_apps a ON a.id = f.app_id
              LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -2702,8 +3922,70 @@ pub fn search_frames_fts(
     starred_only: bool,
     limit: i64,
 ) -> AppResult<Vec<SrFrameItem>> {
-    let lim = limit.clamp(1, 200);
-    let star_flag: i64 = if starred_only { 1 } else { 0 };
+    search_frames_fts_inner(conn, query, app_id, day_key, starred_only, limit, false)
+}
+
+/// 仅供 AI 助手与 MCP 外部工具调用：强制过滤已排除/仅计时应用（`privacy_mode = 'capture'`）。
+pub fn search_frames_fts_capture_only(
+    conn: &Connection,
+    query: &str,
+    app_id: Option<i64>,
+    day_key: Option<&str>,
+    starred_only: bool,
+    limit: i64,
+) -> AppResult<Vec<SrFrameItem>> {
+    search_frames_fts_inner(conn, query, app_id, day_key, starred_only, limit, true)
+}
+
+/// 仅供 AI 助手使用：严格限定 `[start_ms, end_ms)` 毫秒时间范围执行 FTS5 检索（支持精确 AND 与宽松 OR 降级，P1-13）。
+pub fn search_frames_fts_in_range_capture_only(
+    conn: &Connection,
+    query: &str,
+    app_id: Option<i64>,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+    starred_only: bool,
+    limit: i64,
+) -> AppResult<Vec<SrFrameItem>> {
+    let strict = search_frames_fts_bounds(
+        conn,
+        tokenize::match_query(query),
+        app_id,
+        start_ms,
+        end_ms,
+        starred_only,
+        limit,
+        true,
+        false,
+    )?;
+    if !strict.is_empty() {
+        return Ok(strict);
+    }
+    if let Some(or_expr) = tokenize::match_query_relaxed_or(query) {
+        return search_frames_fts_bounds(
+            conn,
+            Some(or_expr),
+            app_id,
+            start_ms,
+            end_ms,
+            starred_only,
+            limit,
+            true,
+            true,
+        );
+    }
+    Ok(Vec::new())
+}
+
+fn search_frames_fts_inner(
+    conn: &Connection,
+    query: &str,
+    app_id: Option<i64>,
+    day_key: Option<&str>,
+    starred_only: bool,
+    limit: i64,
+    capture_only: bool,
+) -> AppResult<Vec<SrFrameItem>> {
     let (day_lo, day_hi) = match day_key.map(str::trim).filter(|s| !s.is_empty()) {
         Some(dk) => {
             let (s, e) = local_day_bounds(dk)?;
@@ -2711,14 +3993,52 @@ pub fn search_frames_fts(
         }
         None => (None, None),
     };
+    search_frames_fts_bounds(
+        conn,
+        tokenize::match_query(query),
+        app_id,
+        day_lo,
+        day_hi,
+        starred_only,
+        limit,
+        capture_only,
+        false,
+    )
+}
 
-    if let Some(fts_expr) = tokenize::match_query(query) {
-        let mut stmt = conn.prepare(
+#[allow(clippy::too_many_arguments)]
+fn search_frames_fts_bounds(
+    conn: &Connection,
+    fts_expr_opt: Option<String>,
+    app_id: Option<i64>,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+    starred_only: bool,
+    limit: i64,
+    capture_only: bool,
+    rank_by_bm25: bool,
+) -> AppResult<Vec<SrFrameItem>> {
+    let lim = limit.clamp(1, 200);
+    let star_flag: i64 = if starred_only { 1 } else { 0 };
+    let cap_clause = if capture_only {
+        "AND a.privacy_mode = 'capture'"
+    } else {
+        ""
+    };
+    let order_clause = if rank_by_bm25 {
+        "ORDER BY bm25(sr_frames_fts) ASC, f.ts_ms DESC"
+    } else {
+        "ORDER BY f.ts_ms DESC"
+    };
+
+    if let Some(fts_expr) = fts_expr_opt {
+        let sql = format!(
             "SELECT f.id, f.ts_ms, f.session_id, f.app_id,
                     a.exe_key, a.display_name, a.icon_rel_path, a.dominant_color,
                     COALESCE(t.subwindow_name, ''), t.domain,
                     f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
-                    COALESCE(f.starred, 0)
+                    COALESCE(f.starred, 0), COALESCE(f.note, ''),
+                    COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
              FROM sr_frames_fts
              JOIN sr_frames f ON f.id = sr_frames_fts.rowid
              JOIN sr_apps a ON a.id = f.app_id
@@ -2728,11 +4048,13 @@ pub fn search_frames_fts(
                AND (?3 IS NULL OR f.ts_ms >= ?3)
                AND (?4 IS NULL OR f.ts_ms < ?4)
                AND (?5 = 0 OR COALESCE(f.starred, 0) <> 0)
-             ORDER BY f.ts_ms DESC
-             LIMIT ?6",
-        )?;
+               {cap_clause}
+             {order_clause}
+             LIMIT ?6"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(
-            params![fts_expr, app_id, day_lo, day_hi, star_flag, lim],
+            params![fts_expr, app_id, start_ms, end_ms, star_flag, lim],
             row_to_frame,
         )?;
         let mut out = Vec::new();
@@ -2742,12 +4064,13 @@ pub fn search_frames_fts(
         return Ok(out);
     }
 
-    let mut stmt = conn.prepare(
+    let sql = format!(
         "SELECT f.id, f.ts_ms, f.session_id, f.app_id,
                 a.exe_key, a.display_name, a.icon_rel_path, a.dominant_color,
                 COALESCE(t.subwindow_name, ''), t.domain,
                 f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
-                COALESCE(f.starred, 0)
+                COALESCE(f.starred, 0), COALESCE(f.note, ''),
+                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
          FROM sr_frames f
          JOIN sr_apps a ON a.id = f.app_id
          LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -2755,13 +4078,92 @@ pub fn search_frames_fts(
            AND (?2 IS NULL OR f.ts_ms >= ?2)
            AND (?3 IS NULL OR f.ts_ms < ?3)
            AND (?4 = 0 OR COALESCE(f.starred, 0) <> 0)
+           {cap_clause}
          ORDER BY f.ts_ms DESC
-         LIMIT ?5",
-    )?;
-    let rows = stmt.query_map(params![app_id, day_lo, day_hi, star_flag, lim], row_to_frame)?;
+         LIMIT ?5"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![app_id, start_ms, end_ms, star_flag, lim], row_to_frame)?;
     let mut out = Vec::new();
     for r in rows {
         out.push(r?);
+    }
+    Ok(out)
+}
+
+/// 在区间 `[0, total)` 上均匀采样最多 `max_count` 个严格递增下标（保证首尾帧必含，P2-07）。
+pub fn evenly_sample_indices(total: usize, max_count: usize) -> Vec<usize> {
+    if total == 0 || max_count == 0 {
+        return Vec::new();
+    }
+    if total <= max_count {
+        return (0..total).collect();
+    }
+    if max_count == 1 {
+        return vec![0];
+    }
+    let mut out = Vec::with_capacity(max_count);
+    for i in 0..max_count {
+        let idx = (i * (total - 1)) / (max_count - 1);
+        if out.last().copied() != Some(idx) {
+            out.push(idx);
+        }
+    }
+    if out.last().copied() != Some(total - 1) {
+        out.push(total - 1);
+    }
+    out
+}
+
+/// 按时间范围均匀采样视觉回溯帧（升序，超出 `max_frames` 时覆盖整段首尾而非截断前段，P2-07）。
+pub fn list_frames_in_range_sampled(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+    app_id: Option<i64>,
+    max_frames: usize,
+) -> AppResult<Vec<SrFrameItem>> {
+    let cap = max_frames.clamp(1, 2000);
+    let mut id_stmt = conn.prepare(
+        "SELECT id FROM sr_frames
+         WHERE ts_ms >= ?1 AND ts_ms < ?2
+           AND (?3 IS NULL OR app_id = ?3)
+         ORDER BY ts_ms ASC, id ASC",
+    )?;
+    let all_ids: Vec<i64> = id_stmt
+        .query_map(params![start_ms, end_ms, app_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if all_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    if all_ids.len() <= cap {
+        return list_frames_in_range(conn, start_ms, end_ms, app_id, cap as i64);
+    }
+    let picked_ids: Vec<i64> = evenly_sample_indices(all_ids.len(), cap)
+        .into_iter()
+        .map(|i| all_ids[i])
+        .collect();
+    let mut out = Vec::with_capacity(picked_ids.len());
+    for chunk in picked_ids.chunks(200) {
+        let placeholders = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "SELECT f.id, f.ts_ms, f.session_id, f.app_id,
+                    a.exe_key, a.display_name, a.icon_rel_path, a.dominant_color,
+                    COALESCE(t.subwindow_name, ''), t.domain,
+                    f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
+                    COALESCE(f.starred, 0), COALESCE(f.note, ''),
+                    COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
+             FROM sr_frames f
+             JOIN sr_apps a ON a.id = f.app_id
+             LEFT JOIN sr_title_dict t ON t.id = f.title_id
+             WHERE f.id IN ({placeholders})
+             ORDER BY f.ts_ms ASC, f.id ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), row_to_frame)?;
+        for r in rows {
+            out.push(r?);
+        }
     }
     Ok(out)
 }
@@ -2774,21 +4176,64 @@ pub fn list_frames_in_range(
     app_id: Option<i64>,
     limit: i64,
 ) -> AppResult<Vec<SrFrameItem>> {
+    list_frames_in_range_inner(conn, start_ms, end_ms, app_id, limit, false, false)
+}
+
+/// 仅供 AI 上下文使用：仅返回 `privacy_mode = 'capture'` 应用的帧（按时间升序）。
+pub fn list_frames_in_range_capture_only(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+    app_id: Option<i64>,
+    limit: i64,
+) -> AppResult<Vec<SrFrameItem>> {
+    list_frames_in_range_inner(conn, start_ms, end_ms, app_id, limit, true, false)
+}
+
+/// 仅供 AI 助手回退证据使用：按时间倒序返回范围内最新的允许采集帧（P1-13）。
+pub fn list_latest_frames_in_range_capture_only(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+    app_id: Option<i64>,
+    limit: i64,
+) -> AppResult<Vec<SrFrameItem>> {
+    list_frames_in_range_inner(conn, start_ms, end_ms, app_id, limit, true, true)
+}
+
+fn list_frames_in_range_inner(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+    app_id: Option<i64>,
+    limit: i64,
+    capture_only: bool,
+    newest_first: bool,
+) -> AppResult<Vec<SrFrameItem>> {
     let lim = limit.clamp(1, 2000);
-    let mut stmt = conn.prepare(
+    let cap_clause = if capture_only {
+        "AND a.privacy_mode = 'capture'"
+    } else {
+        ""
+    };
+    let order = if newest_first { "DESC" } else { "ASC" };
+    let sql = format!(
         "SELECT f.id, f.ts_ms, f.session_id, f.app_id,
                 a.exe_key, a.display_name, a.icon_rel_path, a.dominant_color,
                 COALESCE(t.subwindow_name, ''), t.domain,
                 f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
-                COALESCE(f.starred, 0)
+                COALESCE(f.starred, 0), COALESCE(f.note, ''),
+                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
          FROM sr_frames f
          JOIN sr_apps a ON a.id = f.app_id
          LEFT JOIN sr_title_dict t ON t.id = f.title_id
          WHERE f.ts_ms >= ?1 AND f.ts_ms < ?2
            AND (?3 IS NULL OR f.app_id = ?3)
-         ORDER BY f.ts_ms ASC
-         LIMIT ?4",
-    )?;
+           {cap_clause}
+         ORDER BY f.ts_ms {order}, f.id {order}
+         LIMIT ?4"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![start_ms, end_ms, app_id, lim], row_to_frame)?;
     let mut out = Vec::new();
     for r in rows {
@@ -2797,30 +4242,36 @@ pub fn list_frames_in_range(
     Ok(out)
 }
 
-/// 删除单个应用的全部截图（事务内同步清理 FTS5；保留 `sr_apps` 继续计时；返回磁盘路径由调用方删除）。
+/// 删除单个应用的全部截图（单事务内同步清理 FTS5；保留 `sr_apps` 继续计时；返回磁盘路径由调用方删除）。
 pub fn delete_app_frames(conn: &Connection, app_id: i64) -> AppResult<Vec<String>> {
-    let mut stmt = conn.prepare("SELECT id, rel_path FROM sr_frames WHERE app_id = ?1")?;
-    let items: Vec<(i64, String)> = stmt
-        .query_map([app_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
-        .filter_map(Result::ok)
-        .collect();
+    let tx = conn.unchecked_transaction()?;
+    let items: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare("SELECT id, rel_path FROM sr_frames WHERE app_id = ?1")?;
+        let rows = stmt.query_map([app_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
     let mut paths = Vec::with_capacity(items.len());
     for (id, rel) in items {
-        let _ = fts_delete(conn, "sr_frames_fts", id);
+        fts_delete(&tx, "sr_frames_fts", id)?;
         paths.push(rel);
     }
-    conn.execute("DELETE FROM sr_frames WHERE app_id = ?1", [app_id])?;
+    tx.execute("DELETE FROM sr_frames WHERE app_id = ?1", [app_id])?;
+    tx.commit()?;
     Ok(paths)
 }
 
 pub fn delete_frame_by_id(conn: &Connection, frame_id: i64) -> AppResult<Option<String>> {
-    let rel: Option<String> = conn
+    let tx = conn.unchecked_transaction()?;
+    let rel: Option<String> = tx
         .query_row("SELECT rel_path FROM sr_frames WHERE id = ?1", [frame_id], |r| r.get(0))
         .optional()?;
     if rel.is_some() {
-        let _ = fts_delete(conn, "sr_frames_fts", frame_id);
-        conn.execute("DELETE FROM sr_frames WHERE id = ?1", [frame_id])?;
+        fts_delete(&tx, "sr_frames_fts", frame_id)?;
+        tx.execute("DELETE FROM sr_frames WHERE id = ?1", [frame_id])?;
     }
+    tx.commit()?;
     Ok(rel)
 }
 
@@ -2831,10 +4282,9 @@ pub fn query_app_detail(
     day_key: &str,
     range_days: i64,
 ) -> AppResult<AppDetailReport> {
-    let all = query_apps_summary(conn, day_key)?;
-    let card = all
+    let card = query_apps_summary_filtered(conn, day_key, Some(app_id))?
         .into_iter()
-        .find(|a| a.app.id == app_id)
+        .next()
         .ok_or_else(|| AppError::msg("未找到指定应用"))?;
 
     let span_days = range_days.clamp(1, 30);
@@ -2847,7 +4297,16 @@ pub fn query_app_detail(
         .into_iter()
         .filter(|s| s.app_id == Some(app_id) && s.stage != "away")
         .collect();
-    let frames = list_frames_in_range(conn, r_start, r_end, Some(app_id), 600)?;
+    let range_total_frames: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sr_frames WHERE app_id = ?1 AND ts_ms >= ?2 AND ts_ms < ?3",
+            params![app_id, r_start, r_end],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    // B3：详情页展示「最近 600 帧」，按 (ts_ms DESC, id DESC) 取最新 600 帧后反转为升序供时间轴使用
+    let mut frames = list_frames_in_range_inner(conn, r_start, r_end, Some(app_id), 600, false, true)?;
+    frames.reverse();
 
     let mut sub_map: HashMap<i64, AppSubwindowStat> = HashMap::new();
     for s in &sessions {
@@ -2891,6 +4350,8 @@ pub fn query_app_detail(
         week_frames: card.week_frames,
         month_ms: card.month_ms,
         month_frames: card.month_frames,
+        total_frames: card.total_frames,
+        range_total_frames,
         active_days_30: card.active_days_30,
         daily_avg_ms,
         peak_window: card.peak_window,
@@ -3146,6 +4607,139 @@ pub fn rebuild_deterministic_events_for_day(
 pub fn generate_markdown_standup(conn: &Connection, day_key: &str) -> AppResult<String> {
     let day = query_day_overview(conn, day_key)?;
     let events = list_events_for_day(conn, day_key, 15, false)?;
+    format_markdown_standup(day_key, &day, &events, true)
+}
+
+/// 仅供 MCP 外部工具调用：完全从 `privacy_mode = 'capture'` 会话独立聚合日报与时间窗口事件，绝不混入排除应用的时长/窗口/专注贡献（B3）。
+pub fn generate_markdown_standup_capture_only(conn: &Connection, day_key: &str) -> AppResult<String> {
+    let day = query_day_overview_capture_only(conn, day_key)?;
+    let (day_start, day_end) = local_day_bounds(day_key)?;
+    let window_ms: i64 = 15 * 60_000;
+
+    // 仅基于 capture_only 过滤后的会话按实际覆盖的全部 15 分钟窗口分配重叠时长，绝不漏掉跨窗口长会话（B3 / I7-1）
+    let mut buckets: BTreeMap<i64, Vec<&SrSessionItem>> = BTreeMap::new();
+    for s in &day.sessions {
+        if s.stage == "away" {
+            continue;
+        }
+        let s_clamped = s.start_ms.max(day_start);
+        let e_clamped = s.end_ms.min(day_end);
+        if e_clamped <= s_clamped {
+            continue;
+        }
+        let first_bucket = (s_clamped - day_start) / window_ms;
+        let last_bucket = ((e_clamped - 1) - day_start) / window_ms;
+        for b in first_bucket..=last_bucket {
+            buckets.entry(b).or_default().push(s);
+        }
+    }
+
+    let mut events: Vec<SrEventItem> = Vec::new();
+    for (idx, (b, sess_list)) in buckets.into_iter().enumerate() {
+        let w_start = day_start + b * window_ms;
+        let w_end = (w_start + window_ms).min(day_end);
+        let mut total_ms: i64 = 0;
+        let mut focus_ms: i64 = 0;
+        let mut app_dur: HashMap<(Option<i64>, String), i64> = HashMap::new();
+        let mut stage_dur: HashMap<&str, i64> = HashMap::new();
+        let mut subs: Vec<String> = Vec::new();
+        for s in &sess_list {
+            let dur = (s.end_ms.min(w_end) - s.start_ms.max(w_start)).max(0);
+            if dur <= 0 {
+                continue;
+            }
+            total_ms += dur;
+            if matches!(s.stage.as_str(), "flow" | "create") {
+                focus_ms += dur;
+            }
+            *stage_dur.entry(s.stage.as_str()).or_insert(0) += dur;
+            let app_label = if s.app_name.trim().is_empty() {
+                "手动记录".to_string()
+            } else {
+                s.app_name.clone()
+            };
+            *app_dur.entry((s.app_id, app_label)).or_insert(0) += dur;
+            let sub = if !s.subwindow_name.trim().is_empty() {
+                s.subwindow_name.trim()
+            } else {
+                s.manual_note.as_deref().unwrap_or("").trim()
+            };
+            if !sub.is_empty() && !subs.iter().any(|x| x == sub) && subs.len() < 4 {
+                subs.push(sub.to_string());
+            }
+        }
+        if total_ms <= 0 {
+            continue;
+        }
+        let ((primary_app_id, primary_app_name), _) = app_dur
+            .into_iter()
+            .max_by_key(|(_, d)| *d)
+            .unwrap_or(((None, "活动".into()), 0));
+        let stage = stage_dur
+            .into_iter()
+            .max_by_key(|(_, d)| *d)
+            .map(|(st, _)| st.to_string())
+            .unwrap_or_else(|| "browse".into());
+        let title = if let Some(first_sub) = subs.first() {
+            format!("{primary_app_name} · {first_sub}")
+        } else {
+            primary_app_name.clone()
+        };
+        let summary = if subs.is_empty() {
+            format!("{}（{} 分钟）", primary_app_name, (total_ms / 60_000).max(1))
+        } else {
+            subs.join(" / ")
+        };
+        let distract_ms: i64 = sess_list
+            .iter()
+            .filter(|s| s.stage == "distract")
+            .map(|s| (s.end_ms.min(w_end) - s.start_ms.max(w_start)).max(0))
+            .sum();
+        let focus_pct = ((focus_ms as f64 / total_ms as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as i64;
+        let distract_pct = ((distract_ms as f64 / total_ms as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as i64;
+        events.push(SrEventItem {
+            id: (idx as i64) + 1,
+            day_key: day_key.to_string(),
+            window_mins: 15,
+            start_ms: w_start,
+            end_ms: w_end,
+            app_id: primary_app_id,
+            app_name: primary_app_name,
+            app_icon: None,
+            project_id: None,
+            project_name: None,
+            project_color: None,
+            stage,
+            category: "work".into(),
+            merged_count: 1,
+            title,
+            summary_md: summary,
+            milestone: None,
+            focus_pct,
+            distract_pct,
+            notes: Vec::new(),
+            entities: Vec::new(),
+            steps: subs,
+            call_quote: None,
+            frame_ids: Vec::new(),
+            frame_paths: Vec::new(),
+            model_id: "local".into(),
+        });
+    }
+
+    format_markdown_standup(day_key, &day, &events, false)
+}
+
+fn format_markdown_standup(
+    day_key: &str,
+    day: &DayOverview,
+    events: &[SrEventItem],
+    include_keystrokes: bool,
+) -> AppResult<String> {
     let fmt_min = |ms: i64| -> String {
         let m = (ms / 60_000).max(0);
         if m >= 60 {
@@ -3185,13 +4779,22 @@ pub fn generate_markdown_standup(conn: &Connection, day_key: &str) -> AppResult<
 
     md.push_str("## 主要应用 Top 5\n");
     for a in day.top_apps.iter().take(5) {
-        md.push_str(&format!(
-            "- **{}**：{}（{:.0}%，{} 次敲击）\n",
-            a.display_name,
-            fmt_min(a.duration_ms),
-            a.share_pct,
-            a.keystrokes
-        ));
+        if include_keystrokes {
+            md.push_str(&format!(
+                "- **{}**：{}（{:.0}%，{} 次敲击）\n",
+                a.display_name,
+                fmt_min(a.duration_ms),
+                a.share_pct,
+                a.keystrokes
+            ));
+        } else {
+            md.push_str(&format!(
+                "- **{}**：{}（{:.0}%）\n",
+                a.display_name,
+                fmt_min(a.duration_ms),
+                a.share_pct
+            ));
+        }
     }
     md.push('\n');
 
@@ -3229,12 +4832,135 @@ pub fn generate_markdown_standup(conn: &Connection, day_key: &str) -> AppResult<
     Ok(md)
 }
 
+/// 本机屏幕记忆总截帧数（供「在 N 帧记忆中找到 M 帧」视觉召回展示真实分母）。
+pub fn count_total_frames(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM sr_frames", [], |r| r.get::<_, i64>(0))
+        .unwrap_or(0)
+}
+
+/// 采样近期多样化的背景截帧（排除已命中帧 ID），供视觉记忆召回海选矩阵展示真实本机画面。
+pub fn sample_ambient_frames(
+    conn: &Connection,
+    exclude_ids: &[i64],
+    limit: usize,
+) -> AppResult<Vec<SrFrameItem>> {
+    let want = limit.clamp(1, 24);
+    let fetch_lim = ((want + exclude_ids.len()) * 3).clamp(18, 96) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT f.id, f.ts_ms, f.session_id, f.app_id,
+                a.exe_key, a.display_name, a.icon_rel_path, a.dominant_color,
+                COALESCE(t.subwindow_name, ''), t.domain,
+                f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
+                COALESCE(f.starred, 0), COALESCE(f.note, ''),
+                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
+         FROM sr_frames f
+         JOIN sr_apps a ON a.id = f.app_id
+         LEFT JOIN sr_title_dict t ON t.id = f.title_id
+         WHERE a.privacy_mode = 'capture'
+         ORDER BY f.ts_ms DESC
+         LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([fetch_lim], row_to_frame)?;
+    let mut pool = Vec::new();
+    for r in rows {
+        let item = r?;
+        if !exclude_ids.contains(&item.id) {
+            pool.push(item);
+        }
+    }
+    if pool.len() <= want {
+        return Ok(pool);
+    }
+    let step = pool.len() as f64 / want as f64;
+    let mut out = Vec::with_capacity(want);
+    for i in 0..want {
+        let idx = ((i as f64) * step).floor() as usize;
+        if let Some(item) = pool.get(idx.min(pool.len() - 1)) {
+            out.push(item.clone());
+        }
+    }
+    Ok(out)
+}
+
+fn extract_recall_terms(question: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "帮我", "找一下", "找找", "查找", "搜索", "看看", "一下", "那个", "这个", "什么", "哪里",
+        "在哪", "今天", "昨天", "刚才", "刚刚", "上午", "下午", "晚上", "照片", "图片", "画面",
+        "截图", "屏幕", "记忆", "相关", "关于", "记录", "里面", "我的", "我们", "有没有",
+        "find", "search", "show", "photos", "photo", "image", "screen", "screenshot", "the",
+        "with", "from", "about", "today", "yesterday", "that", "this", "where", "what",
+    ];
+    let mut cleaned = question.to_string();
+    for phrase in STOP {
+        if phrase.chars().count() >= 2 && !phrase.is_ascii() {
+            cleaned = cleaned.replace(phrase, " ");
+        }
+    }
+    let mut out = Vec::new();
+    for raw in cleaned.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '，' | '。'
+                    | '？'
+                    | '！'
+                    | '、'
+                    | '：'
+                    | '；'
+                    | ','
+                    | '.'
+                    | '?'
+                    | '!'
+                    | ':'
+                    | ';'
+                    | '/'
+                    | '"'
+                    | '\''
+                    | '（'
+                    | '）'
+                    | '('
+                    | ')'
+                    | '的'
+                    | '了'
+                    | '在'
+                    | '里'
+                    | '中'
+                    | '把'
+                    | '被'
+                    | '给'
+                    | '和'
+                    | '与'
+                    | '是'
+                    | '有'
+                    | '吗'
+                    | '呢'
+                    | '吧'
+                    | '我'
+                    | '你'
+            )
+    }) {
+        let t = raw.trim();
+        let low = t.to_ascii_lowercase();
+        if t.chars().count() < 2 || STOP.contains(&low.as_str()) {
+            continue;
+        }
+        if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(t)) {
+            out.push(t.to_string());
+        }
+        if out.len() >= 5 {
+            break;
+        }
+    }
+    out
+}
+
 /// 对话式问历史（纯本地 FTS5 帧 + 活动片段双路检索，无网络/未配 AI 模型时照样秒答并附溯源缩略图）。
 pub fn answer_memory_question(
     conn: &Connection,
     question: &str,
     day_key: Option<&str>,
 ) -> AppResult<AskMemoryReply> {
+    let total_frames = count_total_frames(conn);
     let q = question.trim();
     if q.is_empty() {
         return Ok(AskMemoryReply {
@@ -3242,10 +4968,32 @@ pub fn answer_memory_question(
             matched_frames: Vec::new(),
             matched_sessions: Vec::new(),
             mode: "local-fts".into(),
+            total_frames,
+            ambient_frames: sample_ambient_frames(conn, &[], 12).unwrap_or_default(),
         });
     }
 
-    let frames = search_frames_fts(conn, q, None, day_key, false, 12)?;
+    let mut frames = search_frames_fts(conn, q, None, None, false, 12)?;
+    let terms = extract_recall_terms(q);
+    if frames.is_empty() && !terms.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        for term in &terms {
+            if let Ok(hits) = search_frames_fts(conn, term, None, None, false, 8) {
+                for h in hits {
+                    if seen.insert(h.id) {
+                        frames.push(h);
+                    }
+                    if frames.len() >= 12 {
+                        break;
+                    }
+                }
+            }
+            if frames.len() >= 12 {
+                break;
+            }
+        }
+    }
+
     let end_day = day_key
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -3257,29 +5005,56 @@ pub fn answer_memory_question(
     let (_, hi) = local_day_bounds(&end_day)?;
 
     let q_low = q.to_ascii_lowercase();
+    let lower_terms: Vec<String> = terms.iter().map(|t| t.to_ascii_lowercase()).collect();
     let sessions: Vec<SrSessionItem> = load_sessions_in_range(conn, lo, hi)?
         .into_iter()
         .filter(|s| {
-            s.app_name.to_ascii_lowercase().contains(&q_low)
-                || s.subwindow_name.to_ascii_lowercase().contains(&q_low)
-                || s.raw_title.to_ascii_lowercase().contains(&q_low)
-                || s.domain
-                    .as_deref()
-                    .is_some_and(|d| d.to_ascii_lowercase().contains(&q_low))
-                || s.manual_note
-                    .as_deref()
-                    .is_some_and(|n| n.to_ascii_lowercase().contains(&q_low))
+            let matches_one = |needle: &str| {
+                s.app_name.to_ascii_lowercase().contains(needle)
+                    || s.subwindow_name.to_ascii_lowercase().contains(needle)
+                    || s.raw_title.to_ascii_lowercase().contains(needle)
+                    || s.domain
+                        .as_deref()
+                        .is_some_and(|d| d.to_ascii_lowercase().contains(needle))
+                    || s.manual_note
+                        .as_deref()
+                        .is_some_and(|n| n.to_ascii_lowercase().contains(needle))
+            };
+            matches_one(&q_low) || lower_terms.iter().any(|t| matches_one(t))
         })
         .rev()
         .take(12)
         .collect();
 
+    // 若 FTS 未直接命中但会话窗口已命中，补充对应时间窗内的真实截帧
+    if frames.is_empty() && !sessions.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        for s in sessions.iter().take(4) {
+            if let Ok(sframes) = list_frames_in_range(conn, s.start_ms, s.end_ms, s.app_id, 3) {
+                for f in sframes {
+                    if seen.insert(f.id) {
+                        frames.push(f);
+                    }
+                    if frames.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+            if frames.len() >= 8 {
+                break;
+            }
+        }
+    }
+
+    let exclude_ids: Vec<i64> = frames.iter().map(|f| f.id).collect();
+    let ambient_frames = sample_ambient_frames(conn, &exclude_ids, 14).unwrap_or_default();
+
     let mut md = String::new();
     if frames.is_empty() && sessions.is_empty() {
-        md.push_str(&format!("近 7 天内未检索到与「**{q}**」直接匹配的画面或窗口记录。可以尝试换一个应用名、域名或简短关键词。"));
+        md.push_str(&format!("在 {total_frames} 帧本地记忆中未检索到与「**{q}**」直接匹配的画面或窗口记录。可以尝试换一个应用名、域名或更简短的关键词。"));
     } else {
         md.push_str(&format!(
-            "为你在本地记忆中检索到 **{}** 帧视觉画面与 **{}** 条相关窗口片段：\n\n",
+            "在 **{total_frames}** 帧本机屏幕记忆中检索到 **{}** 帧相关画面与 **{}** 条窗口片段：\n\n",
             frames.len(),
             sessions.len()
         ));
@@ -3308,6 +5083,55 @@ pub fn answer_memory_question(
         matched_frames: frames,
         matched_sessions: sessions,
         mode: "local-fts".into(),
+        total_frames,
+        ambient_frames,
+    })
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrDayQualityStats {
+    pub day_key: String,
+    pub total_frames: i64,
+    pub text_frames: i64,
+    pub high_conf_frames: i64,
+    pub upgraded_frames: i64,
+    pub low_conf_frames: i64,
+}
+
+/// 统计指定日期截帧的 OCR 可信度与升级覆盖概况（供设置页「AI 与识别」三环仪表盘使用）。
+pub fn query_day_ocr_quality_stats(
+    conn: &Connection,
+    day_key: &str,
+    low_conf_threshold: f64,
+) -> AppResult<OcrDayQualityStats> {
+    let (day_start_ms, day_end_ms) = local_day_bounds(day_key)?;
+    let threshold = low_conf_threshold.clamp(0.4, 0.95);
+    let (total_frames, text_frames, high_conf_frames, upgraded_frames, low_conf_frames): (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+    ) = conn.query_row(
+        "SELECT
+            COUNT(*),
+            COALESCE(SUM(CASE WHEN TRIM(COALESCE(ocr_text, '')) <> '' THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN TRIM(COALESCE(ocr_text, '')) <> '' AND COALESCE(ocr_degraded, 0) = 0 AND COALESCE(ocr_confidence, 0) >= 0.85 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN ocr_upgraded_at IS NOT NULL THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN TRIM(COALESCE(ocr_text, '')) <> '' AND (COALESCE(ocr_degraded, 0) = 1 OR COALESCE(ocr_confidence, 0) < ?3) THEN 1 ELSE 0 END), 0)
+         FROM sr_frames
+         WHERE ts_ms >= ?1 AND ts_ms < ?2",
+        params![day_start_ms, day_end_ms, threshold],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    Ok(OcrDayQualityStats {
+        day_key: day_key.to_string(),
+        total_frames,
+        text_frames,
+        high_conf_frames,
+        upgraded_frames,
+        low_conf_frames,
     })
 }
 
@@ -3512,6 +5336,31 @@ mod tests {
             assert_eq!(starred_hits.len(), 1);
             assert!(starred_hits[0].starred);
 
+            // 验证当日 OCR 质量统计
+            let q0 = query_day_ocr_quality_stats(c, "2026-12-11", 0.78)?;
+            assert_eq!(q0.total_frames, 1);
+            assert_eq!(q0.text_frames, 1);
+            assert_eq!(q0.low_conf_frames, 1);
+            update_frame_ocr(
+                c,
+                zh_hits[0].id,
+                "灵动岛物理弹簧与防抖算法配置",
+                "siliconflow:deepseek-ai/DeepSeek-OCR",
+                Some(0.95),
+                false,
+                Some(day_start + 3_610_000),
+            )?;
+            let q1 = query_day_ocr_quality_stats(c, "2026-12-11", 0.78)?;
+            assert_eq!(q1.high_conf_frames, 1);
+            assert_eq!(q1.upgraded_frames, 1);
+            assert_eq!(q1.low_conf_frames, 0);
+
+            // 验证自然语言问记忆（去停用词拆词召回 + 总帧数统计）
+            let recall = answer_memory_question(c, "帮我找一下刚才关于物理弹簧的画面", Some("2026-12-11"))?;
+            assert_eq!(recall.total_frames, 1);
+            assert_eq!(recall.matched_frames.len(), 1);
+            assert!(recall.ambient_frames.is_empty());
+
             let deleted_paths = delete_app_frames(c, app.id)?;
             assert_eq!(deleted_paths, vec!["screen_record/2026-12-11/f1.jpg"]);
             // 删除全部截图后应用档案仍在，且 FTS5 同步清空
@@ -3664,6 +5513,764 @@ mod tests {
                 summaries[0].latest_frame_rel_path.as_deref(),
                 Some("screen_record/2026-12-11/f2.jpg")
             );
+
+            // 验证单帧备注、FTS5 同步与全屏视觉时间线聚合
+            let today = today_day_key();
+            let snap0 = query_day_frames_page(c, &today, None, "all", true, 100, 0)?;
+            assert_eq!(snap0.total_count, 2);
+            assert_eq!(snap0.noted_count, 0);
+            let newest_id = snap0.frames[0].id;
+            assert!(update_frame_note(c, newest_id, "复盘关键架构截图")?);
+            let snap1 = query_day_frames_page(c, &today, None, "noted", true, 100, 0)?;
+            assert_eq!(snap1.total_count, 2);
+            assert_eq!(snap1.noted_count, 1);
+            assert_eq!(snap1.frames.len(), 1);
+            assert_eq!(snap1.frames[0].note, "复盘关键架构截图");
+            let note_hits = search_frames_fts(c, "架构截图", None, None, false, 10)?;
+            assert_eq!(note_hits.len(), 1);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn stage4_double_backfill_no_doubling_union_totals_and_edit_carves_splits() {
+        let db = crate::storage::Db::open_in_memory().unwrap();
+        let dk = "2026-12-10";
+        let (day_start, day_end) = local_day_bounds(dk).unwrap();
+        let t10 = day_start + 10 * 3_600_000;
+        let t11 = day_start + 11 * 3_600_000;
+        let t10_30 = day_start + 10 * 3_600_000 + 30 * 60_000;
+
+        db.with(|c| {
+            // 1. 同一区间用默认 fill_gaps_only 补录两次：第二次被拒且总活跃时长不翻倍（P1-07）
+            let first_ids = insert_manual_session_multi(
+                c,
+                &ManualSessionInput {
+                    start_ms: t10,
+                    end_ms: t11,
+                    stage: "flow".into(),
+                    project_id: None,
+                    note: "深度阅读".into(),
+                    manual_tag: Some("study".into()),
+                    conflict_policy: None,
+                },
+            )?;
+            assert_eq!(first_ids.len(), 1);
+            let second_res = insert_manual_session_multi(
+                c,
+                &ManualSessionInput {
+                    start_ms: t10,
+                    end_ms: t11,
+                    stage: "flow".into(),
+                    project_id: None,
+                    note: "重复补录".into(),
+                    manual_tag: None,
+                    conflict_policy: Some("fill_gaps_only".into()),
+                },
+            );
+            assert!(second_res.is_err(), "double backfill in fill_gaps_only must not add extra time");
+            let ov1 = query_day_overview(c, dk)?;
+            assert_eq!(ov1.totals.active_ms, 3_600_000);
+            assert_eq!(ov1.totals.flow_ms, 3_600_000);
+
+            // 2. 即使显式 keep_both 产生重叠段，日/周/月统计仍严格按并集计算不翻倍（P1-07 / D4）
+            insert_manual_session_multi(
+                c,
+                &ManualSessionInput {
+                    start_ms: t10_30,
+                    end_ms: t11 + 30 * 60_000,
+                    stage: "distract".into(),
+                    project_id: None,
+                    note: "叠加测试".into(),
+                    manual_tag: None,
+                    conflict_policy: Some("keep_both".into()),
+                },
+            )?;
+            let ov2 = query_day_overview(c, dk)?;
+            // 并集 [10:00..11:30) = 90 分钟；重叠段 [10:30..11:00) flow 优先于 distract
+            assert_eq!(ov2.totals.active_ms, 90 * 60_000);
+            assert_eq!(ov2.totals.flow_ms, 60 * 60_000);
+            assert_eq!(ov2.totals.distract_ms, 30 * 60_000);
+            assert!(ov2.focus_pct <= 100.0);
+
+            let wk = query_week_overview(c, dk)?;
+            assert_eq!(wk.totals.active_ms, 90 * 60_000);
+            let mo = query_month_overview(c, 2026, 12)?;
+            assert_eq!(mo.totals.active_ms, 90 * 60_000);
+
+            // 3. 编辑已有手动记录跨午夜：自动切分为两日切片且在 SAVEPOINT 内原子生效（P1-07）
+            let edit_id = insert_manual_session(
+                c,
+                &ManualSessionInput {
+                    start_ms: day_end - 60 * 60_000,
+                    end_ms: day_end - 30 * 60_000,
+                    stage: "create".into(),
+                    project_id: None,
+                    note: "夜间写作".into(),
+                    manual_tag: None,
+                    conflict_policy: Some("fill_gaps_only".into()),
+                },
+            )?;
+            let updated = update_manual_session(
+                c,
+                &UpdateManualSessionInput {
+                    session_id: edit_id,
+                    start_ms: Some(day_end - 30 * 60_000),
+                    end_ms: Some(day_end + 30 * 60_000),
+                    stage: None,
+                    project_id: None,
+                    note: Some("跨午夜写作".into()),
+                    manual_tag: None,
+                    conflict_policy: Some("fill_gaps_only".into()),
+                },
+            )?;
+            assert!(updated);
+            let count_night: i64 = c.query_row(
+                "SELECT COUNT(*) FROM sr_sessions WHERE manual_note = '跨午夜写作'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(count_night, 2, "cross-midnight manual edit must split into 2 daily slices");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn stage4_tri_state_patch_deserialization_and_db_roundtrip() {
+        // 1. 缺省 vs 显式 null vs 赋值三态反序列化（P1-08）
+        let omitted: UpdateAppConfigInput =
+            serde_json::from_str(r#"{"appId": 1, "customEnabled": true}"#).unwrap();
+        assert_eq!(omitted.custom_interval_s, None);
+        assert_eq!(omitted.custom_target_kb, None);
+
+        let cleared: UpdateAppConfigInput =
+            serde_json::from_str(r#"{"appId": 1, "customIntervalS": null}"#).unwrap();
+        assert_eq!(cleared.custom_interval_s, Some(None));
+        assert_eq!(cleared.custom_target_kb, None);
+
+        let assigned: UpdateAppConfigInput =
+            serde_json::from_str(r#"{"appId": 1, "customIntervalS": 15, "customTargetKb": 240}"#)
+                .unwrap();
+        assert_eq!(assigned.custom_interval_s, Some(Some(15)));
+        assert_eq!(assigned.custom_target_kb, Some(Some(240)));
+
+        let man_clear: UpdateManualSessionInput =
+            serde_json::from_str(r#"{"sessionId": 9, "projectId": null}"#).unwrap();
+        assert_eq!(man_clear.project_id, Some(None));
+        assert_eq!(man_clear.manual_tag, None);
+
+        // 2. DB 端到端往返：赋值 -> 缺省不覆盖 -> null 清空
+        let db = crate::storage::Db::open_in_memory().unwrap();
+        db.with(|c| {
+            let app = upsert_app(
+                c,
+                &UpsertAppParams {
+                    exe_key: "code.exe",
+                    display_name: "VS Code",
+                    exe_path: None,
+                    icon_rel_path: None,
+                    dominant_color: None,
+                    default_stage: "flow",
+                },
+            )?;
+            let a1 = update_app_config(
+                c,
+                &UpdateAppConfigInput {
+                    app_id: app.id,
+                    default_stage: None,
+                    privacy_mode: None,
+                    custom_enabled: Some(true),
+                    custom_interval_s: Some(Some(15)),
+                    custom_target_kb: Some(Some(240)),
+                },
+            )?;
+            assert_eq!(a1.custom_interval_s, Some(15));
+            assert_eq!(a1.custom_target_kb, Some(240));
+
+            // 仅清空 custom_interval_s，缺省的 custom_target_kb 必须保持 240
+            let a2 = update_app_config(
+                c,
+                &UpdateAppConfigInput {
+                    app_id: app.id,
+                    default_stage: None,
+                    privacy_mode: None,
+                    custom_enabled: None,
+                    custom_interval_s: Some(None),
+                    custom_target_kb: None,
+                },
+            )?;
+            assert_eq!(a2.custom_interval_s, None);
+            assert_eq!(a2.custom_target_kb, Some(240));
+
+            // reclassify_session 三态：赋值 -> 缺省保留 -> Some(None) 清空
+            let proj = upsert_project(
+                c,
+                &UpsertProjectInput {
+                    id: Some("p-alpha".into()),
+                    group_name: "Work".into(),
+                    name: "Alpha".into(),
+                    color: "#2f6fe4".into(),
+                    repo_patterns: vec!["alpha".into()],
+                },
+            )?;
+            let (ds, _) = local_day_bounds("2026-12-10")?;
+            let sid = record_session_slice(
+                c,
+                &SessionSliceInput {
+                    start_ms: ds + 3_600_000,
+                    end_ms: ds + 3_720_000,
+                    app_id: Some(app.id),
+                    title_id: None,
+                    stage: "browse",
+                    project_id: None,
+                    rule_id: None,
+                    source: "auto",
+                    manual_note: None,
+                    keystrokes_delta: 0,
+                },
+            )?
+            .unwrap();
+            assert!(reclassify_session(c, sid, Some("flow"), Some(Some(&proj.id)))?);
+            assert!(reclassify_session(c, sid, Some("create"), None)?);
+            let (st1, pid1): (String, Option<String>) = c.query_row(
+                "SELECT stage, project_id FROM sr_sessions WHERE id = ?1",
+                [sid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(st1, "create");
+            assert_eq!(pid1.as_deref(), Some("p-alpha"));
+
+            assert!(reclassify_session(c, sid, None, Some(None))?);
+            let pid2: Option<String> = c.query_row(
+                "SELECT project_id FROM sr_sessions WHERE id = ?1",
+                [sid],
+                |r| r.get(0),
+            )?;
+            assert_eq!(pid2, None);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn stage4_manual_override_priority_survives_rule_reclassification() {
+        let db = crate::storage::Db::open_in_memory().unwrap();
+        let now = now_ms();
+        db.with(|c| {
+            let app = upsert_app(
+                c,
+                &UpsertAppParams {
+                    exe_key: "chrome.exe",
+                    display_name: "Chrome",
+                    exe_path: None,
+                    icon_rel_path: None,
+                    dominant_color: None,
+                    default_stage: "browse",
+                },
+            )?;
+            let tid = upsert_title(
+                c,
+                &TitleDictParams {
+                    app_id: app.id,
+                    raw_title: "Daily News - Google Chrome",
+                    subwindow_name: "Daily News",
+                    domain: None,
+                    file_path: None,
+                    git_repo: None,
+                },
+            )?;
+            let sid_override = record_session_slice_with_merge(
+                c,
+                &SessionSliceInput {
+                    start_ms: now - 600_000,
+                    end_ms: now - 480_000,
+                    app_id: Some(app.id),
+                    title_id: Some(tid),
+                    stage: "browse",
+                    project_id: None,
+                    rule_id: None,
+                    source: "auto",
+                    manual_note: None,
+                    keystrokes_delta: 0,
+                },
+                false,
+            )?
+            .unwrap();
+            let sid_auto = record_session_slice_with_merge(
+                c,
+                &SessionSliceInput {
+                    start_ms: now - 300_000,
+                    end_ms: now - 180_000,
+                    app_id: Some(app.id),
+                    title_id: Some(tid),
+                    stage: "browse",
+                    project_id: None,
+                    rule_id: None,
+                    source: "auto",
+                    manual_note: None,
+                    keystrokes_delta: 0,
+                },
+                false,
+            )?
+            .unwrap();
+
+            // 人工纠偏第一条会话为 flow
+            assert!(reclassify_session(c, sid_override, Some("flow"), None)?);
+
+            // 新建规则把 Daily News 归为 distract 并重算近 7 天
+            create_rule(
+                c,
+                &UpsertRuleInput {
+                    match_kind: "title".into(),
+                    pattern: "daily news".into(),
+                    app_id: None,
+                    target_stage: Some("distract".into()),
+                    target_project_id: None,
+                    priority: Some(10),
+                    origin: Some("user".into()),
+                },
+            )?;
+            let changed = reclassify_recent_sessions(c, 7)?;
+            assert_eq!(changed, 1, "only non-overridden auto session should be updated");
+
+            let st_override: String = c.query_row(
+                "SELECT stage FROM sr_sessions WHERE id = ?1",
+                [sid_override],
+                |r| r.get(0),
+            )?;
+            let st_auto: String = c.query_row(
+                "SELECT stage FROM sr_sessions WHERE id = ?1",
+                [sid_auto],
+                |r| r.get(0),
+            )?;
+            assert_eq!(st_override, "flow", "manual_override must survive rule recompute (D4)");
+            assert_eq!(st_auto, "distract");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn stage4_dst_25h_split_dominant_stage_and_natural_month_top_apps() {
+        // 1. 25 小时跨度不再被硬截断为 24 小时（P2-10）
+        let (ds, _) = local_day_bounds("2026-11-01").unwrap();
+        let slices = split_across_local_midnights(ds, ds + 25 * 3_600_000);
+        let total_span: i64 = slices.iter().map(|(a, b)| b - a).sum();
+        assert_eq!(total_span, 25 * 3_600_000);
+
+        // 2. 日/月主导阶段按累计时长最大者，而非首段；自然月 top_apps 不混入上月（P2-10 / D5）
+        let db = crate::storage::Db::open_in_memory().unwrap();
+        db.with(|c| {
+            let app_dec = upsert_app(
+                c,
+                &UpsertAppParams {
+                    exe_key: "chrome.exe",
+                    display_name: "Chrome",
+                    exe_path: None,
+                    icon_rel_path: None,
+                    dominant_color: None,
+                    default_stage: "browse",
+                },
+            )?;
+            let app_nov = upsert_app(
+                c,
+                &UpsertAppParams {
+                    exe_key: "novonly.exe",
+                    display_name: "NovOnly",
+                    exe_path: None,
+                    icon_rel_path: None,
+                    dominant_color: None,
+                    default_stage: "flow",
+                },
+            )?;
+            let (nov28, _) = local_day_bounds("2026-11-28")?;
+            let (dec01, _) = local_day_bounds("2026-12-01")?;
+            // 11 月 28 日的会话（落在近 30 天内，但不在 12 月自然月内）
+            record_session_slice_with_merge(
+                c,
+                &SessionSliceInput {
+                    start_ms: nov28 + 3_600_000,
+                    end_ms: nov28 + 2 * 3_600_000,
+                    app_id: Some(app_nov.id),
+                    title_id: None,
+                    stage: "flow",
+                    project_id: None,
+                    rule_id: None,
+                    source: "auto",
+                    manual_note: None,
+                    keystrokes_delta: 0,
+                },
+                false,
+            )?;
+            // 12 月 1 日：Chrome 先 5 分钟 browse，再 45 分钟 flow
+            record_session_slice_with_merge(
+                c,
+                &SessionSliceInput {
+                    start_ms: dec01 + 9 * 3_600_000,
+                    end_ms: dec01 + 9 * 3_600_000 + 5 * 60_000,
+                    app_id: Some(app_dec.id),
+                    title_id: None,
+                    stage: "browse",
+                    project_id: None,
+                    rule_id: None,
+                    source: "auto",
+                    manual_note: None,
+                    keystrokes_delta: 0,
+                },
+                false,
+            )?;
+            record_session_slice_with_merge(
+                c,
+                &SessionSliceInput {
+                    start_ms: dec01 + 10 * 3_600_000,
+                    end_ms: dec01 + 10 * 3_600_000 + 45 * 60_000,
+                    app_id: Some(app_dec.id),
+                    title_id: None,
+                    stage: "flow",
+                    project_id: None,
+                    rule_id: None,
+                    source: "auto",
+                    manual_note: None,
+                    keystrokes_delta: 0,
+                },
+                false,
+            )?;
+
+            let day_ov = query_day_overview(c, "2026-12-01")?;
+            assert_eq!(day_ov.top_apps.len(), 1);
+            assert_eq!(day_ov.top_apps[0].stage, "flow", "dominant stage must reflect max duration, not first segment");
+
+            let month_ov = query_month_overview(c, 2026, 12)?;
+            assert_eq!(month_ov.top_apps.len(), 1, "natural month top_apps must exclude November sessions");
+            assert_eq!(month_ov.top_apps[0].exe_key, "chrome.exe");
+            assert_eq!(month_ov.top_apps[0].stage, "flow");
+            assert_eq!(month_ov.top_apps[0].duration_ms, 50 * 60_000);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn stage4_r2_b7_48h_contiguous_union_week_month_day_parity_and_over26h_reject() {
+        let db = crate::storage::Db::open_in_memory().unwrap();
+        db.with(|c| {
+            let app = upsert_app(
+                c,
+                &UpsertAppParams {
+                    exe_key: "code.exe",
+                    display_name: "VS Code",
+                    exe_path: None,
+                    icon_rel_path: None,
+                    dominant_color: None,
+                    default_stage: "flow",
+                },
+            )?;
+
+            // 1. 连续两整天（24h + 24h = 48h）同阶段会话在周/月并集消解后合并为单段 48h：
+            //    无上限切分后必须严格满足 week/month 总计 == 每日之和 == 独立日统计 == 小时桶之和（B7）
+            let (d1_s, d1_e) = local_day_bounds("2026-12-10")?;
+            let (d2_s, d2_e) = local_day_bounds("2026-12-11")?;
+            assert_eq!(d1_e, d2_s);
+            let expected_d1 = d1_e - d1_s;
+            let expected_d2 = d2_e - d2_s;
+            let expected_48h = expected_d1 + expected_d2;
+
+            c.execute(
+                "INSERT INTO sr_sessions (start_ms, end_ms, app_id, stage, source, keystrokes, brief_glance)
+                 VALUES (?1, ?2, ?3, 'flow', 'auto', 0, 0),
+                        (?4, ?5, ?3, 'flow', 'auto', 0, 0)",
+                params![d1_s, d1_e, app.id, d2_s, d2_e],
+            )?;
+
+            let day1 = query_day_overview(c, "2026-12-10")?;
+            let day2 = query_day_overview(c, "2026-12-11")?;
+            assert_eq!(day1.totals.active_ms, expected_d1);
+            assert_eq!(day2.totals.active_ms, expected_d2);
+
+            let week = query_week_overview(c, "2026-12-11")?;
+            assert_eq!(week.totals.active_ms, expected_48h, "week total must be full 48h");
+            let week_days_sum: i64 = week.days.iter().map(|d| d.totals.active_ms).sum();
+            assert_eq!(week_days_sum, expected_48h, "sum of week.days must equal 48h without 26h truncation");
+            let week_heat_sum: i64 = week.heatmap.iter().map(|h| h.active_ms).sum();
+            assert_eq!(week_heat_sum, expected_48h, "sum of week hourly heatmap must equal 48h");
+            let w_d1 = week.days.iter().find(|d| d.day_key == "2026-12-10").unwrap();
+            let w_d2 = week.days.iter().find(|d| d.day_key == "2026-12-11").unwrap();
+            assert_eq!(w_d1.totals.active_ms, day1.totals.active_ms);
+            assert_eq!(w_d2.totals.active_ms, day2.totals.active_ms);
+
+            let month = query_month_overview(c, 2026, 12)?;
+            assert_eq!(month.totals.active_ms, expected_48h, "month total must be full 48h");
+            let month_days_sum: i64 = month.days.iter().map(|d| d.totals.active_ms).sum();
+            assert_eq!(month_days_sum, expected_48h, "sum of month.days must equal 48h without 26h truncation");
+            let m_d1 = month.days.iter().find(|d| d.day_key == "2026-12-10").unwrap();
+            let m_d2 = month.days.iter().find(|d| d.day_key == "2026-12-11").unwrap();
+            assert_eq!(m_d1.totals.active_ms, day1.totals.active_ms);
+            assert_eq!(m_d2.totals.active_ms, day2.totals.active_ms);
+
+            // 2. >26h 手动补录在写入前立即拒绝，绝不先裁剪已有 away 段（B7）
+            let (d5_s, _) = local_day_bounds("2026-12-15")?;
+            c.execute(
+                "INSERT INTO sr_sessions (start_ms, end_ms, stage, source, keystrokes, brief_glance)
+                 VALUES (?1, ?2, 'away', 'away', 0, 0)",
+                params![d5_s + 3_600_000, d5_s + 3 * 3_600_000],
+            )?;
+            let away_id = c.last_insert_rowid();
+
+            let err = insert_manual_session_multi(
+                c,
+                &ManualSessionInput {
+                    start_ms: d5_s,
+                    end_ms: d5_s + 27 * 3_600_000,
+                    stage: "flow".into(),
+                    project_id: None,
+                    note: "超长补录".into(),
+                    manual_tag: None,
+                    conflict_policy: Some("keep_both".into()),
+                },
+            );
+            assert!(err.is_err(), ">26h manual insert must be rejected before carving away");
+            let away_bounds: (i64, i64) = c.query_row(
+                "SELECT start_ms, end_ms FROM sr_sessions WHERE id = ?1",
+                [away_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(
+                away_bounds,
+                (d5_s + 3_600_000, d5_s + 3 * 3_600_000),
+                "existing away session must remain untouched when >26h manual insert fails"
+            );
+
+            // 3. >26h 手动编辑同样在裁剪 away 前拒绝，且原手动记录与 away 均保持完整（B7）
+            let man_id = insert_manual_session(
+                c,
+                &ManualSessionInput {
+                    start_ms: d5_s + 6 * 3_600_000,
+                    end_ms: d5_s + 7 * 3_600_000,
+                    stage: "flow".into(),
+                    project_id: None,
+                    note: "原始补录".into(),
+                    manual_tag: None,
+                    conflict_policy: Some("keep_both".into()),
+                },
+            )?;
+            let upd_err = update_manual_session(
+                c,
+                &UpdateManualSessionInput {
+                    session_id: man_id,
+                    start_ms: Some(d5_s),
+                    end_ms: Some(d5_s + 27 * 3_600_000),
+                    stage: None,
+                    project_id: None,
+                    note: None,
+                    manual_tag: None,
+                    conflict_policy: Some("keep_both".into()),
+                },
+            );
+            assert!(upd_err.is_err(), ">26h manual update must be rejected before carving away");
+            let man_bounds: (i64, i64) = c.query_row(
+                "SELECT start_ms, end_ms FROM sr_sessions WHERE id = ?1",
+                [man_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(man_bounds, (d5_s + 6 * 3_600_000, d5_s + 7 * 3_600_000));
+            let away_after_upd: (i64, i64) = c.query_row(
+                "SELECT start_ms, end_ms FROM sr_sessions WHERE id = ?1",
+                [away_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(away_after_upd, (d5_s + 3_600_000, d5_s + 3 * 3_600_000));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn stage5_p207_3001_frames_pagination_even_sampling_and_old_history_total_frames() {
+        let db = Db::open_in_memory().unwrap();
+        let day_key = "2026-12-10";
+        let (day_start, day_end) = local_day_bounds(day_key).unwrap();
+        let old_day_key = "2026-09-01";
+        let (old_start, _) = local_day_bounds(old_day_key).unwrap();
+
+        db.with(|c| {
+            let app = upsert_app(
+                c,
+                &UpsertAppParams {
+                    exe_key: "code.exe",
+                    display_name: "VS Code",
+                    exe_path: None,
+                    icon_rel_path: None,
+                    dominant_color: None,
+                    default_stage: "flow",
+                },
+            )?;
+            let old_app = upsert_app(
+                c,
+                &UpsertAppParams {
+                    exe_key: "legacy.exe",
+                    display_name: "Legacy App",
+                    exe_path: None,
+                    icon_rel_path: None,
+                    dominant_color: None,
+                    default_stage: "browse",
+                },
+            )?;
+
+            // 1. 单日插入 3001 帧（含同毫秒帧），验证分页可达首尾且 0 漏行 0 重复
+            let tx = c.unchecked_transaction()?;
+            let mut inserted_ids = Vec::with_capacity(3001);
+            for i in 0..3001i64 {
+                let ts = day_start + 1_000 + (i / 2) * 10_000;
+                tx.execute(
+                    "INSERT INTO sr_frames (ts_ms, app_id, rel_path, width, height, bytes, dhash_hex, ocr_text)
+                     VALUES (?1, ?2, ?3, 100, 100, 1000, '00', '')",
+                    params![ts, app.id, format!("f_{i}.webp")],
+                )?;
+                inserted_ids.push(tx.last_insert_rowid());
+            }
+            // 仅在 100 天前有一帧的旧应用（month_frames=0, today_frames=0, total_frames=1）
+            tx.execute(
+                "INSERT INTO sr_frames (ts_ms, app_id, rel_path, width, height, bytes, dhash_hex, ocr_text)
+                 VALUES (?1, ?2, 'legacy_old.webp', 100, 100, 500, '00', '')",
+                params![old_start + 60_000, old_app.id],
+            )?;
+            tx.commit()?;
+
+            let mut paged_ids = Vec::new();
+            let mut offset = 0i64;
+            loop {
+                let page = query_day_frames_page(c, day_key, Some(app.id), "all", false, 240, offset)?;
+                assert_eq!(page.matched_count, 3001);
+                paged_ids.extend(page.frames.iter().map(|f| f.id));
+                offset += page.frames.len() as i64;
+                if !page.has_more {
+                    break;
+                }
+                assert!(!page.frames.is_empty());
+            }
+            assert_eq!(paged_ids.len(), 3001, "pagination must visit all 3001 frames");
+            assert_eq!(paged_ids.first().copied(), inserted_ids.first().copied());
+            assert_eq!(paged_ids.last().copied(), inserted_ids.last().copied());
+            let unique: std::collections::HashSet<i64> = paged_ids.iter().copied().collect();
+            assert_eq!(unique.len(), 3001, "pagination must produce 0 duplicates");
+
+            // 2. 回放 800 帧均匀采样必须包含首帧与第 3001 帧，且单调递增
+            let sampled = list_frames_in_range_sampled(c, day_start, day_end, Some(app.id), 800)?;
+            assert_eq!(sampled.len(), 800);
+            assert_eq!(sampled.first().map(|f| f.id), inserted_ids.first().copied());
+            assert_eq!(sampled.last().map(|f| f.id), inserted_ids.last().copied());
+            assert!(sampled.windows(2).all(|w| (w[0].ts_ms, w[0].id) < (w[1].ts_ms, w[1].id)));
+
+            // 3. GIF 180 帧均匀采样工具验证
+            let gif_idx = evenly_sample_indices(500, 180);
+            assert_eq!(gif_idx.len(), 180);
+            assert_eq!(gif_idx.first().copied(), Some(0));
+            assert_eq!(gif_idx.last().copied(), Some(499));
+            assert!(gif_idx.windows(2).all(|w| w[0] < w[1]));
+
+            // 4. 仅有 30 天之前历史帧的应用：total_frames 必须为 1，避免误禁用全部删除按钮
+            let detail = query_app_detail(c, old_app.id, day_key, 30)?;
+            assert_eq!(detail.today_frames, 0);
+            assert_eq!(detail.month_frames, 0);
+            assert_eq!(detail.total_frames, 1);
+
+            // B3：验证 3001 帧详情返回的是「最近 600 帧」（第 2402–3001 帧，下标 2401..=3000）且按升序排列，默认末帧即第 3001 帧
+            let active_detail = query_app_detail(c, app.id, day_key, 1)?;
+            assert_eq!(active_detail.frames.len(), 600);
+            assert_eq!(active_detail.frames.first().map(|f| f.id), Some(inserted_ids[2401]));
+            assert_eq!(active_detail.frames.last().map(|f| f.id), Some(inserted_ids[3000]));
+            assert!(active_detail
+                .frames
+                .windows(2)
+                .all(|w| (w[0].ts_ms, w[0].id) < (w[1].ts_ms, w[1].id)));
+            assert_eq!(active_detail.range_total_frames, 3001);
+            assert_eq!(active_detail.total_frames, 3001);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn stage5_r2_b8_week_top_apps_untruncated_cross_stage_delta_and_sankey_total() {
+        let db = Db::open_in_memory().unwrap();
+        let end_day = "2026-12-14";
+        let prev_day = "2026-12-05"; // 上一个 7 日周期（12-01..12-07）内
+        let (cur_s, _) = local_day_bounds(end_day).unwrap();
+        let (prev_s, _) = local_day_bounds(prev_day).unwrap();
+
+        db.with(|c| {
+            let mk_app = |exe: &str, name: &str, stage: &str| -> AppResult<i64> {
+                Ok(upsert_app(
+                    c,
+                    &UpsertAppParams {
+                        exe_key: exe,
+                        display_name: name,
+                        exe_path: None,
+                        icon_rel_path: None,
+                        dominant_color: None,
+                        default_stage: stage,
+                    },
+                )?
+                .id)
+            };
+
+            let mut cursor = cur_s + 3_600_000;
+            let add_sess = |aid: i64, start: i64, mins: i64, stage: &str| -> AppResult<i64> {
+                let end = start + mins * 60_000;
+                c.execute(
+                    "INSERT INTO sr_sessions (start_ms, end_ms, app_id, stage, source, keystrokes, brief_glance)
+                     VALUES (?1, ?2, ?3, ?4, 'auto', 0, 0)",
+                    params![start, end, aid, stage],
+                )?;
+                Ok(end)
+            };
+
+            // 6 个 flow 大户（40–45m）与 6 个 browse 大户（40–45m）
+            for i in 0..6i64 {
+                let f_id = mk_app(&format!("flow_{i}.exe"), &format!("Flow {i}"), "flow")?;
+                cursor = add_sess(f_id, cursor, 45 - i, "flow")?;
+                let b_id = mk_app(&format!("browse_{i}.exe"), &format!("Browse {i}"), "browse")?;
+                cursor = add_sess(b_id, cursor, 45 - i, "browse")?;
+            }
+
+            // AppCross：在 flow 排第 7（35m）、在 browse 排第 7（35m），两处均被 treemap truncate(6) 截断，
+            // 但合计 70m 应稳居 top_apps 第 1 名！（B8）
+            let cross_id = mk_app("cross.exe", "AppCross", "flow")?;
+            cursor = add_sess(cross_id, cursor, 35, "flow")?;
+            cursor = add_sess(cross_id, cursor, 35, "browse")?;
+
+            // AppShift：上期仅 browse 60m、本期仅 flow 60m，跨分期转移但总时长不变 -> delta_ms 必须为 0（B8）
+            let shift_id = mk_app("shift.exe", "AppShift", "flow")?;
+            let _ = add_sess(shift_id, prev_s + 3_600_000, 60, "browse")?;
+            let _ = add_sess(shift_id, cursor, 60, "flow")?;
+
+            let wk = query_week_overview(c, end_day)?;
+            // 确认 AppCross 确实被截断出 treemap 前 6，却在 top_apps 中排名第 1
+            let in_treemap = wk
+                .treemap
+                .iter()
+                .flat_map(|g| g.apps.iter())
+                .any(|a| a.app_id == cross_id);
+            assert!(!in_treemap, "AppCross is 7th in both stages so treemap(6) drops it");
+            assert_eq!(wk.top_apps[0].app_id, cross_id);
+            assert_eq!(wk.top_apps[0].duration_ms, 70 * 60_000);
+
+            // 确认 AppShift 跨分期转移环比为 0
+            let shift_row = wk
+                .top_apps
+                .iter()
+                .find(|a| a.app_id == shift_id)
+                .expect("AppShift must be in top_apps");
+            assert_eq!(shift_row.duration_ms, 60 * 60_000);
+            assert_eq!(shift_row.delta_ms, 0, "cross-stage transfer with identical duration must have 0 delta");
+
+            // 确认 sankey_total_ms 为未截断全量总和（>= 已截断的 sankey_links 之和）
+            let expected_total_mins: i64 = (0..6).map(|i| 2 * (45 - i)).sum::<i64>() + 70 + 60;
+            assert_eq!(wk.sankey_total_ms, expected_total_mins * 60_000);
+            let links_sum: i64 = wk.sankey_links.iter().map(|l| l.duration_ms).sum();
+            assert!(wk.sankey_total_ms >= links_sum);
             Ok(())
         })
         .unwrap();

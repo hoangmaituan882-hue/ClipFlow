@@ -247,6 +247,25 @@ pub fn enumerate_windows() -> AppResult<Vec<WindowInfo>> {
     sys::window_enum::enumerate_top_level()
 }
 
+pub const SUPPORTS_ISLAND_TOOLBAR: bool = cfg!(windows);
+
+pub fn toolbar_windows() -> AppResult<Vec<WindowInfo>> {
+    #[cfg(windows)]
+    return sys::window_enum::enumerate_apps();
+    #[cfg(not(windows))]
+    Ok(Vec::new())
+}
+
+pub fn open_windows_menu(search: bool) -> AppResult<()> {
+    #[cfg(windows)]
+    return sys::input::open_windows_menu(search);
+    #[cfg(not(windows))]
+    {
+        let _ = search;
+        Err(crate::error::AppError::msg("仅支持 Windows"))
+    }
+}
+
 /// 指定窗口内的可见子控件矩形（截图时的区域细分检测）。
 pub fn enumerate_children(window: WindowHandle) -> AppResult<Vec<PhysicalRect>> {
     sys::window_enum::enumerate_children(window)

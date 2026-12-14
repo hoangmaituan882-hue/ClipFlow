@@ -8,7 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
     KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEINPUT, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
+    VK_ESCAPE, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_S, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
@@ -135,11 +135,29 @@ fn release_modifiers() {
 
 fn send_ctrl(letter: VIRTUAL_KEY) -> AppResult<()> {
     release_modifiers();
+    send_chord(VK_CONTROL, letter)
+}
+
+pub fn open_windows_menu(search: bool) -> AppResult<()> {
+    if [VK_MENU, VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN]
+        .iter()
+        .any(|vk| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0)
+    {
+        return Err(AppError::msg("请先松开修饰键"));
+    }
+    if search {
+        send_chord(VK_LWIN, VK_S)
+    } else {
+        send_chord(VK_CONTROL, VK_ESCAPE)
+    }
+}
+
+fn send_chord(modifier: VIRTUAL_KEY, letter: VIRTUAL_KEY) -> AppResult<()> {
     let inputs = [
-        key(VK_CONTROL, false),
+        key(modifier, false),
         key(letter, false),
         key(letter, true),
-        key(VK_CONTROL, true),
+        key(modifier, true),
     ];
     // SAFETY: 同上。
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };

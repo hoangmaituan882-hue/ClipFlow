@@ -50,6 +50,7 @@ struct IslandState {
     size: (u32, u32),
     scale: f64,
     rects: Vec<LogicalRect>,
+    toolbar: Vec<LogicalRect>,
     pointer_inside: bool,
     hidden_for_fullscreen: bool,
     hidden_for_capture: bool,
@@ -63,6 +64,7 @@ static ISLAND: Mutex<IslandState> = Mutex::new(IslandState {
     size: (0, 0),
     scale: 1.0,
     rects: Vec::new(),
+    toolbar: Vec::new(),
     pointer_inside: false,
     hidden_for_fullscreen: false,
     hidden_for_capture: false,
@@ -230,21 +232,27 @@ fn place_on_primary(win: &WebviewWindow) {
     };
     let s = monitor.scale_factor.max(0.5);
     let b = monitor.bounds;
-    let pw = (LOGICAL_W * s).round().max(1.0) as u32;
+    let toolbar = platform::SUPPORTS_ISLAND_TOOLBAR && state(win.app_handle()).settings.read().island.toolbar_enabled;
+    let area = if toolbar { monitor.work_area } else { b };
+    let pw = if toolbar { area.width } else { (LOGICAL_W * s).round().max(1.0) as u32 };
     let ph = (LOGICAL_H * s).round().max(1.0) as u32;
     // 贴住整块屏幕（不是工作区）的最顶边：岛体从屏幕边缘「长」出来
-    let px = b.x + ((b.width as i32 - pw as i32) / 2);
-    let py = b.y;
+    let px = area.x + ((area.width as i32 - pw as i32) / 2);
+    let py = area.y;
     let _ = platform::place_window(win, px, py, pw, ph);
     let mut st = ISLAND.lock();
+    let width_changed = (f64::from(st.size.0) / st.scale).round() != (f64::from(pw) / s).round();
+    if width_changed || !toolbar {
+        st.toolbar.clear();
+    }
     st.monitor_bounds = b;
     st.origin = (px, py);
     st.size = (pw, ph);
     st.scale = s;
-    if st.rects.is_empty() {
+    if st.rects.is_empty() || width_changed {
         // 前端第一次上报前的兜底：默认收起胶囊的位置
         st.rects = vec![LogicalRect {
-            x: LOGICAL_W / 2.0 - 130.0,
+            x: f64::from(pw) / s / 2.0 - 130.0,
             y: 0.0,
             width: 260.0,
             height: 40.0,
@@ -255,7 +263,9 @@ fn place_on_primary(win: &WebviewWindow) {
 fn apply_region(win: &WebviewWindow) {
     let (scale, size, rects) = {
         let st = ISLAND.lock();
-        (st.scale.max(0.5), st.size, st.rects.clone())
+        let mut rects = st.rects.clone();
+        rects.extend_from_slice(&st.toolbar);
+        (st.scale.max(0.5), st.size, rects)
     };
     let (pw, ph) = (size.0 as i32, size.1 as i32);
     if pw <= 0 || ph <= 0 {
@@ -283,13 +293,17 @@ fn apply_region(win: &WebviewWindow) {
 }
 
 /// 前端上报当前画出来的矩形（窗口逻辑像素）。
-pub fn set_region(app: &AppHandle, rects: Vec<LogicalRect>) {
+pub fn set_region(app: &AppHandle, rects: Vec<LogicalRect>, toolbar: Vec<LogicalRect>, canvas_width: u32) {
     {
         let mut st = ISLAND.lock();
-        if rects_close(&st.rects, &rects) {
+        if (f64::from(st.size.0) / st.scale - f64::from(canvas_width)).abs() > 1.0 {
+            return;
+        }
+        if rects_close(&st.rects, &rects) && rects_close(&st.toolbar, &toolbar) {
             return;
         }
         st.rects = rects;
+        st.toolbar = toolbar;
     }
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -479,6 +493,7 @@ fn emit_hover(app: &AppHandle, inside: bool, cx: i32, cy: i32, origin: (i32, i32
 }
 
 fn watcher_loop(app: AppHandle) {
+    let mut last_foreground = None;
     let mut last_fs_check = Instant::now() - Duration::from_secs(2);
     let mut outside_since: Option<Instant> = None;
     let mut last_cursor: Option<(i32, i32)> = None;
@@ -486,10 +501,10 @@ fn watcher_loop(app: AppHandle) {
 
     loop {
         let seen_wake = *WATCHER_WAKE_LOCK.lock();
-        let (enabled, hide_in_fullscreen) = {
+        let (enabled, hide_in_fullscreen, toolbar) = {
             let st = state(&app);
             let s = st.settings.read();
-            (s.island.enabled, s.island.hide_in_fullscreen)
+            (s.island.enabled, s.island.hide_in_fullscreen, s.island.toolbar_enabled)
         };
         if !enabled {
             outside_since = None;
@@ -507,6 +522,13 @@ fn watcher_loop(app: AppHandle) {
                 let st = ISLAND.lock();
                 (st.monitor_bounds, st.hidden_for_fullscreen, st.hidden_for_capture)
             };
+            if toolbar && !hidden_cap && !was_hidden {
+                let current = platform::foreground_window();
+                if last_foreground != current {
+                    last_foreground = current;
+                    let _ = app.emit_to(WINDOW, events::ISLAND_APPS_CHANGED, ());
+                }
+            }
             if !hidden_cap && (hide_in_fullscreen || was_hidden) {
                 let should_hide =
                     hide_in_fullscreen && !bounds.is_empty() && platform::is_fullscreen_on_monitor(bounds);

@@ -165,6 +165,12 @@ pub fn start(app: &AppHandle) {
     imp::spawn(app);
 }
 
+/// 供 Pulse 媒体轨在灵动岛关闭时独立唤醒 SMTC 媒体监听（其余音量/蓝牙/系统线程在灵动岛关闭时仍保持休眠，P2-03）。
+pub fn ensure_media_started(app: &AppHandle) {
+    start(app);
+    MEDIA_WAKE.notify();
+}
+
 pub fn current_media() -> Option<MediaSnapshot> {
     MEDIA.lock().clone()
 }
@@ -247,13 +253,27 @@ fn publish_media(app: &AppHandle, snap: MediaSnapshot, art: Option<Option<String
         *cur = Some(snap.clone());
         changed
     };
-    if changed {
+    if changed && enabled(app) && state(app).settings.read().island.show_media {
         let _ = app.emit_to(super::WINDOW, events::ISLAND_MEDIA, &snap);
     }
 }
 
-/// 在线封面补全异步回来后调用：仅当用户仍在听同一首曲目且尚未拿到 SMTC 封面时写回并通知前端刷新。
+/// 仅当灵动岛开启且启用媒体显示时才允许拉取/发送在线封面（Pulse 独立本地媒体记录绝不触发外网封面请求，B1 / P2-03）。
+#[inline]
+pub(crate) fn should_fetch_media_artwork(island_enabled: bool, island_show_media: bool) -> bool {
+    island_enabled && island_show_media
+}
+
+/// 在线封面补全异步回来后调用：仅当灵动岛仍启用媒体显示、且用户仍在听同一首曲目且尚未拿到 SMTC 封面时写回并通知前端刷新（B1）。
 pub fn apply_fallback_art(app: &AppHandle, expected_art_key: &str, data_url: String) {
+    let allow_island_media = {
+        let st = state(app);
+        let s = st.settings.read();
+        should_fetch_media_artwork(s.island.enabled, s.island.show_media)
+    };
+    if !allow_island_media {
+        return;
+    }
     let updated = {
         let mut cur = MEDIA.lock();
         let Some(snap) = cur.as_mut() else {
@@ -310,7 +330,7 @@ mod imp {
 
     use super::{
         enabled, publish_media, AudioLevelPayload, DevicePayload, MediaSnapshot, PowerPayload, SystemSnapshot,
-        VolumePayload, AUDIO_WAKE, DEVICE_WAKE, KEEP_AWAKE, LAST_VOLUME, LEVELS_WANTED, MEDIA_WAKE,
+        VolumePayload, AUDIO_WAKE, DEVICE_WAKE, KEEP_AWAKE, LAST_VOLUME, LEVELS_WANTED, MEDIA, MEDIA_WAKE,
         SYSTEM_WAKE, SYSTEM_WANTED,
     };
     use crate::error::{AppError, AppResult};
@@ -418,13 +438,15 @@ mod imp {
         m.GetCurrentSession().ok()
     }
 
-    /// 读一次当前媒体会话：切歌时立读 SMTC 封面；若播放器延迟推图则重试最多 3 次，仍无图时交给在线封面源异步补全。
+    /// 读一次当前媒体会话：仅当 `allow_artwork == true`（灵动岛启用媒体显示）时才读封面或触发在线封面补全；
+    /// Pulse 独立监听时只读本地 SMTC 文本元数据，零外网封面请求（B1 / P2-03）。
     fn read_snapshot(
         app: &AppHandle,
         m: &SessionManager,
         art_key: &mut String,
         art_retries: &mut u8,
         fallback_fired: &mut bool,
+        allow_artwork: bool,
     ) -> windows::core::Result<(MediaSnapshot, Option<Option<String>>, Option<MediaSession>)> {
         let Some(session) = pick_active_session(m) else {
             return Ok((
@@ -450,7 +472,14 @@ mod imp {
             .as_ref()
             .is_some_and(|m| m.art_key == key && m.has_art);
 
-        let art = if key != *art_key {
+        let art = if !allow_artwork {
+            if key != *art_key {
+                *art_key = key.clone();
+                *art_retries = 0;
+                *fallback_fired = false;
+            }
+            None
+        } else if key != *art_key {
             *art_key = key.clone();
             *art_retries = 0;
             *fallback_fired = false;
@@ -483,13 +512,22 @@ mod imp {
             .map(|c| (c.IsPreviousEnabled().unwrap_or(false), c.IsNextEnabled().unwrap_or(false)))
             .unwrap_or((false, false));
 
-        let has_art = match &art {
-            Some(a) => a.is_some(),
-            None => currently_has_art,
+        let has_art = if !allow_artwork {
+            false
+        } else {
+            match &art {
+                Some(a) => a.is_some(),
+                None => currently_has_art,
+            }
         };
 
-        // 若 SMTC 连续 1 次延迟重试后仍无缩略图（如网易云 / QQ 音乐 / 本地播放器），后台异步在线补全封面
-        if !title.is_empty() && !has_art && !*fallback_fired && *art_retries >= 1 {
+        // 若 SMTC 连续 1 次延迟重试后仍无缩略图，仅在实时复核灵动岛仍启用媒体显示时后台异步在线补全封面（B1）
+        let live_allow_artwork = allow_artwork && {
+            let st = super::state(app);
+            let s = st.settings.read();
+            super::should_fetch_media_artwork(s.island.enabled, s.island.show_media)
+        };
+        if live_allow_artwork && !title.is_empty() && !has_art && !*fallback_fired && *art_retries >= 1 {
             *fallback_fired = true;
             super::super::artwork::fetch_fallback_async(
                 app,
@@ -613,9 +651,13 @@ mod imp {
         let mut fallback_fired = false;
         loop {
             let seen = MEDIA_WAKE.snapshot();
-            if !enabled(&app) || !crate::state::state(&app).settings.read().island.show_media {
+            let island_media_on =
+                enabled(&app) && crate::state::state(&app).settings.read().island.show_media;
+            let pulse_media_on = crate::screen_record::pulse::is_media_tracking_active();
+            if !island_media_on && !pulse_media_on {
                 watched = None;
                 mgr_guard = None;
+                *MEDIA.lock() = None;
                 MEDIA_WAKE.wait_if_unchanged(seen);
                 continue;
             }
@@ -626,7 +668,14 @@ mod imp {
                 MEDIA_WAKE.wait_timeout_if_unchanged(seen, Duration::from_secs(6));
                 continue;
             };
-            match read_snapshot(&app, &guard.mgr, &mut art_key, &mut art_retries, &mut fallback_fired) {
+            match read_snapshot(
+                &app,
+                &guard.mgr,
+                &mut art_key,
+                &mut art_retries,
+                &mut fallback_fired,
+                island_media_on,
+            ) {
                 Ok((snap, art, active_session)) => {
                     match active_session {
                         Some(s) => {
@@ -639,8 +688,8 @@ mod imp {
                             watched = None;
                         }
                     }
-                    let wait_dur = if snap.active && !snap.has_art && art_retries < 3 {
-                        // 等待播放器异步推送封面缩略图的短暂窗口
+                    let wait_dur = if island_media_on && snap.active && !snap.has_art && art_retries < 3 {
+                        // 仅灵动岛启用媒体显示时等待播放器异步推送封面缩略图
                         Duration::from_millis(900)
                     } else if snap.playing {
                         // 播控 / 切歌 / 拖动均由 SMTC 事件实时唤醒，此处仅作低频兜底校验

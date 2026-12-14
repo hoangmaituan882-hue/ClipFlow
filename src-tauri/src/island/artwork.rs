@@ -317,6 +317,36 @@ async fn download_art(client: &reqwest::Client, url: &str) -> Option<String> {
     encode_art_data_url(&bytes, &hint)
 }
 
+/// 仅当非离线且灵动岛启用了媒体显示时，才允许向外部封面服务发请求（B1）。
+#[inline]
+pub(crate) fn can_dispatch_online_artwork(
+    offline_mode: bool,
+    island_enabled: bool,
+    island_show_media: bool,
+) -> bool {
+    !offline_mode && super::live::should_fetch_media_artwork(island_enabled, island_show_media)
+}
+
+#[inline]
+fn live_artwork_allowed(app: &AppHandle) -> bool {
+    let st = state(app);
+    let s = st.settings.read();
+    can_dispatch_online_artwork(s.general.offline_mode, s.island.enabled, s.island.show_media)
+}
+
+/// 可注入测试的在线封面派发门禁：实时复核授权并按需执行远程拉取回调（B1）。
+pub(crate) fn dispatch_fallback_with_guard<A, F>(authorize: A, on_dispatch: F) -> bool
+where
+    A: Fn() -> bool,
+    F: FnOnce(),
+{
+    if !authorize() {
+        return false;
+    }
+    on_dispatch();
+    true
+}
+
 /// 异步触发在线封面补全：缓存命中直接回填，否则后台查询 iTunes → Deezer 并写回当前曲目。
 pub fn fetch_fallback_async(
     app: &AppHandle,
@@ -325,6 +355,9 @@ pub fn fetch_fallback_async(
     artist: String,
     album: String,
 ) {
+    if !live_artwork_allowed(app) {
+        return;
+    }
     let clean_title = clean_query_text(&title);
     let clean_artist = clean_query_text(&artist);
     if clean_title.is_empty() {
@@ -342,7 +375,7 @@ pub fn fetch_fallback_async(
         }
         return;
     }
-    if state(app).settings.read().general.offline_mode {
+    if !live_artwork_allowed(app) {
         return;
     }
     {
@@ -355,40 +388,70 @@ pub fn fetch_fallback_async(
     }
 
     let app_handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let result = async {
-            let client = net::client(&app_handle, Purpose::Update);
-            let term = if clean_artist.is_empty() {
-                clean_title.clone()
-            } else {
-                format!("{clean_title} {clean_artist}")
-            };
-            let primary_country = if has_cjk(&term) { "CN" } else { "US" };
-            let secondary_country = if primary_country == "CN" { "HK" } else { "JP" };
+    let mut spawned = false;
+    let _ = dispatch_fallback_with_guard(
+        || live_artwork_allowed(app),
+        || {
+            spawned = true;
+            let app_handle = app_handle.clone();
+            let cache_key = cache_key.clone();
+            let art_key = art_key.clone();
+            let clean_title = clean_title.clone();
+            let clean_artist = clean_artist.clone();
+            let album = album.clone();
+            tauri::async_runtime::spawn(async move {
+                let result = if !live_artwork_allowed(&app_handle) {
+                    None
+                } else {
+                    async {
+                        let client = net::client(&app_handle, Purpose::Update);
+                        let term = if clean_artist.is_empty() {
+                            clean_title.clone()
+                        } else {
+                            format!("{clean_title} {clean_artist}")
+                        };
+                        let primary_country = if has_cjk(&term) { "CN" } else { "US" };
+                        let secondary_country = if primary_country == "CN" { "HK" } else { "JP" };
 
-            let mut url = search_itunes(&client, &term, primary_country, &clean_title, &clean_artist, &album).await;
-            if url.is_none() {
-                url = search_itunes(&client, &term, secondary_country, &clean_title, &clean_artist, &album).await;
-            }
-            if url.is_none() && !clean_artist.is_empty() {
-                url = search_itunes(&client, &clean_title, primary_country, &clean_title, &clean_artist, &album).await;
-            }
-            if url.is_none() {
-                url = search_deezer(&client, &term, &clean_title, &clean_artist).await;
-            }
-            let art_url = url?;
-            download_art(&client, &art_url).await
-        }
-        .await;
+                        if !live_artwork_allowed(&app_handle) {
+                            return None;
+                        }
+                        let mut url = search_itunes(&client, &term, primary_country, &clean_title, &clean_artist, &album).await;
+                        if url.is_none() && live_artwork_allowed(&app_handle) {
+                            url = search_itunes(&client, &term, secondary_country, &clean_title, &clean_artist, &album).await;
+                        }
+                        if url.is_none() && !clean_artist.is_empty() && live_artwork_allowed(&app_handle) {
+                            url = search_itunes(&client, &clean_title, primary_country, &clean_title, &clean_artist, &album).await;
+                        }
+                        if url.is_none() && live_artwork_allowed(&app_handle) {
+                            url = search_deezer(&client, &term, &clean_title, &clean_artist).await;
+                        }
+                        let art_url = url?;
+                        if !live_artwork_allowed(&app_handle) {
+                            return None;
+                        }
+                        download_art(&client, &art_url).await
+                    }
+                    .await
+                };
 
-        cache_put(cache_key.clone(), result.clone());
+                if result.is_some() || live_artwork_allowed(&app_handle) {
+                    cache_put(cache_key.clone(), result.clone());
+                }
+                if let Some(map) = IN_FLIGHT.lock().as_mut() {
+                    map.remove(&cache_key);
+                }
+                if let Some(data_url) = result {
+                    super::live::apply_fallback_art(&app_handle, &art_key, data_url);
+                }
+            });
+        },
+    );
+    if !spawned {
         if let Some(map) = IN_FLIGHT.lock().as_mut() {
             map.remove(&cache_key);
         }
-        if let Some(data_url) = result {
-            super::live::apply_fallback_art(&app_handle, &art_key, data_url);
-        }
-    });
+    }
 }
 
 #[cfg(test)]
@@ -436,5 +499,58 @@ mod tests {
             pick_best_itunes_art(&items, "兰亭序", "周杰伦", "魔杰座").as_deref(),
             Some("https://cdn/jay/300x300bb.jpg")
         );
+    }
+
+    #[test]
+    fn online_artwork_dispatch_blocks_when_island_disabled_or_revoked_midflight() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let http_dispatches = AtomicUsize::new(0);
+        let island_enabled = AtomicBool::new(false);
+        let island_show_media = AtomicBool::new(true);
+        let offline = AtomicBool::new(false);
+
+        let authorize = || {
+            can_dispatch_online_artwork(
+                offline.load(Ordering::SeqCst),
+                island_enabled.load(Ordering::SeqCst),
+                island_show_media.load(Ordering::SeqCst),
+            )
+        };
+
+        // 1. 灵动岛关闭（仅开 Pulse 本地媒体轨）：0 次外网派发（B1）
+        assert!(!dispatch_fallback_with_guard(authorize, || {
+            http_dispatches.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(http_dispatches.load(Ordering::SeqCst), 0);
+
+        // 2. 灵动岛开启但关闭媒体显示：0 次外网派发
+        island_enabled.store(true, Ordering::SeqCst);
+        island_show_media.store(false, Ordering::SeqCst);
+        assert!(!dispatch_fallback_with_guard(authorize, || {
+            http_dispatches.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(http_dispatches.load(Ordering::SeqCst), 0);
+
+        // 3. 开启媒体显示但离线模式：0 次外网派发
+        island_show_media.store(true, Ordering::SeqCst);
+        offline.store(true, Ordering::SeqCst);
+        assert!(!dispatch_fallback_with_guard(authorize, || {
+            http_dispatches.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(http_dispatches.load(Ordering::SeqCst), 0);
+
+        // 4. 在线且双开时允许派发；随后中途关岛立即阻止下一阶段派发
+        offline.store(false, Ordering::SeqCst);
+        assert!(dispatch_fallback_with_guard(authorize, || {
+            http_dispatches.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(http_dispatches.load(Ordering::SeqCst), 1);
+
+        island_enabled.store(false, Ordering::SeqCst);
+        assert!(!dispatch_fallback_with_guard(authorize, || {
+            http_dispatches.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(http_dispatches.load(Ordering::SeqCst), 1);
     }
 }

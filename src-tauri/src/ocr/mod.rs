@@ -328,6 +328,35 @@ pub fn recognize(
     })
 }
 
+/// 仅执行指定的单个本地 OCR 引擎（`paddle` | `rapid` | `system`），不自动跨引擎回退；
+/// 供「屏幕时间」可控降级链精准记录实际命中的引擎与逐块置信度。
+pub fn recognize_single_local(
+    app: &AppHandle,
+    image: &RgbaImage,
+    kind: &str,
+) -> AppResult<OcrResult> {
+    ensure_reaper(app);
+    let st = state(app);
+    *st.ocr.last_used.lock() = Some(Instant::now());
+    let started = Instant::now();
+    let (blocks, used) = match kind {
+        "paddle" => (run_engine(app, Engine::Paddle, image)?, "PaddleOCR"),
+        "rapid" => (run_engine(app, Engine::Rapid, image)?, "RapidOCR"),
+        "system" => (run_system(image)?, platform::system_ocr_name()),
+        other => return Err(AppError::msg(format!("未知本地 OCR 引擎：{other}"))),
+    };
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let r = reflow::reflow(&blocks);
+    Ok(OcrResult {
+        blocks,
+        paragraphs: r.paragraphs,
+        plain_text: r.plain_text,
+        raw_text: r.raw_text,
+        engine: used.to_string(),
+        elapsed_ms,
+    })
+}
+
 // ───────────────────────── 识字窗口任务 ─────────────────────────
 
 pub fn ensure_window(app: &AppHandle) -> AppResult<tauri::WebviewWindow> {

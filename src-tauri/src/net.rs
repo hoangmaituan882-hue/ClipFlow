@@ -5,6 +5,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use tauri::AppHandle;
 
+use crate::error::{AppError, AppResult};
 use crate::state::state;
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 Edg/130.0";
@@ -68,4 +69,60 @@ pub fn client(app: &AppHandle, purpose: Purpose) -> reqwest::Client {
     cache.retain(|(p, _, _)| *p != purpose);
     cache.push((purpose, key, client.clone()));
     client
+}
+
+/// 构造**禁止自动重定向**的受门禁 HTTP 客户端（供屏幕时间 AI 与云 OCR 使用，防止 307/308 自动重发截图绕过授权与按次计费，B1-B）。
+/// 客户端构造失败时直接返回本地准备错误，绝不回落 `unwrap_or_default()` 恢复默认重定向策略。
+pub fn try_client_no_redirect(app: &AppHandle, purpose: Purpose) -> AppResult<reqwest::Client> {
+    static CACHE: Mutex<Vec<(Purpose, String, reqwest::Client)>> = Mutex::new(Vec::new());
+    let net = state(app).settings.read().network.clone();
+    let key = format!("{}|{}", net.proxy_mode, net.proxy_url);
+    let mut cache = CACHE.lock();
+    if let Some((_, _, c)) = cache.iter().find(|(p, k, _)| *p == purpose && *k == key) {
+        return Ok(c.clone());
+    }
+    let mut builder = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(if purpose == Purpose::Translate {
+            5
+        } else {
+            15
+        }));
+    builder = match purpose {
+        Purpose::Translate => builder.timeout(Duration::from_secs(5)),
+        Purpose::Ai => builder.read_timeout(Duration::from_secs(120)),
+        Purpose::Sync => builder.timeout(Duration::from_secs(90)),
+        Purpose::Update => builder.timeout(Duration::from_secs(20)),
+        Purpose::Download => builder.read_timeout(Duration::from_secs(60)),
+    };
+    builder = match net.proxy_mode.as_str() {
+        "none" => builder.no_proxy(),
+        "custom" if !net.proxy_url.is_empty() => {
+            let url = if net.proxy_url.contains("://") {
+                net.proxy_url.clone()
+            } else {
+                format!("http://{}", net.proxy_url)
+            };
+            let proxy = reqwest::Proxy::all(&url)
+                .map_err(|err| AppError::msg(format!("自定义代理地址无效：{err}")))?;
+            builder.proxy(proxy)
+        }
+        _ => builder,
+    };
+    let client = builder
+        .build()
+        .map_err(|err| AppError::msg(format!("构造受门禁 HTTP 客户端失败：{err}")))?;
+    cache.retain(|(p, _, _)| *p != purpose);
+    cache.push((purpose, key, client.clone()));
+    Ok(client)
+}
+
+#[cfg(test)]
+pub(crate) fn test_no_redirect_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("build no-redirect test client")
 }

@@ -3,8 +3,8 @@
 use serde_json::{json, Value};
 
 use super::{
-    api_error, dedup_bodies, fixed_sampling, legacy_claude, send_first_ok, Params, Piece, Prepared,
-    Sse, NOTICE_NO_THINKING,
+    api_error, dedup_bodies, fixed_sampling, legacy_claude, Params, Piece, Prepared, Sse,
+    NOTICE_NO_THINKING,
 };
 use crate::error::{AppError, AppResult};
 
@@ -121,17 +121,38 @@ pub async fn stream(
     key: Option<&str>,
     params: &Params,
     messages: &[Prepared],
+    on_piece: impl FnMut(Piece),
+) -> AppResult<Option<String>> {
+    stream_gated_typed(client, base, key, params, messages, |_| Ok(()), on_piece)
+        .await
+        .map_err(super::AttemptDispatchError::into_app_error)
+}
+
+pub async fn stream_gated_typed(
+    client: &reqwest::Client,
+    base: &str,
+    key: Option<&str>,
+    params: &Params,
+    messages: &[Prepared],
+    before_attempt: impl FnMut(usize) -> AppResult<()>,
     mut on_piece: impl FnMut(Piece),
-) -> AppResult<()> {
+) -> Result<Option<String>, super::AttemptDispatchError> {
     let url = format!("{}/v1/messages", root(base));
     let bodies = bodies(params, messages);
-    let (mut resp, used) =
-        send_first_ok(&bodies, |body| headers(client.post(&url), key).json(body)).await?;
+    let (mut resp, used) = super::send_first_ok_gated(&bodies, before_attempt, |body| {
+        headers(client.post(&url), key).json(body)
+    })
+    .await?;
     if used > 0 && params.effort.is_some() {
         on_piece(Piece::Notice(NOTICE_NO_THINKING));
     }
     let mut sse = Sse::default();
-    while let Some(chunk) = resp.chunk().await? {
+    let mut stop_reason: Option<String> = None;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| super::AttemptDispatchError::Remote(AppError::from(e)))?
+    {
         for data in sse.feed(&chunk) {
             let Ok(event) = serde_json::from_str::<Value>(&data) else {
                 continue;
@@ -153,16 +174,23 @@ pub async fn stream(
                         }
                     }
                 }
-                Some("message_stop") => return Ok(()),
+                Some("message_delta") => {
+                    if let Some(sr) = event["delta"]["stop_reason"].as_str().filter(|s| !s.is_empty()) {
+                        stop_reason = Some(sr.to_string());
+                    }
+                }
+                Some("message_stop") => return Ok(stop_reason),
                 Some("error") => {
                     let msg = event["error"]["message"].as_str().unwrap_or("服务返回错误");
-                    return Err(AppError::msg(msg.to_string()));
+                    return Err(super::AttemptDispatchError::Remote(AppError::msg(
+                        msg.to_string(),
+                    )));
                 }
                 _ => {}
             }
         }
     }
-    Ok(())
+    Ok(stop_reason)
 }
 
 #[cfg(test)]
@@ -176,6 +204,7 @@ mod tests {
             temperature: 0.7,
             max_tokens: 0,
             effort,
+            json_object: false,
         }
     }
 

@@ -287,6 +287,18 @@ impl AppPaths {
         Ok(paths)
     }
 
+    #[cfg(test)]
+    pub fn for_test(root: PathBuf) -> Self {
+        let _ = std::fs::create_dir_all(&root);
+        Self {
+            default_root: root.clone(),
+            root,
+            resources: None,
+            migrated_from: None,
+            relocated: None,
+        }
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

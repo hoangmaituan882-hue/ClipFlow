@@ -19,7 +19,90 @@ use std::path::Path;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
+
+/// 仅当 SQLite 明确报告库文件损坏或非数据库文件时返回 `true`（锁定、磁盘满、权限不足、迁移 SQL 失败均不视为损坏，避免误换空库）。
+pub fn is_corrupt_db_error(err: &AppError) -> bool {
+    match err {
+        AppError::Db(rusqlite::Error::SqliteFailure(e, _)) => matches!(
+            e.code,
+            rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+        ),
+        _ => false,
+    }
+}
+
+fn quarantine_marker_path(db_path: &Path) -> std::path::PathBuf {
+    db_path.with_extension("db.quarantine.inprogress")
+}
+
+/// 仅在确认库损坏时将主库及关联 `-wal` / `-shm` 成套改名备份到 `.broken.<tag>`。
+/// - 使用 `try_exists()` 探测附属文件，元数据读取异常时保守报错不继续；
+/// - 转移前写入 `.quarantine.inprogress` 标记，全部成功后再清除，防止进程半途中断后下次静默建空库；
+/// - 任一文件转移失败时逐项反向回滚并核查回滚结果，绝不误报“已回滚”（B5 / Important 2）。
+pub fn quarantine_corrupt_db_files(db_path: &Path, tag: &str) -> AppResult<()> {
+    let broken_main = db_path.with_extension(format!("db.broken.{tag}"));
+    let marker = quarantine_marker_path(db_path);
+    let mut pairs: Vec<(std::path::PathBuf, std::path::PathBuf)> =
+        vec![(db_path.to_path_buf(), broken_main.clone())];
+    for suffix in ["-wal", "-shm"] {
+        let mut src = db_path.as_os_str().to_os_string();
+        src.push(suffix);
+        let src_path = std::path::PathBuf::from(src);
+        let exists = src_path.try_exists().map_err(|err| {
+            AppError::msg(format!(
+                "探测损坏数据库附属文件失败（已中止隔离）：{} ({err})",
+                src_path.display()
+            ))
+        })?;
+        if exists {
+            let mut dst = broken_main.as_os_str().to_os_string();
+            dst.push(suffix);
+            pairs.push((src_path, std::path::PathBuf::from(dst)));
+        }
+    }
+
+    std::fs::write(&marker, format!("tag={tag}\n")).map_err(|err| {
+        AppError::msg(format!(
+            "写入数据库隔离状态标记失败（已中止隔离）：{} ({err})",
+            marker.display()
+        ))
+    })?;
+
+    let mut moved: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+    for (src, dst) in pairs {
+        if let Err(err) = std::fs::rename(&src, &dst) {
+            // 逐项反向回滚并检查每一步回滚是否成功
+            let mut rollback_errors: Vec<String> = Vec::new();
+            for (orig_src, orig_dst) in moved.into_iter().rev() {
+                if let Err(rb_err) = std::fs::rename(&orig_dst, &orig_src) {
+                    rollback_errors.push(format!(
+                        "{} -> {} ({rb_err})",
+                        orig_dst.display(),
+                        orig_src.display()
+                    ));
+                }
+            }
+            if rollback_errors.is_empty() {
+                let _ = std::fs::remove_file(&marker);
+                return Err(AppError::msg(format!(
+                    "隔离损坏数据库文件失败（已完整回滚）：{} -> {} ({err})",
+                    src.display(),
+                    dst.display()
+                )));
+            }
+            return Err(AppError::msg(format!(
+                "隔离损坏数据库文件失败且回滚不完整（已保留隔离标记防止自动建空库）：{} -> {} ({err})；回滚失败项：{}",
+                src.display(),
+                dst.display(),
+                rollback_errors.join("; ")
+            )));
+        }
+        moved.push((src, dst));
+    }
+    let _ = std::fs::remove_file(&marker);
+    Ok(())
+}
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../../migrations/001_init.sql")),
@@ -35,6 +118,13 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (11, include_str!("../../migrations/011_screen_record_storage.sql")),
     (12, include_str!("../../migrations/012_screen_record_dynamics.sql")),
     (13, include_str!("../../migrations/013_pulse_telemetry.sql")),
+    (14, include_str!("../../migrations/014_screen_record_frame_note.sql")),
+    (15, include_str!("../../migrations/015_screen_record_ocr_confidence_and_manual_tag.sql")),
+    (16, include_str!("../../migrations/016_screen_record_stage3_indexes.sql")),
+    (17, include_str!("../../migrations/017_screen_record_maint_cover_keyset.sql")),
+    (18, include_str!("../../migrations/018_screen_record_manual_override.sql")),
+    (19, include_str!("../../migrations/019_screen_record_dynamics_retry.sql")),
+    (20, include_str!("../../migrations/020_screen_record_dynamics_staging.sql")),
 ];
 
 pub struct Db {
@@ -43,7 +133,30 @@ pub struct Db {
 
 impl Db {
     pub fn open(path: &Path) -> AppResult<Self> {
-        let existed = path.exists();
+        // 检查是否存在上次未完成的损坏库隔离标记，或主库缺失但残留孤儿 -wal/-shm（防止静默建空库覆盖历史，Important 2）
+        let marker = quarantine_marker_path(path);
+        if marker.try_exists().unwrap_or(true) {
+            return Err(AppError::msg(format!(
+                "检测到上次数据库损坏隔离未完成（标记文件 {} 仍存在），已停止自动建库以避免覆盖历史数据，请先人工核查备份文件",
+                marker.display()
+            )));
+        }
+        let existed = path.try_exists().map_err(|err| {
+            AppError::msg(format!("无法检测数据库文件状态 {}：{err}", path.display()))
+        })?;
+        if !existed {
+            for suffix in ["-wal", "-shm"] {
+                let mut sidecar = path.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                let sp = std::path::PathBuf::from(sidecar);
+                if sp.try_exists().unwrap_or(true) {
+                    return Err(AppError::msg(format!(
+                        "主数据库文件缺失但检测到残留附属文件 {}，已阻止新建空库以防历史 WAL 错配",
+                        sp.display()
+                    )));
+                }
+            }
+        }
         let conn = Connection::open(path)?;
         apply_pragmas(&conn)?;
         migrate(&conn, existed.then_some(path))?;
@@ -121,16 +234,31 @@ fn migrate(conn: &Connection, existing_file: Option<&Path>) -> AppResult<()> {
 
     if let (Some(file), true) = (existing_file, current > 0) {
         let backup = file.with_extension(format!("db.bak.v{current}"));
-        // VACUUM INTO 得到的是一致的快照，比直接拷文件（还有 WAL）可靠
-        let _ = std::fs::remove_file(&backup);
-        if let Err(err) = conn.execute("VACUUM INTO ?1", [backup.to_string_lossy()]) {
-            tracing::warn!("迁移前备份数据库失败：{err}");
+        let backup_tmp = file.with_extension(format!(
+            "db.bak.v{current}.tmp.{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        // VACUUM INTO 先写独立临时快照，成功后再原子替换正式备份；备份失败时中止危险迁移并保留原有备份（B5）
+        if let Err(err) = conn.execute("VACUUM INTO ?1", [backup_tmp.to_string_lossy()]) {
+            let _ = std::fs::remove_file(&backup_tmp);
+            return Err(AppError::msg(format!(
+                "数据库迁移前创建一致性备份失败，已中止迁移以保护历史数据：{err}"
+            )));
+        }
+        if let Err(err) = std::fs::rename(&backup_tmp, &backup) {
+            let _ = std::fs::remove_file(&backup_tmp);
+            return Err(AppError::msg(format!(
+                "数据库迁移前保存备份快照失败，已中止迁移以保护历史数据：{err}"
+            )));
         }
     }
 
     for (version, sql) in pending {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(sql)?;
+        if *version == 14 {
+            screen_record::rebuild_frames_fts(&tx)?;
+        }
         tx.execute(
             "INSERT INTO schema_version(version, applied_at) VALUES (?1, ?2)",
             params![version, now_ms()],
@@ -161,4 +289,297 @@ pub(crate) fn fts_upsert(conn: &Connection, table: &str, rowid: i64, text: &str)
 pub(crate) fn fts_delete(conn: &Connection, table: &str, rowid: i64) -> AppResult<()> {
     conn.execute(&format!("DELETE FROM {table} WHERE rowid = ?1"), [rowid])?;
     Ok(())
+}
+
+pub(crate) fn kv_get(conn: &Connection, key: &str) -> AppResult<Option<String>> {
+    Ok(conn
+        .query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
+        .optional()?)
+}
+
+pub(crate) fn kv_set(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO kv(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_db_classifier_ignores_busy_and_io_errors() {
+        let corrupt = AppError::Db(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+            None,
+        ));
+        let not_db = AppError::Db(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+            None,
+        ));
+        let busy = AppError::Db(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        ));
+        let io_err = AppError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "locked",
+        ));
+
+        assert!(is_corrupt_db_error(&corrupt));
+        assert!(is_corrupt_db_error(&not_db));
+        assert!(!is_corrupt_db_error(&busy));
+        assert!(!is_corrupt_db_error(&io_err));
+    }
+
+    #[test]
+    fn quarantine_moves_db_with_wal_and_shm_together() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipflow-db-quarantine-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("chenocr.db");
+        let wal = dir.join("chenocr.db-wal");
+        let shm = dir.join("chenocr.db-shm");
+        std::fs::write(&db, b"corrupt").unwrap();
+        std::fs::write(&wal, b"wal").unwrap();
+        std::fs::write(&shm, b"shm").unwrap();
+
+        quarantine_corrupt_db_files(&db, "20261212").unwrap();
+        assert!(!db.exists());
+        assert!(!wal.exists());
+        assert!(!shm.exists());
+        assert!(dir.join("chenocr.db.broken.20261212").exists());
+        assert!(dir.join("chenocr.db.broken.20261212-wal").exists());
+        assert!(dir.join("chenocr.db.broken.20261212-shm").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quarantine_rolls_back_main_db_when_sidecar_rename_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipflow-db-quarantine-rb-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("chenocr.db");
+        let wal = dir.join("chenocr.db-wal");
+        std::fs::write(&db, b"corrupt").unwrap();
+        std::fs::write(&wal, b"wal").unwrap();
+        // 预先在目标位置创建一个非空目录，强制 wal 的 rename 失败
+        let blocking_dst = dir.join("chenocr.db.broken.20261212-wal");
+        std::fs::create_dir_all(blocking_dst.join("blocker")).unwrap();
+
+        let res = quarantine_corrupt_db_files(&db, "20261212");
+        assert!(res.is_err(), "sidecar failure must fail quarantine");
+        assert!(db.exists(), "main db must be rolled back to original path");
+        assert!(wal.exists(), "wal must remain intact");
+        assert!(
+            !quarantine_marker_path(&db).exists(),
+            "marker should be cleared after clean rollback"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn db_open_refuses_to_create_empty_db_when_quarantine_marker_or_orphan_wal_exists() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipflow-db-open-guard-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("chenocr.db");
+
+        // 场景 1：存在未完成的隔离状态标记
+        let marker = quarantine_marker_path(&db_path);
+        std::fs::write(&marker, b"tag=20261212\n").unwrap();
+        assert!(
+            Db::open(&db_path).is_err(),
+            "Db::open must refuse when quarantine marker is present"
+        );
+        assert!(!db_path.exists(), "Db::open must not create an empty DB");
+        let _ = std::fs::remove_file(&marker);
+
+        // 场景 2：主库缺失但存在孤儿 -wal 文件
+        let wal = dir.join("chenocr.db-wal");
+        std::fs::write(&wal, b"orphan wal").unwrap();
+        assert!(
+            Db::open(&db_path).is_err(),
+            "Db::open must refuse when main db is missing but orphan wal exists"
+        );
+        assert!(!db_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage6_legacy_v10_db_upgrades_to_v20_preserving_data_and_stage3_to_5_indexes() {
+        let dir = std::env::temp_dir().join(format!(
+            "dato-ocr-s6-v10-upgrade-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("legacy_v10.db");
+
+        // 1. 构造真实磁盘上的旧版 v10 数据库并写入历史 screen_record 数据
+        let day_key = "2026-12-10";
+        let (day_start, _) = screen_record::local_day_bounds(day_key).unwrap();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_version (
+                    version INTEGER PRIMARY KEY,
+                    applied_at INTEGER NOT NULL
+                );",
+            )
+            .unwrap();
+            for (ver, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= 10) {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2)",
+                    params![ver, now_ms()],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO sr_apps (id, exe_key, display_name, default_stage, privacy_mode, updated_at)
+                 VALUES (1, 'code.exe', 'VS Code', 'flow', 'capture', ?1)",
+                [day_start],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sr_sessions (start_ms, end_ms, app_id, stage, source, keystrokes, brief_glance)
+                 VALUES (?1, ?2, 1, 'flow', 'auto', 120, 0)",
+                params![day_start + 3_600_000, day_start + 5_400_000],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sr_frames (ts_ms, session_id, app_id, rel_path, width, height, bytes, dhash_hex, ocr_text, kpm)
+                 VALUES (?1, 1, 1, 'screen_record/frames/2026-12-10/legacy.webp', 1920, 1080, 42000, 'abcd', 'legacy screen text', 80)",
+                [day_start + 4_000_000],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sr_frames_fts (rowid, tokens) VALUES (1, 'legacy screen text vscode')",
+                [],
+            )
+            .unwrap();
+        }
+
+        // 2. 通过生产 Db::open 自动从 v10 连续升级到 v20，校验零数据丢失与全套索引就位
+        let db = Db::open(&db_path).expect("v10 legacy DB must upgrade cleanly to v20");
+        db.with(|c| {
+            let max_ver: i64 =
+                c.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))?;
+            assert_eq!(max_ver, 20);
+
+            for expected_idx in [
+                "idx_sr_sessions_end_ms",
+                "idx_sr_companion_end_ms",
+                "idx_sr_media_spans_end_ms",
+                "idx_sr_frames_ts_maint_cover",
+            ] {
+                let exists: i64 = c.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [expected_idx],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(exists, 1, "expected upgraded index {expected_idx}");
+            }
+
+            let day = screen_record::query_day_overview(c, day_key)?;
+            assert_eq!(day.totals.flow_ms, 1_800_000);
+            assert_eq!(day.frame_count, 1);
+
+            let page = screen_record::query_day_frames_page(c, day_key, None, "all", true, 240, 0)?;
+            assert_eq!(page.matched_count, 1);
+            assert_eq!(page.frames[0].rel_path, "screen_record/frames/2026-12-10/legacy.webp");
+            assert!(!page.frames[0].starred);
+
+            let wk = screen_record::query_week_overview(c, day_key)?;
+            assert_eq!(wk.top_apps.len(), 1);
+            assert_eq!(wk.top_apps[0].duration_ms, 1_800_000);
+            assert_eq!(wk.sankey_total_ms, 1_800_000);
+            Ok(())
+        })
+        .unwrap();
+
+        drop(db);
+
+        // 3. 验证迁移前自动生成的 `VACUUM INTO` 备份文件存在、版本为 v10、完整性为 ok，且在临时副本恢复后历史记录与原始 OCR 完全一致（Stage 6 B2）
+        let backup_path = db_path.with_extension("db.bak.v10");
+        assert!(
+            backup_path.exists(),
+            "pre-upgrade backup {} must exist after v10 -> v20 migration",
+            backup_path.display()
+        );
+        {
+            let bak_conn = Connection::open(&backup_path).expect("backup DB must open cleanly");
+            let bak_ver: i64 = bak_conn
+                .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(bak_ver, 10, "pre-upgrade backup schema_version must be 10");
+            let integrity: String = bak_conn
+                .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(integrity, "ok", "backup integrity_check must return ok");
+        }
+
+        // 将备份恢复至独立临时副本，验证历史应用、会话、帧记录及原始 OCR 文本与升级前一致
+        let restored_path = dir.join("restored_v10.db");
+        std::fs::copy(&backup_path, &restored_path).unwrap();
+        {
+            let res_conn = Connection::open(&restored_path).expect("restored copy must open cleanly");
+            let app_row: (String, String, String) = res_conn
+                .query_row(
+                    "SELECT exe_key, display_name, privacy_mode FROM sr_apps WHERE id = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                app_row,
+                ("code.exe".to_string(), "VS Code".to_string(), "capture".to_string())
+            );
+            let sess_row: (i64, i64, String, i64) = res_conn
+                .query_row(
+                    "SELECT start_ms, end_ms, stage, keystrokes FROM sr_sessions WHERE app_id = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                sess_row,
+                (
+                    day_start + 3_600_000,
+                    day_start + 5_400_000,
+                    "flow".to_string(),
+                    120
+                )
+            );
+            let frame_row: (String, String, i64) = res_conn
+                .query_row(
+                    "SELECT rel_path, ocr_text, bytes FROM sr_frames WHERE app_id = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                frame_row,
+                (
+                    "screen_record/frames/2026-12-10/legacy.webp".to_string(),
+                    "legacy screen text".to_string(),
+                    42000
+                )
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

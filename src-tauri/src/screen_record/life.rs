@@ -143,6 +143,9 @@ fn file_mtime_ms(path: &Path) -> i64 {
         .unwrap_or(0)
 }
 
+/// 串行化 Life Markdown 文件写入与覆写备份，防止多窗口或生成任务并发读写同一手记导致备份遗漏或覆盖（I5-1）。
+pub(crate) static LIFE_WRITE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 fn atomic_write_md(path: &Path, content: &str) -> AppResult<()> {
     if content.len() > MAX_LIFE_MD_BYTES {
         return Err(AppError::msg("手记 Markdown 文件超过 128 KB 上限"));
@@ -150,18 +153,25 @@ fn atomic_write_md(path: &Path, content: &str) -> AppResult<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("md.tmp");
+    let tmp_name = format!(
+        "{}.tmp.{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("life.md"),
+        uuid::Uuid::new_v4().simple()
+    );
+    let tmp = path.with_file_name(tmp_name);
     {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(content.as_bytes())?;
         f.sync_all()?;
     }
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::copy(&tmp, path);
+    if let Err(rename_err) = std::fs::rename(&tmp, path) {
+        // 禁止退回截断式 fs::copy 以免满盘或中断导致原手记损坏为 0 字节，直接清理临时文件并返回错误（I12）
         let _ = std::fs::remove_file(&tmp);
-        if !path.exists() {
-            return Err(AppError::msg(format!("保存手记失败：{err}")));
-        }
+        return Err(AppError::msg(format!(
+            "保存手记失败（文件可能被其他程序占用或磁盘空间不足）：{rename_err}"
+        )));
     }
     Ok(())
 }
@@ -293,6 +303,19 @@ fn list_life_files(paths: &AppPaths) -> Vec<LifeFileEntry> {
 }
 
 pub fn query_life_overview(app: &AppHandle, max_days: i64) -> AppResult<LifeOverview> {
+    query_life_overview_filtered(app, max_days, false)
+}
+
+/// 仅供 MCP 外部工具调用：仅聚合 `privacy_mode = 'capture'` 的会话与干净片段，绝不向外部暴露已排除应用摘要（B3）。
+pub fn query_life_overview_capture_only(app: &AppHandle, max_days: i64) -> AppResult<LifeOverview> {
+    query_life_overview_filtered(app, max_days, true)
+}
+
+fn query_life_overview_filtered(
+    app: &AppHandle,
+    max_days: i64,
+    capture_only: bool,
+) -> AppResult<LifeOverview> {
     let st = state(app);
     let paths = &st.paths;
     let lookback = max_days.clamp(7, 60);
@@ -355,7 +378,7 @@ pub fn query_life_overview(app: &AppHandle, max_days: i64) -> AppResult<LifeOver
         let mut proj_map: HashMap<String, ProjAccum> = HashMap::new();
 
         {
-            let mut stmt = c.prepare(
+            let sess_sql = if capture_only {
                 "SELECT s.start_ms, s.end_ms, s.stage,
                         COALESCE(a.display_name, ''),
                         COALESCE(td.subwindow_name, s.manual_note, ''),
@@ -367,8 +390,23 @@ pub fn query_life_overview(app: &AppHandle, max_days: i64) -> AppResult<LifeOver
                  LEFT JOIN sr_apps a ON a.id = s.app_id
                  LEFT JOIN sr_title_dict td ON td.id = s.title_id
                  LEFT JOIN sr_projects p ON p.id = s.project_id
-                 WHERE s.stage != 'away' AND s.end_ms > ?1 AND s.start_ms < ?2",
-            )?;
+                 WHERE s.stage != 'away' AND s.end_ms > ?1 AND s.start_ms < ?2
+                   AND (s.app_id IS NULL OR COALESCE(a.privacy_mode, 'ignore') = 'capture')"
+            } else {
+                "SELECT s.start_ms, s.end_ms, s.stage,
+                        COALESCE(a.display_name, ''),
+                        COALESCE(td.subwindow_name, s.manual_note, ''),
+                        s.project_id,
+                        COALESCE(p.name, ''),
+                        COALESCE(p.color, ''),
+                        COALESCE(p.group_name, '')
+                 FROM sr_sessions s
+                 LEFT JOIN sr_apps a ON a.id = s.app_id
+                 LEFT JOIN sr_title_dict td ON td.id = s.title_id
+                 LEFT JOIN sr_projects p ON p.id = s.project_id
+                 WHERE s.stage != 'away' AND s.end_ms > ?1 AND s.start_ms < ?2"
+            };
+            let mut stmt = c.prepare(sess_sql)?;
             let rows = stmt.query_map(params![range_start, range_end], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -450,7 +488,7 @@ pub fn query_life_overview(app: &AppHandle, max_days: i64) -> AppResult<LifeOver
         let mut segs_by_day: HashMap<String, Vec<(String, i64, i64)>> = HashMap::new();
         {
             let mut stmt = c.prepare(
-                "SELECT day_key, start_ms, frame_count, structured_json, output_text
+                "SELECT day_key, start_ms, end_ms, frame_count, apps_json, structured_json, output_text
                  FROM sr_segments
                  WHERE start_ms >= ?1 AND start_ms < ?2
                    AND status = 'completed'
@@ -462,12 +500,21 @@ pub fn query_life_overview(app: &AppHandle, max_days: i64) -> AppResult<LifeOver
                     r.get::<_, String>(0)?,
                     r.get::<_, i64>(1)?,
                     r.get::<_, i64>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
                 ))
             })?;
             for r in rows.flatten() {
-                let (dk, s_ms, f_cnt, sj, out_text) = r;
+                let (dk, s_ms, e_ms, f_cnt, apps_json, sj, out_text) = r;
+                if capture_only
+                    && !crate::screen_record::dynamics::segment_is_capture_clean(
+                        c, s_ms, e_ms, &apps_json,
+                    )
+                {
+                    continue;
+                }
                 let title = sj
                     .as_deref()
                     .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
@@ -561,8 +608,18 @@ pub fn query_life_overview(app: &AppHandle, max_days: i64) -> AppResult<LifeOver
             }
 
             let md_info = md_by_day.get(&dk);
-            let summary = if let Some((_, _, Some(s))) = md_info {
-                s.clone()
+            // MCP / capture_only 模式禁止使用未经来源校验的历史 Markdown 摘要，必须严格基于当前允许采集的会话/片段重算（B3-1）
+            let summary = if !capture_only {
+                if let Some((_, _, Some(s))) = md_info {
+                    Some(s.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let summary = if let Some(s) = summary {
+                s
             } else if let Some(segs) = segs_by_day.get(&dk) {
                 segs.iter()
                     .take(2)
@@ -669,7 +726,153 @@ pub fn read_life_file(app: &AppHandle, rel_path: &str) -> AppResult<LifeFileCont
     })
 }
 
+/// 在持有 `LIFE_WRITE_LOCK` 期间原子完成“存在性检查 → 失败拦截 → `.md.bak` 备份 → 原子替换”，
+/// 彻底消除 AI 生成失败判定与用户并发保存之间的竞态（P1-2 / I5-1）。
+pub(crate) fn commit_generated_life_file_locked(
+    target_abs: &Path,
+    md_content: &str,
+    existed_before: bool,
+    ai_failed_reason: Option<&str>,
+) -> AppResult<()> {
+    let exists_now = target_abs.exists();
+    if let Some(reason) = ai_failed_reason {
+        if existed_before || exists_now {
+            return Err(AppError::msg(reason.to_string()));
+        }
+    }
+    if exists_now {
+        let bak = target_abs.with_extension("md.bak");
+        std::fs::copy(target_abs, &bak).map_err(|err| {
+            AppError::msg(format!("覆盖前备份原手记失败，已中止覆盖：{err}"))
+        })?;
+    }
+    atomic_write_md(target_abs, md_content)
+}
+
+/// 获取 `LIFE_WRITE_LOCK` 后提交生成的每日手记（供生产路径与并发回归测试复用同一持锁入口）。
+pub(crate) fn commit_generated_life_file(
+    target_abs: &Path,
+    md_content: &str,
+    existed_before: bool,
+    ai_failed_reason: Option<&str>,
+) -> AppResult<()> {
+    let _write_guard = LIFE_WRITE_LOCK.lock();
+    commit_generated_life_file_locked(target_abs, md_content, existed_before, ai_failed_reason)
+}
+
+/// 测试用带可观测争锁同步点的提交入口：先 `try_lock()` 同一把 `LIFE_WRITE_LOCK`，
+/// 确认发生真实争锁后触发 `on_contended` 再阻塞等待同一把锁并执行相同的 `commit_generated_life_file_locked`。
+#[cfg(test)]
+pub(crate) fn commit_generated_life_file_with_lock_probe<F: FnOnce()>(
+    target_abs: &Path,
+    md_content: &str,
+    existed_before: bool,
+    ai_failed_reason: Option<&str>,
+    on_contended: F,
+) -> AppResult<()> {
+    let _write_guard = match LIFE_WRITE_LOCK.try_lock() {
+        Some(g) => g,
+        None => {
+            on_contended();
+            LIFE_WRITE_LOCK.lock()
+        }
+    };
+    commit_generated_life_file_locked(target_abs, md_content, existed_before, ai_failed_reason)
+}
+
+/// 获取 `LIFE_WRITE_LOCK` 后原子保存用户手写手记（与 `commit_generated_life_file` 共用同一写锁）。
+#[cfg(test)]
+pub(crate) fn write_life_file_path_with_lock(target_abs: &Path, content: &str) -> AppResult<()> {
+    let _write_guard = LIFE_WRITE_LOCK.lock();
+    atomic_write_md(target_abs, content)
+}
+
+/// Life AI 阶段结果：显式区分「入口即选择离线/无活动/未配置模型」与「中途撤权/切离线/AI 失败」两类路径（P1-2）。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LifeAiOutcome {
+    SkippedByDesign,
+    Generated(String),
+    Failed(String),
+}
+
+/// 执行 Life AI 阶段并在查询模型前、查询 DB 来源前后实时复核授权与离线态：
+/// - 若入口开启了 AI 授权（`started_ai_allowed == true`）且中途关闭授权或切换离线（即使 `resolve_model_spec` 因此返回 `None`），
+///   一律归类为 `LifeAiOutcome::Failed`，绝不静默用离线模板覆盖已有手记；
+/// - 若入口即未开启 AI 授权（主动离线生成），返回 `SkippedByDesign`。
+pub(crate) async fn run_life_ai_phase<FGate, FSpec, FCall, Fut>(
+    db: &crate::storage::Db,
+    started_ai_allowed: bool,
+    has_activity: bool,
+    used_app_ids: &[i64],
+    used_seg_ids: &[i64],
+    is_ai_life_allowed: FGate,
+    resolve_model_spec: FSpec,
+    dispatch: FCall,
+) -> AppResult<LifeAiOutcome>
+where
+    FGate: Fn() -> bool,
+    FSpec: Fn() -> Option<String>,
+    FCall: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = AppResult<Option<String>>>,
+{
+    if !started_ai_allowed || !has_activity {
+        return Ok(LifeAiOutcome::SkippedByDesign);
+    }
+    const REVOKED_MSG: &str = "Life AI 授权已关闭或已切换至离线模式，已保留现有手记文件未覆盖";
+    // 入口启用了 AI 润色，但在查询 DB 期间被切换离线或撤权时，先于 model_spec 解析拦截，防止 effective_chat_model_spec 返回 None 绕过失败标记
+    if !is_ai_life_allowed() {
+        return Ok(LifeAiOutcome::Failed(REVOKED_MSG.into()));
+    }
+    let Some(model_spec) = resolve_model_spec() else {
+        if !is_ai_life_allowed() {
+            return Ok(LifeAiOutcome::Failed(REVOKED_MSG.into()));
+        }
+        return Ok(LifeAiOutcome::SkippedByDesign);
+    };
+    let sources_clean = db
+        .with(|c| {
+            Ok(
+                crate::screen_record::assistant::verify_audit_sources_capture_clean(
+                    c,
+                    &crate::screen_record::assistant::SrAiAuditSources {
+                        app_ids: used_app_ids.to_vec(),
+                        segment_ids: used_seg_ids.to_vec(),
+                        frame_ids: Vec::new(),
+                    },
+                ),
+            )
+        })
+        .unwrap_or(false);
+    // DB 锁释放后、真正提交远程请求前再次实时复核 Life AI 授权与离线态（P1-2 / B5-2）
+    if !is_ai_life_allowed() {
+        return Ok(LifeAiOutcome::Failed(REVOKED_MSG.into()));
+    }
+    if !sources_clean {
+        return Err(AppError::msg(
+            "当日手记来源应用已变更隐私模式，已取消向 AI 发送并保留原文件",
+        ));
+    }
+    match dispatch(model_spec).await {
+        Ok(Some(md)) => Ok(LifeAiOutcome::Generated(md)),
+        Ok(None) => Ok(LifeAiOutcome::Failed(
+            "AI 未返回有效手记内容，已保留现有手记文件未覆盖".into(),
+        )),
+        Err(err) => Ok(LifeAiOutcome::Failed(format!(
+            "AI 生成手记失败（已保留现有手记未覆盖）：{err}"
+        ))),
+    }
+}
+
 pub fn write_life_file(app: &AppHandle, rel_path: &str, content: &str) -> AppResult<LifeFileContent> {
+    let _write_guard = LIFE_WRITE_LOCK.lock();
+    write_life_file_locked(app, rel_path, content)
+}
+
+fn write_life_file_locked(
+    app: &AppHandle,
+    rel_path: &str,
+    content: &str,
+) -> AppResult<LifeFileContent> {
     let paths = &state(app).paths;
     let (abs, clean) = resolve_life_rel_path(paths, rel_path)?;
     if clean == "Memory.md" {
@@ -783,6 +986,82 @@ fn build_offline_daily_md(day_key: &str, ov: &repo::DayOverview, seg_titles: &[S
     md
 }
 
+/// 从 `sr_segments` 的 `structured_json` / `output_text` 提取标题与摘要正文（P2-05 / S4）：
+/// 优先读取 v2 `overall_summary`，兼容旧版 `narrative[]`（拼接全部非空项），
+/// 且当结构化 JSON 有标题但缺正文时继续从 `output_text` 提取正文，绝不丢失有效摘要。
+pub(crate) fn extract_segment_life_digest(
+    structured_json: Option<&str>,
+    output_text: Option<&str>,
+) -> Option<String> {
+    let fallback_out_parts = || -> Option<(String, String)> {
+        let out = output_text?.trim();
+        if out.is_empty() {
+            return None;
+        }
+        let mut lines = out
+            .lines()
+            .map(|l| l.trim().trim_start_matches('#').trim())
+            .filter(|l| !l.is_empty());
+        let title = lines.next()?.to_string();
+        let body: String = lines.collect::<Vec<_>>().join(" ");
+        Some((title, body))
+    };
+
+    if let Some(val) = structured_json.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) {
+        if let Some(t) = val["title"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            let mut nar = val["overall_summary"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    let joined: Vec<&str> = val["narrative"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|x| x.as_str().map(str::trim))
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    (!joined.is_empty()).then(|| joined.join(" "))
+                })
+                .unwrap_or_default();
+            if nar.is_empty() {
+                if let Some((_, body)) = fallback_out_parts() {
+                    nar = body;
+                }
+            }
+            return Some(if nar.is_empty() {
+                t.to_string()
+            } else {
+                format!("{t}：{nar}")
+            });
+        }
+    }
+    let (title, body) = fallback_out_parts()?;
+    if body.is_empty() {
+        Some(title)
+    } else {
+        Some(format!("{title}：{body}"))
+    }
+}
+
+/// 清理 Life AI 输出中的 `<think>...</think>` 思考链与外层 Markdown 代码围栏（P2-05）。
+pub(crate) fn clean_life_ai_body(raw: &str) -> Option<String> {
+    let stripped = crate::screen_record::dynamics::strip_reasoning_text(raw);
+    let mut s = stripped.trim();
+    if s.starts_with("```") {
+        if let Some(first_nl) = s.find('\n') {
+            s = &s[first_nl + 1..];
+            if let Some(end_fence) = s.rfind("```") {
+                s = &s[..end_fence];
+            }
+        }
+    }
+    let final_body = s.trim();
+    (!final_body.is_empty()).then(|| final_body.to_string())
+}
+
+const LIFE_AI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
 /// 生成或更新指定日期的 `life/daily/YYYY-MM-DD.md`：若已配置 AI 模型则由 AI 撰写自然语言编辑风手记，否则离线生成。
 pub async fn generate_life_day_md(app: AppHandle, day_key: Option<String>) -> AppResult<LifeFileContent> {
     let dk = day_key
@@ -796,57 +1075,76 @@ pub async fn generate_life_day_md(app: AppHandle, day_key: Option<String>) -> Ap
     }
 
     let english = crate::i18n::english();
-    let (ov, seg_titles, memory_md) = state(&app).db.with(|c| {
-        let ov = repo::query_day_overview(c, &dk)?;
+    let cfg = state(&app).settings();
+    let ai_life_allowed = cfg.screen_record.allow_ai_life && !cfg.general.offline_mode;
+
+    let (ov, seg_titles, used_seg_ids, memory_md) = state(&app).db.with(|c| {
+        // 按 B2 / D2：发往 AI 润色时仅使用允许采集应用的干净数据；本地离线生成同样排除 ignore 应用
+        let ov = repo::query_day_overview_capture_only(c, &dk)?;
         let (ds, de) = local_day_bounds(&dk)?;
         let mut stmt = c.prepare(
-            "SELECT structured_json, output_text FROM sr_segments
+            "SELECT id, start_ms, end_ms, apps_json, structured_json, output_text FROM sr_segments
              WHERE start_ms >= ?1 AND start_ms < ?2 AND status = 'completed'
                AND (merged_into_id IS NULL OR merged_into_id <= 0)
              ORDER BY start_ms ASC LIMIT 16",
         )?;
-        let segs: Vec<String> = stmt
+        let raw_segs: Vec<(i64, i64, i64, String, Option<String>, Option<String>)> = stmt
             .query_map(params![ds, de], |r| {
-                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                ))
             })?
             .flatten()
-            .filter_map(|(sj, out)| {
-                sj.as_deref()
-                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-                    .and_then(|v| {
-                        let t = v["title"].as_str()?.trim();
-                        if t.is_empty() {
-                            return None;
-                        }
-                        let nar = v["narrative"]
-                            .as_array()
-                            .and_then(|arr| arr.first())
-                            .and_then(|x| x.as_str())
-                            .map(str::trim)
-                            .unwrap_or("");
-                        if nar.is_empty() {
-                            Some(t.to_string())
-                        } else {
-                            Some(format!("{t}：{nar}"))
-                        }
-                    })
-                    .or_else(|| {
-                        out.as_deref()
-                            .and_then(|t| t.lines().next())
-                            .map(|l| l.trim().trim_start_matches('#').trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    })
-            })
             .collect();
+        let mut segs: Vec<String> = Vec::new();
+        let mut seg_ids: Vec<i64> = Vec::new();
+        for (sid, s_start, s_end, apps_json, sj, out) in raw_segs {
+            if !crate::screen_record::dynamics::segment_is_capture_clean(c, s_start, s_end, &apps_json) {
+                continue;
+            }
+            let item = extract_segment_life_digest(sj.as_deref(), out.as_deref());
+            if let Some(text) = item {
+                segs.push(text);
+                seg_ids.push(sid);
+            }
+        }
         let mem = memory_store::read_memory(&state(&app).paths).unwrap_or_default();
-        Ok((ov, segs, mem))
+        Ok((ov, segs, seg_ids, mem))
     })?;
+    let used_app_ids: Vec<i64> = ov.top_apps.iter().map(|a| a.app_id).collect();
+
+    let rel = format!("daily/{dk}.md");
+    let (target_abs, _) = resolve_life_rel_path(&state(&app).paths, &rel)?;
+    let existed_before = target_abs.exists();
 
     let mut md_content = build_offline_daily_md(&dk, &ov, &seg_titles, english);
+    // 记录 AI 阶段失败/空输出/撤权原因，统一进入 LIFE_WRITE_LOCK 锁内再复核 target_abs.exists()，消除竞态（P1-2）
+    let mut ai_failed_reason: Option<String> = None;
 
-    // 若已配置 AI 模型且当日有有效活动，尝试让 AI 润色为 LUCI 风格编辑叙事手记
-    if ov.totals.active_ms > 0 {
-        if let Some(model_spec) = effective_chat_model_spec(&app) {
+    // 统一通过 run_life_ai_phase 执行「入口开启 AI 的中途切离线/撤权保护 → 模型解析 → DB 来源复核 → 锁后二次授权复核 → 远程调用」（P1-2 / B5-2）
+    let offline_draft = md_content.clone();
+    let app_gate = app.clone();
+    let app_spec = app.clone();
+    let app_call = app.clone();
+    let dk_call = dk.clone();
+    let mem_call = memory_md.clone();
+    match run_life_ai_phase(
+        &state(&app).db,
+        ai_life_allowed,
+        ov.totals.active_ms > 0,
+        &used_app_ids,
+        &used_seg_ids,
+        move || {
+            let s = state(&app_gate).settings();
+            !s.general.offline_mode && s.screen_record.allow_ai_life
+        },
+        move || effective_chat_model_spec(&app_spec),
+        move |model_spec| async move {
             let sys_prompt = if english {
                 "You write concise, calm, editorial daily journal entries from local computer activity logs. \
                  Return clean Markdown starting with a 1–2 sentence narrative lead paragraph (no YAML frontmatter, no H1 title), \
@@ -858,42 +1156,75 @@ pub async fn generate_life_day_md(app: AppHandle, day_key: Option<String>) -> Ap
                  接着写 `## 核心推进`（3–6 条精炼要点）和 `## 待续事项`（1–3 条未完成或可跟进事项，若无则省略）。严禁编造记录中不存在的内容。"
             };
             let user_prompt = format!(
-                "日期：{dk}\n\n原始结构化记录：\n{}\n\n用户偏好记忆（Memory.md 节选）：\n{}",
-                md_content,
-                memory_md.chars().take(800).collect::<String>()
+                "日期：{dk_call}\n\n原始结构化记录：\n{}\n\n用户偏好记忆（Memory.md 节选）：\n{}",
+                offline_draft,
+                mem_call.chars().take(800).collect::<String>()
             );
             let prepared = vec![Prepared {
                 role: "user".into(),
                 text: user_prompt,
                 images: Vec::new(),
             }];
-            let temperature = state(&app).settings().ai.temperature.min(0.6);
-            if let Ok(comp) = ai::stream_custom(
-                &app,
-                Some(&model_spec),
-                sys_prompt,
-                &prepared,
-                temperature,
-                900,
-                |_| {},
+            let temperature = state(&app_call).settings().ai.temperature.min(0.6);
+            let app_attempt = app_call.clone();
+            let comp = tokio::time::timeout(
+                LIFE_AI_TIMEOUT,
+                ai::stream_explicit_opts_gated(
+                    &app_call,
+                    &model_spec,
+                    sys_prompt,
+                    &prepared,
+                    crate::ai::CustomStreamOptions {
+                        temperature,
+                        max_tokens: 1400,
+                        json_object: false,
+                        effort: Some("low"),
+                        timeout: Some(LIFE_AI_TIMEOUT),
+                    },
+                    move |_| {
+                        let s = state(&app_attempt).settings();
+                        if s.general.offline_mode || !s.screen_record.allow_ai_life {
+                            return Err(AppError::msg(
+                                "Life AI 授权已关闭或已切换至离线模式，已取消发送",
+                            ));
+                        }
+                        Ok(())
+                    },
+                    |_| {},
+                ),
             )
             .await
-            {
-                let body = comp.text.trim();
-                if !body.is_empty() {
-                    let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
-                    let writer = format!("{} · {}", comp.provider_name, comp.model);
-                    md_content = format!(
-                        "---\ndate: {dk}\nwritten_by: {writer}\nupdated_at: {now_str}\n---\n\n# {dk} · {}\n\n{body}\n",
-                        if english { "Daily Journal" } else { "日常手记" }
-                    );
-                }
-            }
+            .map_err(|_| AppError::msg("AI 生成日常手记超时（超过 90 秒）"))??;
+            let Some(body) = clean_life_ai_body(&comp.text) else {
+                return Ok(None);
+            };
+            let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
+            let writer = format!("{} · {}", comp.provider_name, comp.model);
+            Ok(Some(format!(
+                "---\ndate: {dk_call}\nwritten_by: {writer}\nupdated_at: {now_str}\n---\n\n# {dk_call} · {}\n\n{body}\n",
+                if english { "Daily Journal" } else { "日常手记" }
+            )))
+        },
+    )
+    .await?
+    {
+        LifeAiOutcome::Generated(ai_md) => {
+            md_content = ai_md;
         }
+        LifeAiOutcome::Failed(reason) => {
+            ai_failed_reason = Some(reason);
+        }
+        LifeAiOutcome::SkippedByDesign => {}
     }
 
-    let rel = format!("daily/{dk}.md");
-    write_life_file(&app, &rel, &md_content)
+    // 互斥保护“存在检查 → AI 失败拒覆 → 备份 .md.bak → 原子替换”，彻底消除与用户并发新建手记的竞态（P1-2 / I5-1）
+    commit_generated_life_file(
+        &target_abs,
+        &md_content,
+        existed_before,
+        ai_failed_reason.as_deref(),
+    )?;
+    read_life_file(&app, &rel)
 }
 
 #[cfg(test)]
@@ -919,5 +1250,51 @@ mod tests {
         assert!(resolve_life_rel_path_in_root(&root, "daily/not-a-date.md").is_err());
         assert!(resolve_life_rel_path_in_root(&root, "daily/2026-12-11.md").is_ok());
         assert!(resolve_life_rel_path_in_root(&root, "Memory.md").is_ok());
+    }
+
+    #[test]
+    fn atomic_write_md_errors_when_target_is_unwritable_directory() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipflow-life-write-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let target_is_dir = dir.join("2026-12-12.md");
+        std::fs::create_dir_all(&target_is_dir).unwrap();
+        let res = atomic_write_md(&target_is_dir, "# test");
+        assert!(res.is_err(), "writing onto an existing directory must return Err");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage4_life_digest_keeps_summary_body_and_strips_reasoning_tags() {
+        let v2_json = r#"{"title":"修复屏幕时间统计","overall_summary":"改为区间并集口径并补充回归测试。"}"#;
+        assert_eq!(
+            extract_segment_life_digest(Some(v2_json), None).as_deref(),
+            Some("修复屏幕时间统计：改为区间并集口径并补充回归测试。")
+        );
+        let fallback_out = "完成文档整理\n\n核对了月报和周历筛选逻辑。";
+        assert_eq!(
+            extract_segment_life_digest(None, Some(fallback_out)).as_deref(),
+            Some("完成文档整理：核对了月报和周历筛选逻辑。")
+        );
+
+        let raw_ai = "<think>Let's organize the user's journal.</think>\n```markdown\n今天完成了阶段 4 的全部修复。\n\n## 核心推进\n- 并集统计\n```";
+        assert_eq!(
+            clean_life_ai_body(raw_ai).as_deref(),
+            Some("今天完成了阶段 4 的全部修复。\n\n## 核心推进\n- 并集统计")
+        );
+
+        // S4：多条 narrative[] 完整拼接，以及结构化仅有 title 缺摘要时回退 output_text 正文
+        let narrative_json = r#"{"title":"重构抓取管线","narrative":["拆分捕获与编码线程。","补齐并发锁回归测试。"]}"#;
+        assert_eq!(
+            extract_segment_life_digest(Some(narrative_json), None).as_deref(),
+            Some("重构抓取管线：拆分捕获与编码线程。 补齐并发锁回归测试。")
+        );
+        let title_only_json = r#"{"title":"排查同步异常"}"#;
+        let out_with_body = "排查同步异常\n\n定位到重试参数未做去重并已修复。";
+        assert_eq!(
+            extract_segment_life_digest(Some(title_only_json), Some(out_with_body)).as_deref(),
+            Some("排查同步异常：定位到重试参数未做去重并已修复。")
+        );
     }
 }
