@@ -69,6 +69,17 @@ impl AppState {
         self.settings.read().clone()
     }
 
+    /// 只读借用全局设置，避免热路径为读取少量字段而深拷贝整份 `Settings`。
+    pub fn with_settings<R>(&self, f: impl FnOnce(&Settings) -> R) -> R {
+        let guard = self.settings.read();
+        f(&guard)
+    }
+
+    /// 仅克隆屏幕时间子配置，跳过 AI 密钥、快捷键、同步配置等无关大字段。
+    pub fn screen_record_settings(&self) -> crate::settings::ScreenRecordSettings {
+        self.settings.read().screen_record.clone()
+    }
+
     /// 保存设置并广播给所有窗口。
     pub fn update_settings(&self, app: &AppHandle, next: Settings) -> AppResult<Settings> {
         let next = next.sanitized();

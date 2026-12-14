@@ -252,6 +252,7 @@ pub fn decode(bytes: &[u8]) -> AppResult<RgbaImage> {
 
 /// 解码并按 EXIF 方向摆正（手机照片常带"旋转 90°"标记，像素本身是横着的）。
 /// 第二个值：原图本来就是正的（原字节可以直接存，不用重新编码）。
+#[cfg(any(target_os = "macos", test))]
 pub fn decode_upright(bytes: &[u8]) -> AppResult<(RgbaImage, bool)> {
     use image::ImageDecoder;
     let mut decoder = image::ImageReader::new(Cursor::new(bytes))

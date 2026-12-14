@@ -988,6 +988,7 @@ fn expire_frame_in_db(
         let actual_sz = file_size(&abs);
         let pending_key = enqueue_pending_unlink_tx(&tx, &abs)?;
         tx.commit()?;
+        crate::screen_record::invalidate_frame_bytes_cache();
         Ok(Some((Some(pending_key), abs, actual_sz)))
     });
 
@@ -1069,6 +1070,7 @@ fn compress_frame_in_db(
             }
             let key = enqueue_pending_unlink_tx(&tx, &abs)?;
             tx.commit()?;
+            crate::screen_record::invalidate_frame_bytes_cache();
             Ok(Some(key))
         });
 
@@ -1102,6 +1104,9 @@ fn compress_frame_in_db(
                    AND (?4 = 0 OR COALESCE(starred, 0) = 0)",
                 params![actual_old_bytes.max(0), id, expected_rel, keep_starred_flag],
             )?;
+            if changed > 0 {
+                crate::screen_record::invalidate_frame_bytes_cache();
+            }
             Ok(changed > 0)
         });
         match db_res {

@@ -4,7 +4,7 @@ import './main.css';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, ClipboardList, Clock, Crop, Images, Keyboard, MonitorSmartphone, PanelTop, ScanText, ScrollText, Settings as SettingsIcon, StickyNote, type LucideIcon } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
@@ -15,24 +15,77 @@ import { useSettings } from '@/lib/settings';
 import { BrandMark } from '@/ui/BrandMark';
 import { notify } from '@/ui/overlays';
 import { TitleBar } from '@/ui/TitleBar';
-import { InputStatsPage } from '@/views/input-stats/InputStatsPage';
 import { formatCompactCount } from '@/views/input-stats/tklLayout';
-import { NotesManagerPanel } from '@/views/notes-manager/NotesManagerPanel';
-import { NotesFrostedSidebar } from '@/views/notes-manager/shelf/NotesFrostedSidebar';
-import { NotesShelfStage } from '@/views/notes-manager/shelf/NotesShelfWorkspace';
 import { NotesShelfProvider, useNotesShelf } from '@/views/notes-manager/shelf/useNotesShelfState';
 import { formatDuration } from '@/views/screen-time/format';
-import { ScreenTimeFrostedSidebar } from '@/views/screen-time/ScreenTimeFrostedSidebar';
-import { ScreenTimeStage } from '@/views/screen-time/ScreenTimeWorkspace';
 import { ScreenTimeProvider, useScreenTime } from '@/views/screen-time/useScreenTimeState';
 
-import { ClipboardPage } from './ClipboardPage';
-import { IslandStudioPage } from './IslandStudioPage';
 import { LibraryPage } from './LibraryPage';
-import { OcrHistoryPage } from './OcrHistoryPage';
-import { SettingsPage } from './SettingsPage';
-import { SyncPage } from './SyncPage';
 import { useUpdate } from './UpdateDialog';
+
+// 非默认主页面与独立侧栏按需懒加载，显著压低主窗口首次解析体积与常驻内存
+const loadClipboardPage = () => import('./ClipboardPage').then((m) => ({ default: m.ClipboardPage }));
+const loadIslandStudioPage = () => import('./IslandStudioPage').then((m) => ({ default: m.IslandStudioPage }));
+const loadOcrHistoryPage = () => import('./OcrHistoryPage').then((m) => ({ default: m.OcrHistoryPage }));
+const loadSettingsPage = () => import('./SettingsPage').then((m) => ({ default: m.SettingsPage }));
+const loadSyncPage = () => import('./SyncPage').then((m) => ({ default: m.SyncPage }));
+const loadInputStatsPage = () =>
+  import('@/views/input-stats/InputStatsPage').then((m) => ({ default: m.InputStatsPage }));
+const loadNotesManagerPanel = () =>
+  import('@/views/notes-manager/NotesManagerPanel').then((m) => ({ default: m.NotesManagerPanel }));
+const loadNotesFrostedSidebar = () =>
+  import('@/views/notes-manager/shelf/NotesFrostedSidebar').then((m) => ({ default: m.NotesFrostedSidebar }));
+const loadNotesShelfStage = () =>
+  import('@/views/notes-manager/shelf/NotesShelfWorkspace').then((m) => ({ default: m.NotesShelfStage }));
+const loadScreenTimeFrostedSidebar = () =>
+  import('@/views/screen-time/ScreenTimeFrostedSidebar').then((m) => ({ default: m.ScreenTimeFrostedSidebar }));
+const loadScreenTimeStage = () =>
+  import('@/views/screen-time/ScreenTimeWorkspace').then((m) => ({ default: m.ScreenTimeStage }));
+
+const ClipboardPage = lazy(loadClipboardPage);
+const IslandStudioPage = lazy(loadIslandStudioPage);
+const OcrHistoryPage = lazy(loadOcrHistoryPage);
+const SettingsPage = lazy(loadSettingsPage);
+const SyncPage = lazy(loadSyncPage);
+const InputStatsPage = lazy(loadInputStatsPage);
+const NotesManagerPanel = lazy(loadNotesManagerPanel);
+const NotesFrostedSidebar = lazy(loadNotesFrostedSidebar);
+const NotesShelfStage = lazy(loadNotesShelfStage);
+const ScreenTimeFrostedSidebar = lazy(loadScreenTimeFrostedSidebar);
+const ScreenTimeStage = lazy(loadScreenTimeStage);
+
+function prefetchMainPage(id: Page): void {
+  switch (id) {
+    case 'clipboard':
+      void loadClipboardPage();
+      break;
+    case 'notes':
+      void loadNotesFrostedSidebar();
+      void loadNotesShelfStage();
+      break;
+    case 'island':
+      void loadIslandStudioPage();
+      break;
+    case 'screenTime':
+      void loadScreenTimeFrostedSidebar();
+      void loadScreenTimeStage();
+      break;
+    case 'inputStats':
+      void loadInputStatsPage();
+      break;
+    case 'ocr':
+      void loadOcrHistoryPage();
+      break;
+    case 'sync':
+      void loadSyncPage();
+      break;
+    case 'settings':
+      void loadSettingsPage();
+      break;
+    default:
+      break;
+  }
+}
 
 export type Page = 'library' | 'clipboard' | 'notes' | 'island' | 'screenTime' | 'inputStats' | 'ocr' | 'sync' | 'settings';
 
@@ -162,17 +215,21 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
       >
         {showNotesSidebar ? (
           <div key="notes-sidebar" className="sidebar-morph-panel">
-            <NotesFrostedSidebar
-              embeddedInMain
-              onBackToMainNav={() => setShowMainNavInNotes(true)}
-            />
+            <Suspense fallback={null}>
+              <NotesFrostedSidebar
+                embeddedInMain
+                onBackToMainNav={() => setShowMainNavInNotes(true)}
+              />
+            </Suspense>
           </div>
         ) : showScreenTimeSidebar ? (
           <div key="screen-time-sidebar" className="sidebar-morph-panel">
-            <ScreenTimeFrostedSidebar
-              embeddedInMain
-              onBackToMainNav={() => setShowMainNavInScreenTime(true)}
-            />
+            <Suspense fallback={null}>
+              <ScreenTimeFrostedSidebar
+                embeddedInMain
+                onBackToMainNav={() => setShowMainNavInScreenTime(true)}
+              />
+            </Suspense>
           </div>
         ) : (
           <div key="main-sidebar" className="sidebar-morph-panel">
@@ -205,6 +262,8 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
                 type="button"
                 className="sidebar__item"
                 data-active={page === id}
+                onMouseEnter={() => prefetchMainPage(id)}
+                onFocus={() => prefetchMainPage(id)}
                 onClick={() => navigateTo(id, null)}
               >
                 <Icon size={16} strokeWidth={1.5} />
@@ -264,37 +323,39 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
               data-dir={slot.dir}
               aria-hidden={slot.phase === 'out' || undefined}
             >
-              {slot.id === 'library' && <LibraryPage />}
-              {slot.id === 'clipboard' && <ClipboardPage />}
-              {slot.id === 'notes' &&
-                (notesLayout === 'classic' && !shelf.onboardingOpen ? (
-                  <NotesManagerPanel />
-                ) : (
-                  <NotesShelfStage
-                    showTopNav
-                    forceShowSidebarBtn={showMainNavInNotes}
-                    onExpandSidebar={() => setShowMainNavInNotes(false)}
+              <Suspense fallback={null}>
+                {slot.id === 'library' && <LibraryPage />}
+                {slot.id === 'clipboard' && <ClipboardPage />}
+                {slot.id === 'notes' &&
+                  (notesLayout === 'classic' && !shelf.onboardingOpen ? (
+                    <NotesManagerPanel />
+                  ) : (
+                    <NotesShelfStage
+                      showTopNav
+                      forceShowSidebarBtn={showMainNavInNotes}
+                      onExpandSidebar={() => setShowMainNavInNotes(false)}
+                    />
+                  ))}
+                {slot.id === 'island' && <IslandStudioPage />}
+                {slot.id === 'screenTime' && (
+                  <ScreenTimeStage
+                    forceShowSidebarBtn={showMainNavInScreenTime}
+                    onExpandSidebar={() => setShowMainNavInScreenTime(false)}
                   />
-                ))}
-              {slot.id === 'island' && <IslandStudioPage />}
-              {slot.id === 'screenTime' && (
-                <ScreenTimeStage
-                  forceShowSidebarBtn={showMainNavInScreenTime}
-                  onExpandSidebar={() => setShowMainNavInScreenTime(false)}
-                />
-              )}
-              {slot.id === 'inputStats' && <InputStatsPage />}
-              {slot.id === 'ocr' && <OcrHistoryPage />}
-              {slot.id === 'sync' && <SyncPage />}
-              {slot.id === 'settings' && (
-                <SettingsPage
-                  section={section}
-                  onReplayNotesOnboarding={() => {
-                    shelf.replayOnboarding();
-                    navigateTo('notes', null);
-                  }}
-                />
-              )}
+                )}
+                {slot.id === 'inputStats' && <InputStatsPage />}
+                {slot.id === 'ocr' && <OcrHistoryPage />}
+                {slot.id === 'sync' && <SyncPage />}
+                {slot.id === 'settings' && (
+                  <SettingsPage
+                    section={section}
+                    onReplayNotesOnboarding={() => {
+                      shelf.replayOnboarding();
+                      navigateTo('notes', null);
+                    }}
+                  />
+                )}
+              </Suspense>
             </div>
           ))}
         </div>

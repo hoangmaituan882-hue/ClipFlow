@@ -630,12 +630,14 @@ pub async fn web_pong(window: tauri::WebviewWindow) {
     crate::web_watch::pong(window.label());
 }
 
-/// 界面实际用的语言（设置是「跟随系统」时由这里按系统语言定，前后端用同一个结果）。
+/// 界面实际用的语言（传入 `setting` 时按该值解析，否则读取已保存设置；「跟随系统」按系统语言定，前后端同源）。
 #[tauri::command]
-pub async fn ui_language(app: AppHandle) -> AppResult<&'static str> {
-    Ok(crate::i18n::resolve(
-        &state(&app).settings.read().general.language,
-    ))
+pub async fn ui_language(app: AppHandle, setting: Option<String>) -> AppResult<&'static str> {
+    let raw = match setting {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => state(&app).with_settings(|s| s.general.language.clone()),
+    };
+    Ok(crate::i18n::resolve(&raw))
 }
 
 /// 要用户手动授予的系统权限（macOS 的屏幕录制、辅助功能）。别的平台两项都是 null。

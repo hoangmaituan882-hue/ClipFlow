@@ -85,6 +85,9 @@ struct TrackerRuntime {
     last_cfg_privacy_blur: AtomicBool,
     privacy_blur: AtomicBool,
     app_cache_gen: AtomicU64,
+    rules_projects_gen: AtomicU64,
+    frames_bytes_gen: AtomicU64,
+    frames_bytes_cache: Mutex<Option<(u64, i64)>>,
     resume_pending: AtomicBool,
     stop: AtomicBool,
     wake_seq: Mutex<u64>,
@@ -152,6 +155,9 @@ fn rt() -> &'static TrackerRuntime {
         last_cfg_privacy_blur: AtomicBool::new(false),
         privacy_blur: AtomicBool::new(false),
         app_cache_gen: AtomicU64::new(0),
+        rules_projects_gen: AtomicU64::new(1),
+        frames_bytes_gen: AtomicU64::new(1),
+        frames_bytes_cache: Mutex::new(None),
         resume_pending: AtomicBool::new(false),
         stop: AtomicBool::new(false),
         wake_seq: Mutex::new(0),
@@ -170,9 +176,18 @@ pub(crate) fn is_capture_paused_now() -> bool {
     rt().is_capture_paused()
 }
 
+/// 当 `sr_frames` 新增、删除或压缩更新字节数提交后调用，递增版本号以作废侧栏总字节数缓存。
+pub(crate) fn invalidate_frame_bytes_cache() {
+    rt().frames_bytes_gen.fetch_add(1, Ordering::SeqCst);
+}
+
+fn invalidate_rules_projects_cache() {
+    rt().rules_projects_gen.fetch_add(1, Ordering::SeqCst);
+}
+
 /// 启动后台屏幕时间采集线程（在 `RunEvent::Ready` 调用一次）。
 pub fn start(app: &AppHandle) {
-    let cfg = state(app).settings().screen_record;
+    let cfg = state(app).screen_record_settings();
     let r = rt();
     r.enabled.store(cfg.enabled, Ordering::Relaxed);
     r.capture_enabled.store(cfg.capture_enabled, Ordering::Relaxed);
@@ -205,7 +220,7 @@ pub fn start(app: &AppHandle) {
 }
 
 pub fn reconfigure(app: &AppHandle) {
-    let cfg = state(app).settings().screen_record;
+    let cfg = state(app).screen_record_settings();
     let r = rt();
     r.enabled.store(cfg.enabled, Ordering::Relaxed);
     // D4 / P2-03：总开关关闭时同步暂停 Pulse 硬件与媒体遥测
@@ -286,7 +301,7 @@ pub fn shutdown() {
 
 pub fn set_capture_paused(app: &AppHandle, paused: bool) -> AppResult<bool> {
     let r = rt();
-    let cfg = state(app).settings().screen_record;
+    let cfg = state(app).screen_record_settings();
     if paused {
         // 临时暂停经由 CAPTURE_COMMIT_GATE 串行化，确保不会与在途写盘提交并发交错（R2 / B3）
         let _commit_gate = capture_worker::lock_capture_commit_gate();
@@ -314,7 +329,7 @@ pub fn set_capture_paused(app: &AppHandle, paused: bool) -> AppResult<bool> {
         r.user_paused.store(false, Ordering::SeqCst);
     }
     let effective_paused = r.is_capture_paused();
-    let island_sync = state(app).settings().screen_record.island_sync;
+    let island_sync = state(app).with_settings(|s| s.screen_record.island_sync);
     island_bridge::sync_runtime_flags(
         app,
         r.privacy_blur.load(Ordering::Relaxed),
@@ -475,6 +490,7 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
 
     let mut cached_rules: Vec<SrRule> = Vec::new();
     let mut cached_projects: Vec<SrProject> = Vec::new();
+    let mut seen_rules_gen: u64 = 0;
     let mut last_auto_session_id: Option<i64> = None;
 
     while !r.stop.load(Ordering::Relaxed) {
@@ -509,7 +525,7 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                 l.current_exe = None;
                 l.current_title = None;
             }
-            let cfg_sync = state(&app).settings().screen_record.island_sync;
+            let cfg_sync = state(&app).with_settings(|s| s.screen_record.island_sync);
             island_bridge::clear_scene(
                 &app,
                 "browse",
@@ -524,7 +540,7 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
         }
 
         let st = state(&app);
-        let cfg = st.settings().screen_record;
+        let cfg = st.screen_record_settings();
 
         // 睡眠 / 合盖休眠 / 唤醒断档保护：中间断档显式记为 away，且重置伴随音轨基线不回填固定 10 秒（P1-02）
         if is_sleep_away_gap(resumed, mono_elapsed, wall_gap) {
@@ -574,7 +590,8 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
         last_keys = cur_keys;
         let kpm = ((keys_delta as f64 / (step_ms as f64 / 60_000.0)).round() as i64).clamp(0, 1200);
 
-        if tick_count == 1 || tick_count % 10 == 0 {
+        let cur_rules_gen = r.rules_projects_gen.load(Ordering::SeqCst);
+        if cur_rules_gen != seen_rules_gen {
             match st
                 .db
                 .with(|c| Ok((repo::list_rules(c)?, repo::list_projects(c)?)))
@@ -582,6 +599,7 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                 Ok((rules, projects)) => {
                     cached_rules = rules;
                     cached_projects = projects;
+                    seen_rules_gen = cur_rules_gen;
                 }
                 Err(err) => {
                     tracing::warn!("刷新屏幕时间规则/项目缓存失败：{err}");
@@ -1166,7 +1184,15 @@ pub fn query_sidebar_summary(app: &AppHandle, day_key: Option<&str>) -> AppResul
         (l.current_app.clone(), Some(l.current_stage.clone()))
     };
     state(app).db.with(|c| {
-        repo::query_sidebar_summary(
+        let gen = r.frames_bytes_gen.load(Ordering::SeqCst);
+        let cached_bytes = {
+            let guard = r.frames_bytes_cache.lock();
+            match *guard {
+                Some((cached_gen, bytes)) if cached_gen == gen => Some(bytes),
+                _ => None,
+            }
+        };
+        let summary = repo::query_sidebar_summary_with_frame_bytes(
             c,
             &dk,
             cur_app,
@@ -1174,7 +1200,12 @@ pub fn query_sidebar_summary(app: &AppHandle, day_key: Option<&str>) -> AppResul
             r.enabled.load(Ordering::Relaxed),
             r.is_capture_paused(),
             r.privacy_blur.load(Ordering::Relaxed),
-        )
+            cached_bytes,
+        )?;
+        if cached_bytes.is_none() {
+            *r.frames_bytes_cache.lock() = Some((gen, summary.frame_bytes));
+        }
+        Ok(summary)
     })
 }
 
@@ -1271,7 +1302,7 @@ pub fn export_replay_gif(
 pub fn delete_app_frames(app: &AppHandle, app_id: i64) -> AppResult<usize> {
     let _maint_guard = storage_stats::lock_maintenance();
     let st = state(app);
-    let cfg = st.settings().screen_record;
+    let cfg = st.screen_record_settings();
     // 单事务删 FTS + 删 sr_frames + 登记待删文件，崩溃或文件短暂被占用时由 pending_unlinks 自动回收（B6 / I5）
     let (count, queued): (usize, Vec<(String, PathBuf)>) = st.db.with(|c| {
         let tx = c.unchecked_transaction()?;
@@ -1290,6 +1321,9 @@ pub fn delete_app_frames(app: &AppHandle, app_id: i64) -> AppResult<usize> {
         }
         tx.execute("DELETE FROM sr_frames WHERE app_id = ?1", [app_id])?;
         tx.commit()?;
+        if !items.is_empty() {
+            invalidate_frame_bytes_cache();
+        }
         Ok((items.len(), pending))
     })?;
 
@@ -1313,7 +1347,7 @@ pub fn delete_app_frames(app: &AppHandle, app_id: i64) -> AppResult<usize> {
 pub fn delete_frame(app: &AppHandle, frame_id: i64) -> AppResult<bool> {
     let _maint_guard = storage_stats::lock_maintenance();
     let st = state(app);
-    let cfg = st.settings().screen_record;
+    let cfg = st.screen_record_settings();
     // 单事务删 FTS + 删 sr_frames + 登记待删文件，先提交 DB 再删文件，绝不出现删文件后 DB 失败丢图（B6 / I5）
     let pending_opt: Option<Option<(String, PathBuf)>> = st.db.with(|c| {
         let tx = c.unchecked_transaction()?;
@@ -1337,6 +1371,7 @@ pub fn delete_frame(app: &AppHandle, frame_id: i64) -> AppResult<bool> {
         let key = storage_stats::enqueue_pending_unlink_tx(&tx, &abs)?;
         let queued = Some((key, abs));
         tx.commit()?;
+        invalidate_frame_bytes_cache();
         Ok(Some(queued))
     })?;
 
@@ -1369,12 +1404,16 @@ pub fn list_projects(app: &AppHandle) -> AppResult<Vec<SrProject>> {
 
 pub fn upsert_project(app: &AppHandle, input: UpsertProjectInput) -> AppResult<SrProject> {
     let proj = state(app).db.with(|c| repo::upsert_project(c, &input))?;
+    invalidate_rules_projects_cache();
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("projects"));
     Ok(proj)
 }
 
 pub fn delete_project(app: &AppHandle, id: &str) -> AppResult<bool> {
     let ok = state(app).db.with(|c| repo::delete_project(c, id))?;
+    if ok {
+        invalidate_rules_projects_cache();
+    }
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("projects"));
     Ok(ok)
 }
@@ -1389,6 +1428,7 @@ pub fn create_rule(app: &AppHandle, input: UpsertRuleInput) -> AppResult<SrRule>
         let _ = repo::reclassify_recent_sessions(c, 7);
         Ok(r)
     })?;
+    invalidate_rules_projects_cache();
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("rules"));
     Ok(rule)
 }
@@ -1401,6 +1441,9 @@ pub fn toggle_rule(app: &AppHandle, id: i64, enabled: bool) -> AppResult<bool> {
         }
         Ok(changed)
     })?;
+    if ok {
+        invalidate_rules_projects_cache();
+    }
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("rules"));
     Ok(ok)
 }
@@ -1413,6 +1456,9 @@ pub fn delete_rule(app: &AppHandle, id: i64) -> AppResult<bool> {
         }
         Ok(changed)
     })?;
+    if ok {
+        invalidate_rules_projects_cache();
+    }
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("rules"));
     Ok(ok)
 }
@@ -1449,7 +1495,7 @@ pub fn delete_calendar_event(app: &AppHandle, id: &str) -> AppResult<bool> {
 /// 一键复制回溯截帧原图到系统剪贴板（供 Lightbox 生产力动作使用）。
 pub fn copy_frame_image(app: &AppHandle, frame_id: i64) -> AppResult<()> {
     let st = state(app);
-    let cfg = st.settings().screen_record;
+    let cfg = st.screen_record_settings();
     let Some(frame) = st.db.with(|c| repo::get_frame_by_id(c, frame_id))? else {
         return Err(AppError::msg("未找到对应的回溯截帧"));
     };
@@ -1471,7 +1517,7 @@ pub fn copy_frame_image(app: &AppHandle, frame_id: i64) -> AppResult<()> {
 /// 一键将当前视觉回溯截帧（图片 + OCR 文字）生成一张 ClipFlow 桌面便签并立即弹出。
 pub fn frame_to_note(app: &AppHandle, frame_id: i64) -> AppResult<NoteItem> {
     let st = state(app);
-    let cfg = st.settings().screen_record;
+    let cfg = st.screen_record_settings();
     let Some(frame) = st.db.with(|c| repo::get_frame_by_id(c, frame_id))? else {
         return Err(AppError::msg("未找到对应的回溯截帧"));
     };
@@ -1582,6 +1628,7 @@ pub fn island_mark_not_drift(
         Ok(r)
     })?;
     let _ = memory_store::append_not_drift_note(&state(app).paths, label);
+    invalidate_rules_projects_cache();
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("rules"));
     Ok(rule)
 }

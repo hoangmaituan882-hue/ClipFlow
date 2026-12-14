@@ -215,7 +215,7 @@ impl VisualCaptureDispatcher {
         if job.policy_gen != self.policy_gen.load(Ordering::SeqCst) {
             return false;
         }
-        let cfg = state(app).settings().screen_record;
+        let cfg = state(app).screen_record_settings();
         if !cfg.enabled || !cfg.capture_enabled || crate::screen_record::is_capture_paused_now() {
             return false;
         }
@@ -316,7 +316,7 @@ impl CaptureWorker {
             return false;
         }
         let st = state(app);
-        let cfg = st.settings().screen_record;
+        let cfg = st.screen_record_settings();
         if !cfg.enabled || !cfg.capture_enabled || crate::screen_record::is_capture_paused_now() {
             return false;
         }
@@ -480,7 +480,7 @@ impl CaptureWorker {
                         if policy_gen.load(Ordering::SeqCst) != job.policy_gen {
                             return None;
                         }
-                        let latest_cfg = st.settings().screen_record;
+                        let latest_cfg = st.screen_record_settings();
                         if !latest_cfg.enabled
                             || !latest_cfg.capture_enabled
                             || crate::screen_record::is_capture_paused_now()
@@ -508,7 +508,7 @@ impl CaptureWorker {
                     },
                     |abs_path| write_frame_file_atomic_new(abs_path, &encoded_bytes),
                     |c, rel_path| {
-                        repo::insert_frame_with_ocr(
+                        let fid = repo::insert_frame_with_ocr(
                             c,
                             &InsertFrameParams {
                                 ts_ms: captured_ts_ms,
@@ -529,7 +529,9 @@ impl CaptureWorker {
                             &local_ocr.engine_id,
                             local_ocr.confidence,
                             local_ocr.degraded,
-                        )
+                        )?;
+                        crate::screen_record::invalidate_frame_bytes_cache();
+                        Ok(fid)
                     },
                 )
             },
@@ -596,7 +598,7 @@ pub fn export_replay_gif(
     output_path: &Path,
 ) -> AppResult<u64> {
     let st = state(app);
-    let cfg = st.settings().screen_record;
+    let cfg = st.screen_record_settings();
     let abs_paths = resolve_authorized_replay_frame_paths(&st.db, &st.paths, &cfg, rel_paths)?;
     encode_replay_gif_from_paths(&abs_paths, fps, output_path)
 }

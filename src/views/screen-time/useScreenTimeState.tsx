@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useEvent } from '@/lib/events';
 import { screenRecord } from '@/lib/ipc';
@@ -566,12 +566,13 @@ export function ScreenTimeProvider({
     invalidatorRef.current?.dispatch(scope);
   });
 
-  // 便签定时提醒变更时实时刷新当日计划日程列
+  // 便签定时提醒变更时实时刷新当日计划日程列；工作台未激活时仅标脏（refetchType: 'none'），
+  // 零后台请求，且 5 秒内切回屏幕时间时立即拉取最新日程而非命中旧缓存
   useEvent('notes-triggers-changed', () => {
-    void qc.invalidateQueries({ queryKey: ['sr-day'] });
+    void qc.invalidateQueries({ queryKey: ['sr-day'], refetchType: active ? 'active' : 'none' });
   });
   useEvent('notes-changed', () => {
-    void qc.invalidateQueries({ queryKey: ['sr-day'] });
+    void qc.invalidateQueries({ queryKey: ['sr-day'], refetchType: active ? 'active' : 'none' });
   });
 
   useEffect(() => {
@@ -579,12 +580,12 @@ export function ScreenTimeProvider({
       if (!document.hidden) {
         checkMidnightRollover();
         void qc.invalidateQueries({ queryKey: ['sr-sidebar'] });
-        void qc.invalidateQueries({ queryKey: ['sr-day', dayKey] });
+        void qc.invalidateQueries({ queryKey: ['sr-day', dayKey], refetchType: active ? 'active' : 'none' });
       }
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
-  }, [dayKey, qc, checkMidnightRollover]);
+  }, [active, dayKey, qc, checkMidnightRollover]);
 
   const stepDate = useCallback(
     (dir: -1 | 1) => {
@@ -613,57 +614,97 @@ export function ScreenTimeProvider({
     void screenRecord.setPaused(!capturePaused);
   }, [capturePaused]);
 
+  const contextValue = useMemo<ScreenTimeContextValue>(
+    () => ({
+      tab,
+      setTab,
+      navigate,
+      period,
+      setPeriod,
+      timelineView,
+      setTimelineView,
+      momentsView,
+      setMomentsView,
+      appsView,
+      setAppsView,
+      settingsSection,
+      setSettingsSection,
+      dayKey,
+      setDayKey,
+      stepDate,
+      jumpToday,
+      sidebarOpen,
+      setSidebarOpen,
+      selectedProjectId,
+      setSelectedProjectId,
+      searchQuery,
+      setSearchQuery,
+      privacyBlur,
+      togglePrivacyBlur,
+      capturePaused,
+      toggleCapturePaused,
+      manualOpen,
+      setManualOpen,
+      manualDraftRange,
+      openManualWithRange,
+      editingManualSession,
+      openManualEdit,
+      projectModalOpen,
+      setProjectModalOpen,
+      pendingAskSegment,
+      setPendingAskSegment,
+      askAboutSegment,
+      pendingAskFrame,
+      setPendingAskFrame,
+      askAboutFrame,
+      locatedFrameId,
+      setLocatedFrameId,
+      locateFrameInTimeline,
+      sidebarSummary: sidebarQuery.data,
+      liveTick: liveQuery.data,
+    }),
+    [
+      tab,
+      navigate,
+      period,
+      timelineView,
+      setTimelineView,
+      momentsView,
+      setMomentsView,
+      appsView,
+      setAppsView,
+      settingsSection,
+      dayKey,
+      stepDate,
+      jumpToday,
+      sidebarOpen,
+      setSidebarOpen,
+      selectedProjectId,
+      searchQuery,
+      privacyBlur,
+      togglePrivacyBlur,
+      capturePaused,
+      toggleCapturePaused,
+      manualOpen,
+      setManualOpen,
+      manualDraftRange,
+      openManualWithRange,
+      editingManualSession,
+      openManualEdit,
+      projectModalOpen,
+      pendingAskSegment,
+      askAboutSegment,
+      pendingAskFrame,
+      askAboutFrame,
+      locatedFrameId,
+      locateFrameInTimeline,
+      sidebarQuery.data,
+      liveQuery.data,
+    ],
+  );
+
   return (
-    <ScreenTimeContext.Provider
-      value={{
-        tab,
-        setTab,
-        navigate,
-        period,
-        setPeriod,
-        timelineView,
-        setTimelineView,
-        momentsView,
-        setMomentsView,
-        appsView,
-        setAppsView,
-        settingsSection,
-        setSettingsSection,
-        dayKey,
-        setDayKey,
-        stepDate,
-        jumpToday,
-        sidebarOpen,
-        setSidebarOpen,
-        selectedProjectId,
-        setSelectedProjectId,
-        searchQuery,
-        setSearchQuery,
-        privacyBlur,
-        togglePrivacyBlur,
-        capturePaused,
-        toggleCapturePaused,
-        manualOpen,
-        setManualOpen,
-        manualDraftRange,
-        openManualWithRange,
-        editingManualSession,
-        openManualEdit,
-        projectModalOpen,
-        setProjectModalOpen,
-        pendingAskSegment,
-        setPendingAskSegment,
-        askAboutSegment,
-        pendingAskFrame,
-        setPendingAskFrame,
-        askAboutFrame,
-        locatedFrameId,
-        setLocatedFrameId,
-        locateFrameInTimeline,
-        sidebarSummary: sidebarQuery.data,
-        liveTick: liveQuery.data,
-      }}
-    >
+    <ScreenTimeContext.Provider value={contextValue}>
       {children}
     </ScreenTimeContext.Provider>
   );

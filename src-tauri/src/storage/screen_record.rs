@@ -13,7 +13,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use crate::storage::{fts_delete, fts_upsert, now_ms, tokenize};
+#[cfg(test)]
+use crate::storage::fts_delete;
+use crate::storage::{fts_upsert, now_ms, tokenize};
 
 pub const BRIEF_GLANCE_MS: i64 = 45_000;
 const MERGE_GAP_MS: i64 = 2_500;
@@ -636,7 +638,7 @@ pub fn upsert_app(conn: &Connection, p: &UpsertAppParams<'_>) -> AppResult<SrApp
     let stage = normalize_stage(p.default_stage);
     let now = now_ms();
 
-    conn.execute(
+    let mut stmt = conn.prepare_cached(
         "INSERT INTO sr_apps (
            exe_key, display_name, exe_path, icon_rel_path, dominant_color, default_stage, updated_at
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -646,16 +648,16 @@ pub fn upsert_app(conn: &Connection, p: &UpsertAppParams<'_>) -> AppResult<SrApp
            icon_rel_path = COALESCE(excluded.icon_rel_path, sr_apps.icon_rel_path),
            dominant_color = COALESCE(excluded.dominant_color, sr_apps.dominant_color),
            updated_at = excluded.updated_at",
-        params![
-            key,
-            name,
-            p.exe_path,
-            p.icon_rel_path,
-            p.dominant_color,
-            stage,
-            now
-        ],
     )?;
+    stmt.execute(params![
+        key,
+        name,
+        p.exe_path,
+        p.icon_rel_path,
+        p.dominant_color,
+        stage,
+        now
+    ])?;
 
     get_app_by_key(conn, &key)?
         .ok_or_else(|| AppError::msg("写入应用档案后读取失败"))
@@ -663,16 +665,13 @@ pub fn upsert_app(conn: &Connection, p: &UpsertAppParams<'_>) -> AppResult<SrApp
 
 pub fn get_app_by_key(conn: &Connection, exe_key: &str) -> AppResult<Option<SrApp>> {
     let key = exe_key.trim().to_ascii_lowercase();
-    Ok(conn
-        .query_row(
-            "SELECT id, exe_key, display_name, exe_path, icon_rel_path, dominant_color,
-                    default_stage, privacy_mode, custom_enabled, custom_interval_s,
-                    custom_target_kb, updated_at
-             FROM sr_apps WHERE exe_key = ?1",
-            [key],
-            row_to_app,
-        )
-        .optional()?)
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, exe_key, display_name, exe_path, icon_rel_path, dominant_color,
+                default_stage, privacy_mode, custom_enabled, custom_interval_s,
+                custom_target_kb, updated_at
+         FROM sr_apps WHERE exe_key = ?1",
+    )?;
+    Ok(stmt.query_row([key], row_to_app).optional()?)
 }
 
 fn row_to_app(r: &rusqlite::Row<'_>) -> rusqlite::Result<SrApp> {
@@ -710,22 +709,23 @@ pub fn upsert_title(conn: &Connection, p: &TitleDictParams<'_>) -> AppResult<i64
         p.subwindow_name.trim().chars().take(256).collect()
     };
 
-    conn.execute(
-        "INSERT INTO sr_title_dict (app_id, raw_title, subwindow_name, domain, file_path, git_repo)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(app_id, raw_title) DO UPDATE SET
-           subwindow_name = excluded.subwindow_name,
-           domain = COALESCE(excluded.domain, sr_title_dict.domain),
-           file_path = COALESCE(excluded.file_path, sr_title_dict.file_path),
-           git_repo = COALESCE(excluded.git_repo, sr_title_dict.git_repo)",
-        params![p.app_id, raw, sub, p.domain, p.file_path, p.git_repo],
-    )?;
+    {
+        let mut stmt = conn.prepare_cached(
+            "INSERT INTO sr_title_dict (app_id, raw_title, subwindow_name, domain, file_path, git_repo)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(app_id, raw_title) DO UPDATE SET
+               subwindow_name = excluded.subwindow_name,
+               domain = COALESCE(excluded.domain, sr_title_dict.domain),
+               file_path = COALESCE(excluded.file_path, sr_title_dict.file_path),
+               git_repo = COALESCE(excluded.git_repo, sr_title_dict.git_repo)",
+        )?;
+        stmt.execute(params![p.app_id, raw, sub, p.domain, p.file_path, p.git_repo])?;
+    }
 
-    let id: i64 = conn.query_row(
+    let mut select_stmt = conn.prepare_cached(
         "SELECT id FROM sr_title_dict WHERE app_id = ?1 AND raw_title = ?2",
-        params![p.app_id, raw],
-        |r| r.get(0),
     )?;
+    let id: i64 = select_stmt.query_row(params![p.app_id, raw], |r| r.get(0))?;
     Ok(id)
 }
 
@@ -790,13 +790,15 @@ pub fn record_session_slice_with_merge(
                 project_id: Option<String>,
                 source: String,
             }
-            let candidate = conn
-                .query_row(
+            let candidate = {
+                let mut stmt = conn.prepare_cached(
                     "SELECT id, start_ms, end_ms, app_id, title_id, stage, project_id, source
                      FROM sr_sessions
                      WHERE end_ms <= ?1 AND end_ms >= ?2
                        AND manual_override = 0
                      ORDER BY end_ms DESC LIMIT 1",
+                )?;
+                stmt.query_row(
                     params![seg_start + 500, seg_start - MERGE_GAP_MS],
                     |r| {
                         Ok(MergeCandidate {
@@ -811,7 +813,8 @@ pub fn record_session_slice_with_merge(
                         })
                     },
                 )
-                .optional()?;
+                .optional()?
+            };
 
             if let Some(c) = candidate {
                 let same_day = same_local_day(c.start_ms, seg_start);
@@ -828,12 +831,12 @@ pub fn record_session_slice_with_merge(
                     } else {
                         0
                     };
-                    conn.execute(
+                    let mut upd = conn.prepare_cached(
                         "UPDATE sr_sessions
                          SET end_ms = ?1, keystrokes = keystrokes + ?2, brief_glance = ?3
                          WHERE id = ?4",
-                        params![next_end, seg_keys.max(0), brief, c.id],
                     )?;
+                    upd.execute(params![next_end, seg_keys.max(0), brief, c.id])?;
                     last_id = Some(c.id);
                     true
                 } else {
@@ -852,25 +855,25 @@ pub fn record_session_slice_with_merge(
             } else {
                 0
             };
-            conn.execute(
+            let mut ins = conn.prepare_cached(
                 "INSERT INTO sr_sessions (
                    start_ms, end_ms, app_id, title_id, stage, project_id, rule_id,
                    source, manual_note, keystrokes, brief_glance
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
-                    seg_start,
-                    seg_end,
-                    input.app_id,
-                    input.title_id,
-                    stage,
-                    input.project_id,
-                    input.rule_id,
-                    source,
-                    input.manual_note,
-                    seg_keys.max(0),
-                    brief
-                ],
             )?;
+            ins.execute(params![
+                seg_start,
+                seg_end,
+                input.app_id,
+                input.title_id,
+                stage,
+                input.project_id,
+                input.rule_id,
+                source,
+                input.manual_note,
+                seg_keys.max(0),
+                brief
+            ])?;
             last_id = Some(conn.last_insert_rowid());
         }
     }
@@ -1426,7 +1429,7 @@ fn same_local_day(a_ms: i64, b_ms: i64) -> bool {
 // ───────────────────────── 项目与规则管理 ─────────────────────────
 
 pub fn list_projects(conn: &Connection) -> AppResult<Vec<SrProject>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, group_name, name, color, repo_patterns, sort_order, archived, created_at
          FROM sr_projects WHERE archived = 0 ORDER BY sort_order ASC, created_at ASC",
     )?;
@@ -1476,7 +1479,8 @@ pub fn upsert_project(conn: &Connection, input: &UpsertProjectInput) -> AppResul
     let patterns_json = serde_json::to_string(&input.repo_patterns).unwrap_or_else(|_| "[]".into());
     let now = now_ms();
 
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "INSERT INTO sr_projects (id, group_name, name, color, repo_patterns, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(id) DO UPDATE SET
@@ -1487,10 +1491,12 @@ pub fn upsert_project(conn: &Connection, input: &UpsertProjectInput) -> AppResul
         params![id, group_name, name, color, patterns_json, now],
     )?;
 
-    list_projects(conn)?
+    let project = list_projects(&tx)?
         .into_iter()
         .find(|p| p.id == id)
-        .ok_or_else(|| AppError::msg("读取项目失败"))
+        .ok_or_else(|| AppError::msg("读取项目失败"))?;
+    tx.commit()?;
+    Ok(project)
 }
 
 pub fn delete_project(conn: &Connection, id: &str) -> AppResult<bool> {
@@ -1499,7 +1505,7 @@ pub fn delete_project(conn: &Connection, id: &str) -> AppResult<bool> {
 }
 
 pub fn list_rules(conn: &Connection) -> AppResult<Vec<SrRule>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, match_kind, pattern, app_id, target_stage, target_project_id,
                 priority, hits_total, hits_week, enabled, origin, created_at
          FROM sr_rules
@@ -1545,7 +1551,8 @@ pub fn create_rule(conn: &Connection, input: &UpsertRuleInput) -> AppResult<SrRu
     let origin = input.origin.as_deref().unwrap_or("user");
     let now = now_ms();
 
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "INSERT INTO sr_rules (
            match_kind, pattern, app_id, target_stage, target_project_id, priority, origin, created_at
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -1560,11 +1567,13 @@ pub fn create_rule(conn: &Connection, input: &UpsertRuleInput) -> AppResult<SrRu
             now
         ],
     )?;
-    let id = conn.last_insert_rowid();
-    list_rules(conn)?
+    let id = tx.last_insert_rowid();
+    let rule = list_rules(&tx)?
         .into_iter()
         .find(|r| r.id == id)
-        .ok_or_else(|| AppError::msg("创建规则后读取失败"))
+        .ok_or_else(|| AppError::msg("创建规则后读取失败"))?;
+    tx.commit()?;
+    Ok(rule)
 }
 
 pub fn toggle_rule(conn: &Connection, id: i64, enabled: bool) -> AppResult<bool> {
@@ -2048,7 +2057,7 @@ fn calc_focus_pct(totals: &StageTotals) -> f64 {
 }
 
 fn stage_totals_in_range(conn: &Connection, start_ms: i64, end_ms: i64) -> AppResult<StageTotals> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT stage, start_ms, end_ms FROM sr_sessions
          WHERE end_ms > ?1 AND start_ms < ?2",
     )?;
@@ -2997,6 +3006,7 @@ pub fn query_day_stage_totals(conn: &Connection, day_key: &str) -> AppResult<(St
 }
 
 /// 侧栏常驻摘要（Trace 风格 TODAY 占比条 + 项目树今日时长 + 待归类池计数）。
+#[cfg(test)]
 pub fn query_sidebar_summary(
     conn: &Connection,
     day_key: &str,
@@ -3006,40 +3016,80 @@ pub fn query_sidebar_summary(
     capture_paused: bool,
     privacy_blur: bool,
 ) -> AppResult<SidebarSummary> {
-    let (day_start_ms, day_end_ms) = local_day_bounds(day_key)?;
-    let totals = stage_totals_in_range(conn, day_start_ms, day_end_ms)?;
+    query_sidebar_summary_with_frame_bytes(
+        conn,
+        day_key,
+        current_app,
+        current_stage,
+        tracking_enabled,
+        capture_paused,
+        privacy_blur,
+        None,
+    )
+}
 
+/// 单遍扫描 `sr_sessions` 计算分期总计、项目时长与待归类计数，并支持由调用方传入已缓存的 `frame_bytes`
+/// 以跳过高帧数时的全表 `SUM(bytes)` 扫描。
+#[allow(clippy::too_many_arguments)]
+pub fn query_sidebar_summary_with_frame_bytes(
+    conn: &Connection,
+    day_key: &str,
+    current_app: Option<String>,
+    current_stage: Option<String>,
+    tracking_enabled: bool,
+    capture_paused: bool,
+    privacy_blur: bool,
+    precomputed_frame_bytes: Option<i64>,
+) -> AppResult<SidebarSummary> {
+    let (day_start_ms, day_end_ms) = local_day_bounds(day_key)?;
+
+    let mut raw_stage_intervals: Vec<(i64, i64, String)> = Vec::new();
     let mut proj_ms: HashMap<String, i64> = HashMap::new();
     let mut unassigned_count = 0i64;
     {
-        let mut stmt = conn.prepare(
-            "SELECT project_id, start_ms, end_ms, stage FROM sr_sessions
-             WHERE end_ms > ?1 AND start_ms < ?2 AND stage != 'away'",
+        let mut stmt = conn.prepare_cached(
+            "SELECT stage, project_id, start_ms, end_ms FROM sr_sessions
+             WHERE end_ms > ?1 AND start_ms < ?2",
         )?;
         let rows = stmt.query_map(params![day_start_ms, day_end_ms], |r| {
             Ok((
-                r.get::<_, Option<String>>(0)?,
-                r.get::<_, i64>(1)?,
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
                 r.get::<_, i64>(2)?,
-                r.get::<_, String>(3)?,
+                r.get::<_, i64>(3)?,
             ))
         })?;
         for r in rows {
-            let (pid, s, e, _st) = r?;
-            let dur = (e.min(day_end_ms) - s.max(day_start_ms)).max(0);
-            if let Some(pid) = pid {
-                *proj_ms.entry(pid).or_insert(0) += dur;
-            } else if dur >= BRIEF_GLANCE_MS {
-                unassigned_count += 1;
+            let (stage, pid, s, e) = r?;
+            let lo = s.max(day_start_ms);
+            let hi = e.min(day_end_ms);
+            if stage != "away" {
+                let dur = (hi - lo).max(0);
+                if let Some(pid) = pid {
+                    *proj_ms.entry(pid).or_insert(0) += dur;
+                } else if dur >= BRIEF_GLANCE_MS {
+                    unassigned_count += 1;
+                }
+            }
+            if hi > lo {
+                raw_stage_intervals.push((lo, hi, stage));
             }
         }
     }
 
-    let frame_bytes: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(bytes), 0) FROM sr_frames",
-        [],
-        |r| r.get(0),
-    )?;
+    let totals = compute_stage_totals_union(
+        raw_stage_intervals
+            .iter()
+            .map(|(s, e, st)| (*s, *e, st.as_str())),
+    );
+
+    let frame_bytes: i64 = match precomputed_frame_bytes {
+        Some(bytes) => bytes,
+        None => {
+            let mut stmt = conn.prepare_cached("SELECT COALESCE(SUM(bytes), 0) FROM sr_frames")?;
+            stmt.query_row([], |r| r.get(0))?
+        }
+    };
 
     let projects = list_projects(conn)?
         .into_iter()
@@ -3564,6 +3614,7 @@ pub struct InsertFrameParams<'a> {
     pub fts_extra: &'a str,
 }
 
+#[cfg(test)]
 pub fn insert_frame(conn: &Connection, p: &InsertFrameParams<'_>) -> AppResult<i64> {
     insert_frame_with_ocr(conn, p, "system", None, false)
 }
@@ -4243,6 +4294,7 @@ fn list_frames_in_range_inner(
 }
 
 /// 删除单个应用的全部截图（单事务内同步清理 FTS5；保留 `sr_apps` 继续计时；返回磁盘路径由调用方删除）。
+#[cfg(test)]
 pub fn delete_app_frames(conn: &Connection, app_id: i64) -> AppResult<Vec<String>> {
     let tx = conn.unchecked_transaction()?;
     let items: Vec<(i64, String)> = {
@@ -4260,19 +4312,6 @@ pub fn delete_app_frames(conn: &Connection, app_id: i64) -> AppResult<Vec<String
     tx.execute("DELETE FROM sr_frames WHERE app_id = ?1", [app_id])?;
     tx.commit()?;
     Ok(paths)
-}
-
-pub fn delete_frame_by_id(conn: &Connection, frame_id: i64) -> AppResult<Option<String>> {
-    let tx = conn.unchecked_transaction()?;
-    let rel: Option<String> = tx
-        .query_row("SELECT rel_path FROM sr_frames WHERE id = ?1", [frame_id], |r| r.get(0))
-        .optional()?;
-    if rel.is_some() {
-        fts_delete(&tx, "sr_frames_fts", frame_id)?;
-        tx.execute("DELETE FROM sr_frames WHERE id = ?1", [frame_id])?;
-    }
-    tx.commit()?;
-    Ok(rel)
 }
 
 /// 单个应用的完整详情报告（今日 / 近 7 天 / 近 30 天概况 + 子窗口聚合 + 指定范围时间轴与截图库）。
@@ -6271,6 +6310,104 @@ mod tests {
             assert_eq!(wk.sankey_total_ms, expected_total_mins * 60_000);
             let links_sum: i64 = wk.sankey_links.iter().map(|l| l.duration_ms).sum();
             assert!(wk.sankey_total_ms >= links_sum);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn sidebar_summary_single_pass_matches_stage_totals_and_projects_exactly() {
+        let db = Db::open_in_memory().unwrap();
+        let day_key = "2026-06-15";
+        let (day_s, day_e) = local_day_bounds(day_key).unwrap();
+
+        db.with(|c| {
+            let app = upsert_app(
+                c,
+                &UpsertAppParams {
+                    exe_key: "code.exe",
+                    display_name: "VS Code",
+                    exe_path: None,
+                    icon_rel_path: None,
+                    dominant_color: None,
+                    default_stage: "flow",
+                },
+            )?;
+            let proj = upsert_project(
+                c,
+                &UpsertProjectInput {
+                    id: Some("proj-alpha".into()),
+                    group_name: "工作".into(),
+                    name: "Alpha".into(),
+                    color: "#5856d6".into(),
+                    repo_patterns: vec!["alpha".into()],
+                },
+            )?;
+
+            // 1) 跨前一日午夜切入的 flow 会话（应裁剪至 day_s）
+            c.execute(
+                "INSERT INTO sr_sessions (start_ms, end_ms, app_id, stage, project_id, source, keystrokes, brief_glance)
+                 VALUES (?1, ?2, ?3, 'flow', ?4, 'auto', 10, 0)",
+                params![day_s - 300_000, day_s + 600_000, app.id, proj.id],
+            )?;
+            // 2) 与 flow 部分重叠的 create 会话（测试并集去重优先级）
+            c.execute(
+                "INSERT INTO sr_sessions (start_ms, end_ms, app_id, stage, project_id, source, keystrokes, brief_glance)
+                 VALUES (?1, ?2, ?3, 'create', NULL, 'auto', 0, 0)",
+                params![day_s + 300_000, day_s + 900_000, app.id],
+            )?;
+            // 3) 短暂一瞥（< BRIEF_GLANCE_MS，未归属项目，不应计入 unassigned_count）
+            c.execute(
+                "INSERT INTO sr_sessions (start_ms, end_ms, app_id, stage, project_id, source, keystrokes, brief_glance)
+                 VALUES (?1, ?2, ?3, 'browse', NULL, 'auto', 0, 1)",
+                params![day_s + 1_000_000, day_s + 1_000_000 + BRIEF_GLANCE_MS - 1_000, app.id],
+            )?;
+            // 4) 离开时段（away 计入 totals.away_ms，但不计入项目或 unassigned_count）
+            c.execute(
+                "INSERT INTO sr_sessions (start_ms, end_ms, app_id, stage, project_id, source, keystrokes, brief_glance)
+                 VALUES (?1, ?2, NULL, 'away', NULL, 'away', 0, 0)",
+                params![day_s + 1_500_000, day_s + 2_100_000],
+            )?;
+            // 5) 跨次日午夜截断的未归类 distract 会话（应计入 unassigned_count）
+            c.execute(
+                "INSERT INTO sr_sessions (start_ms, end_ms, app_id, stage, project_id, source, keystrokes, brief_glance)
+                 VALUES (?1, ?2, ?3, 'distract', NULL, 'auto', 0, 0)",
+                params![day_e - 120_000, day_e + 120_000, app.id],
+            )?;
+            // 6) 插入两帧测试 frame_bytes 汇总与缓存覆写
+            c.execute(
+                "INSERT INTO sr_frames (ts_ms, app_id, rel_path, width, height, bytes, dhash_hex, ocr_text)
+                 VALUES (?1, ?2, 'f1.jpg', 100, 100, 12345, '00', ''), (?3, ?2, 'f2.jpg', 100, 100, 54321, '01', '')",
+                params![day_s + 10_000, app.id, day_s + 20_000],
+            )?;
+
+            let expected_totals = stage_totals_in_range(c, day_s, day_e)?;
+            let uncached = query_sidebar_summary(c, day_key, Some("VS Code".into()), Some("flow".into()), true, false, false)?;
+            assert_eq!(uncached.totals.flow_ms, expected_totals.flow_ms);
+            assert_eq!(uncached.totals.create_ms, expected_totals.create_ms);
+            assert_eq!(uncached.totals.browse_ms, expected_totals.browse_ms);
+            assert_eq!(uncached.totals.distract_ms, expected_totals.distract_ms);
+            assert_eq!(uncached.totals.away_ms, expected_totals.away_ms);
+            assert_eq!(uncached.totals.active_ms, expected_totals.active_ms);
+            assert_eq!(uncached.unassigned_count, 2); // #2 (create) + #5 (distract); #3 (< BRIEF_GLANCE_MS) & #4 (away) excluded
+            assert_eq!(uncached.frame_bytes, 66_666);
+            assert_eq!(uncached.projects.len(), 1);
+            assert_eq!(uncached.projects[0].today_ms, 600_000);
+
+            let cached = query_sidebar_summary_with_frame_bytes(
+                c,
+                day_key,
+                Some("VS Code".into()),
+                Some("flow".into()),
+                true,
+                false,
+                false,
+                Some(66_666),
+            )?;
+            assert_eq!(cached.frame_bytes, 66_666);
+            assert_eq!(cached.totals.active_ms, uncached.totals.active_ms);
+            assert_eq!(cached.unassigned_count, uncached.unassigned_count);
+            assert_eq!(cached.projects[0].today_ms, uncached.projects[0].today_ms);
             Ok(())
         })
         .unwrap();

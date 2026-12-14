@@ -442,7 +442,7 @@ pub(crate) fn media_source_allowed(conn: &Connection, app_id: &str) -> bool {
     if privacy_guard::is_password_manager(&lower) || privacy_guard::is_password_manager(&tail_exe) {
         return false;
     }
-    let mut stmt = match conn.prepare(
+    let mut stmt = match conn.prepare_cached(
         "SELECT exe_key, display_name, privacy_mode FROM sr_apps WHERE privacy_mode <> 'capture'",
     ) {
         Ok(s) => s,
@@ -619,7 +619,7 @@ pub fn insert_telemetry_sample(conn: &Connection, s: &RawTelemetrySample) -> App
     if !any_data {
         return Ok(());
     }
-    conn.execute(
+    let mut stmt = conn.prepare_cached(
         "INSERT OR REPLACE INTO sr_telemetry_samples (
            ts_ms, period_ms, cpu_pct, mem_used_mb, mem_total_mb,
            gpu_name, gpu_pct, vram_used_mb, vram_total_mb,
@@ -631,26 +631,26 @@ pub fn insert_telemetry_sample(conn: &Connection, s: &RawTelemetrySample) -> App
            ?10, ?11, ?12, ?13,
            ?14, ?15, ?16, ?17
          )",
-        params![
-            s.ts_ms,
-            s.period_ms,
-            s.cpu_pct,
-            s.mem_used_mb,
-            s.mem_total_mb,
-            s.gpu_name,
-            s.gpu_pct,
-            s.vram_used_mb,
-            s.vram_total_mb,
-            s.net_rx_mbps,
-            s.net_tx_mbps,
-            s.disk_read_mbps,
-            s.disk_write_mbps,
-            s.audio_out_pct,
-            s.audio_in_pct,
-            s.battery_pct,
-            s.power_state,
-        ],
     )?;
+    stmt.execute(params![
+        s.ts_ms,
+        s.period_ms,
+        s.cpu_pct,
+        s.mem_used_mb,
+        s.mem_total_mb,
+        s.gpu_name,
+        s.gpu_pct,
+        s.vram_used_mb,
+        s.vram_total_mb,
+        s.net_rx_mbps,
+        s.net_tx_mbps,
+        s.disk_read_mbps,
+        s.disk_write_mbps,
+        s.audio_out_pct,
+        s.audio_in_pct,
+        s.battery_pct,
+        s.power_state,
+    ])?;
     Ok(())
 }
 
@@ -676,15 +676,17 @@ pub fn upsert_media_span_with_min_end(
     if end_ms <= start_ms {
         return Ok(());
     }
-    let last: Option<(i64, i64, String, String, String)> = conn
-        .query_row(
+    let last: Option<(i64, i64, String, String, String)> = {
+        let mut stmt = conn.prepare_cached(
             "SELECT id, end_ms, title, artist, app_id
              FROM sr_media_spans
              ORDER BY end_ms DESC LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )
-        .optional()?;
+        )?;
+        stmt.query_row([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .optional()?
+    };
     if let Some((id, prev_end, prev_title, prev_artist, prev_app)) = last {
         if prev_title == m.title
             && prev_artist == m.artist
@@ -693,26 +695,25 @@ pub fn upsert_media_span_with_min_end(
             && start_ms <= prev_end + MEDIA_MERGE_GAP_MS
             && end_ms >= prev_end
         {
-            conn.execute(
-                "UPDATE sr_media_spans SET end_ms = ?1 WHERE id = ?2",
-                params![end_ms, id],
-            )?;
+            let mut upd =
+                conn.prepare_cached("UPDATE sr_media_spans SET end_ms = ?1 WHERE id = ?2")?;
+            upd.execute(params![end_ms, id])?;
             return Ok(());
         }
     }
-    conn.execute(
+    let mut ins = conn.prepare_cached(
         "INSERT INTO sr_media_spans (start_ms, end_ms, title, artist, album, app_id, playing)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            start_ms,
-            end_ms,
-            m.title,
-            m.artist,
-            m.album,
-            m.app_id,
-            if m.playing { 1 } else { 0 },
-        ],
     )?;
+    ins.execute(params![
+        start_ms,
+        end_ms,
+        m.title,
+        m.artist,
+        m.album,
+        m.app_id,
+        if m.playing { 1 } else { 0 },
+    ])?;
     Ok(())
 }
 

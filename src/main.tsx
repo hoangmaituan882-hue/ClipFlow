@@ -4,7 +4,7 @@ import '@/styles/base.css';
 import '@/ui/ui.css';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Component, StrictMode, useEffect, type ComponentType, type ErrorInfo, type ReactNode } from 'react';
+import { Component, lazy, StrictMode, Suspense, useEffect, type ComponentType, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 
@@ -15,8 +15,11 @@ import { isMac, loadDataDir, modKey, windowLabel } from '@/lib/platform';
 import { initSettingsSync, useSettingsStore } from '@/lib/settings';
 import { initTheme } from '@/lib/theme';
 import { GlobalTooltip } from '@/ui/GlobalTooltip';
-import { MotionTuningPanel } from '@/ui/MotionTuningPanel';
 import { DialogHost, Toaster, TooltipProvider } from '@/ui/overlays';
+
+const LazyMotionTuningPanel = lazy(() =>
+  import('@/ui/MotionTuningPanel').then((m) => ({ default: m.MotionTuningPanel })),
+);
 
 type ViewModule = { default: ComponentType };
 
@@ -115,17 +118,58 @@ async function boot() {
   // 样式里少数几处要分平台（标题栏给系统的红黄绿灯让位）
   document.documentElement.dataset.platform = isMac ? 'mac' : 'win';
   lockBrowserDefaults();
+
+  // 在 initSettingsSync() / load() 之前订阅语言变更并跟踪最新切语 Promise，
+  // 防止冷启动期间收到的跨窗口 settings-changed 被覆盖或永久遗漏
+  let lastLang: string | undefined;
+  let pendingLangTask: Promise<void> = Promise.resolve();
+  const syncLanguage = (lang: string): Promise<void> => {
+    if (lang === lastLang) return pendingLangTask;
+    lastLang = lang;
+    pendingLangTask = setLanguage(lang);
+    return pendingLangTask;
+  };
+  useSettingsStore.subscribe((s) => {
+    const nextLang = s.settings?.general.language;
+    if (nextLang && nextLang !== lastLang) {
+      void syncLanguage(nextLang);
+    }
+  });
+  window.addEventListener('languagechange', () => {
+    if ((useSettingsStore.getState().settings?.general.language ?? 'system') === 'system') {
+      pendingLangTask = setLanguage('system');
+    }
+  });
+
   initSettingsSync();
   initMotionSync();
 
-  const [mod, settings] = await Promise.all([
+  const [mod] = await Promise.all([
     load(),
-    useSettingsStore.getState().load().catch(() => null),
+    useSettingsStore
+      .getState()
+      .load()
+      .catch(() => null)
+      .then((loaded) => {
+        const latestLang = useSettingsStore.getState().settings?.general.language ?? loaded?.general.language ?? 'system';
+        return syncLanguage(latestLang);
+      }),
     initTheme(),
     loadDataDir().catch(() => ''),
   ]);
-  if (settings) setLanguage(settings.general.language);
-  useSettingsStore.subscribe((s) => s.settings && setLanguage(s.settings.general.language));
+  // 循环等待直至启动期间触发的全部切语任务均已完成，且当前 store 语种与已应用语种一致
+  for (;;) {
+    const finalLang = useSettingsStore.getState().settings?.general.language;
+    if (finalLang && finalLang !== lastLang) {
+      void syncLanguage(finalLang);
+    }
+    const awaitedTask = pendingLangTask;
+    await awaitedTask;
+    const latestLang = useSettingsStore.getState().settings?.general.language;
+    if (pendingLangTask === awaitedTask && (!latestLang || latestLang === lastLang)) {
+      break;
+    }
+  }
 
   const View = mod.default;
   const queryClient = new QueryClient({
@@ -161,7 +205,11 @@ async function boot() {
           <DialogHost />
           <Toaster />
           <GlobalTooltip />
-          {name === 'main' && <MotionTuningPanel />}
+          {name === 'main' && (
+            <Suspense fallback={null}>
+              <LazyMotionTuningPanel />
+            </Suspense>
+          )}
         </TooltipProvider>
       </QueryClientProvider>
     </ErrorBoundary>

@@ -278,6 +278,7 @@ pub struct UiElement {
 
 /// 朗读的选项（设置里的语速、音调、各语言的声音）
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct SpeakOptions {
     pub rate: f64,
     pub pitch: f64,
@@ -285,6 +286,7 @@ pub struct SpeakOptions {
     pub voices: std::collections::BTreeMap<String, String>,
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl SpeakOptions {
     /// 某个语言标签（如 zh-CN）设置里选的声音：先找完整标签（繁体中文 zh-TW 单独设），再找语言部分
     pub fn voice_for(&self, tag: &str) -> Option<&str> {
@@ -320,6 +322,7 @@ pub enum MediaKind {
 /// 麦克风 / 摄像头的授权状态
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum MediaAccess {
     Granted,
     Denied,
@@ -400,6 +403,7 @@ pub struct SmsMessage {
     /// 发件人（号码或邮箱），可能没有
     pub sender: Option<String>,
     /// 收到的时间（Unix 毫秒）
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub at_ms: i64,
     /// 短信应用本身，用作剪贴板历史里的来源图标
     pub app_path: Option<std::path::PathBuf>,

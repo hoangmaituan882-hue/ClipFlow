@@ -18,11 +18,18 @@ interface SettingsState {
 let chain: Promise<unknown> = Promise.resolve();
 let pending: Settings | null = null;
 let pendingBase: Settings | null = null;
+let settingsVersion = 0;
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: null,
   load: async () => {
+    const versionBefore = settingsVersion;
     const s = await system.settings();
+    // 请求在途期间若已收到更新的 settings-changed 广播或本地改动，绝不用旧快照覆盖 store
+    if (settingsVersion !== versionBefore) {
+      return get().settings ?? s;
+    }
+    settingsVersion += 1;
     set({ settings: s });
     return s;
   },
@@ -34,6 +41,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     }
     const draft = structuredClone(current);
     mutate(draft);
+    settingsVersion += 1;
     set({ settings: draft });
     pending = draft;
     const run = chain
@@ -48,10 +56,19 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         try {
           const saved = await system.setSettings(next, base);
           // 存的过程中又有新改动：别用旧结果盖掉界面上的新值
-          if (!pending) set({ settings: saved });
+          if (!pending) {
+            settingsVersion += 1;
+            set({ settings: saved });
+          }
           return saved;
         } catch (err) {
-          if (!pending) set({ settings: await system.settings().catch(() => current) });
+          if (!pending) {
+            const fallback = await system.settings().catch(() => current);
+            if (!pending) {
+              settingsVersion += 1;
+              set({ settings: fallback });
+            }
+          }
           throw err;
         }
       });
@@ -105,6 +122,7 @@ export function initSettingsSync(): void {
   if (subscribed) return;
   subscribed = true;
   on('settings-changed', (s) => {
+    settingsVersion += 1;
     if (pending && pendingBase) {
       const merged = mergeSettingsThreeWay(s, pendingBase, pending);
       pending = merged;
