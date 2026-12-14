@@ -513,7 +513,13 @@ export const inputStats = {
 
 export const island = {
   /** 上报灵动岛当前画出来的矩形（窗口逻辑像素），后端据此裁剪窗口与判定悬停 */
-  setRegion: (rects: LogicalRect[]) => call<void>('island_set_region', { rects }),
+  setRegion: (rects: LogicalRect[], toolbar: LogicalRect[], canvasWidth: number) =>
+    call<void>('island_set_region', { rects, toolbar, canvasWidth }),
+  toolbarApps: () => call<import('./types').ToolbarApp[]>('island_toolbar_apps'),
+  toolbarActivate: (handle: number) => call<void>('island_toolbar_activate', { handle }),
+  windowsMenu: (search: boolean) => call<void>('island_windows_menu', { search }),
+  recentActivity: () =>
+    call<{ startMs: number; endMs: number; title: string; summary: string } | null>('island_recent_activity'),
   /** 当前正在播放的媒体快照 */
   mediaGet: () => call<MediaSnapshot | null>('island_media_get'),
   /** 当前播放曲目的封面 Data URL */
@@ -611,6 +617,8 @@ export const screenRecord = {
   setPaused: (paused: boolean) => call<boolean>('screen_record_set_paused', { paused }),
   setPrivacyBlur: (blur: boolean) => call<boolean>('screen_record_set_privacy_blur', { blur }),
   openWindow: (tab?: string | null) => call<void>('screen_record_open_window', { tab: tab ?? null }),
+  openSettingsWindow: (section?: string | null) =>
+    call<void>('screen_record_open_settings_window', { section: section ?? null }),
   focusLastFlow: () => call<boolean>('screen_record_focus_last_flow'),
   addManualSession: (input: import('./types').ManualSessionInput) =>
     call<number>('screen_record_add_manual_session', { input }),
@@ -629,7 +637,8 @@ export const screenRecord = {
     call<boolean>('screen_record_session_reclassify', {
       sessionId,
       stage: stage ?? null,
-      projectId: projectId === undefined ? null : projectId,
+      projectId: projectId ?? null,
+      clearProject: projectId === null,
     }),
   appDetail: (appId: number, dayKey?: string | null, rangeDays = 1) =>
     call<import('./types').AppDetailReport>('screen_record_app_detail', {
@@ -637,6 +646,26 @@ export const screenRecord = {
       dayKey: dayKey ?? null,
       rangeDays,
     }),
+  dayFrames: (opts?: {
+    dayKey?: string | null;
+    appId?: number | null;
+    filter?: 'all' | 'starred' | 'noted';
+    newestFirst?: boolean;
+    limit?: number;
+    offset?: number;
+  }) =>
+    call<import('./types').DayFramesSnapshot>('screen_record_day_frames', {
+      dayKey: opts?.dayKey ?? null,
+      appId: opts?.appId ?? null,
+      filter: opts?.filter ?? 'all',
+      newestFirst: opts?.newestFirst ?? true,
+      limit: opts?.limit ?? 2000,
+      offset: opts?.offset ?? 0,
+    }),
+  updateFrameNote: (frameId: number, note: string) =>
+    call<boolean>('screen_record_update_frame_note', { frameId, note }),
+  revealFrameInFolder: (frameId: number) =>
+    call<void>('screen_record_reveal_frame_in_folder', { frameId }),
   searchFrames: (
     query: string,
     opts?: { appId?: number | null; dayKey?: string | null; starredOnly?: boolean; limit?: number },
@@ -736,6 +765,7 @@ export const screenRecord = {
       scopeKind?: 'day' | 'week' | 'all';
       scopeDayKey?: string | null;
       attachedSegmentId?: number | null;
+      attachedFrameId?: number | null;
     },
     onEvent: (e: import('./types').SrAiStreamEvent) => void,
   ) => {
@@ -747,6 +777,7 @@ export const screenRecord = {
       scopeKind: params.scopeKind ?? 'day',
       scopeDayKey: params.scopeDayKey ?? null,
       attachedSegmentId: params.attachedSegmentId ?? null,
+      attachedFrameId: params.attachedFrameId ?? null,
       onEvent: channel,
     });
   },
@@ -774,8 +805,12 @@ export const screenRecord = {
       maxPoints,
     }),
   pulseConfigGet: () => call<import('./types').PulseCollectConfig>('screen_record_pulse_config_get'),
-  pulseConfigSet: (config: import('./types').PulseCollectConfig) =>
+  pulseConfigSet: (config: Partial<import('./types').PulseCollectConfig>) =>
     call<import('./types').PulseCollectConfig>('screen_record_pulse_config_set', { config }),
+  pulseRetentionPreview: (retentionDays: number) =>
+    call<import('./types').PulseRetentionPreview>('screen_record_pulse_retention_preview', {
+      retentionDays,
+    }),
   pulseCategoriesGet: () =>
     call<import('./types').PulseCategoriesDocument>('screen_record_pulse_categories_get'),
   pulseCategoriesSave: (rawJson: string) =>
@@ -783,6 +818,52 @@ export const screenRecord = {
   pulseCategoriesReset: () =>
     call<import('./types').PulseCategoriesDocument>('screen_record_pulse_categories_reset'),
   pulseCategoriesOpenFile: () => call<void>('screen_record_pulse_categories_open_file'),
+  // AI 可用性检测 / 自定义 OCR 重识别 / 动态脏卡片重置 / 自然语言手动补录
+  aiHealthSnapshot: () => call<import('./types').SrAiHealthReport>('screen_record_ai_health_snapshot'),
+  probeAi: (scope?: 'all' | 'chat' | 'moments' | 'ocr') =>
+    call<import('./types').SrAiHealthReport>('screen_record_probe_ai', { scope: scope ?? 'all' }),
+  probeProvider: (providerId: string) =>
+    call<import('./types').ProviderProbeResult>('screen_record_probe_provider', { providerId }),
+  ocrQueueStats: () => call<import('./types').OcrQueueStats>('screen_record_ocr_queue_stats'),
+  enqueueDayOcrUpgrade: (dayKey?: string | null) =>
+    call<number>('screen_record_enqueue_day_ocr_upgrade', { dayKey: dayKey ?? null }),
+  reocrFrame: (opts: { frameId: number; engineOverride?: string | null; modelOverride?: string | null }) =>
+    call<import('./types').ReocrFrameResult>('screen_record_reocr_frame', {
+      frameId: opts.frameId,
+      engineOverride: opts.engineOverride ?? null,
+      modelOverride: opts.modelOverride ?? null,
+    }),
+  dynamicsResetMalformed: (dayKey?: string | null) =>
+    call<number>('screen_record_dynamics_reset_malformed', { dayKey: dayKey ?? null }),
+  listDayGaps: (dayKey?: string | null, minGapMins = 5) =>
+    call<import('./types').DayGapItem[]>('screen_record_list_day_gaps', {
+      dayKey: dayKey ?? null,
+      minGapMins,
+    }),
+  parseManualBackfill: (opts: {
+    dayKey?: string | null;
+    prompt: string;
+    hintStartMs?: number | null;
+    hintEndMs?: number | null;
+  }) =>
+    call<import('./types').ParseBackfillResult>('screen_record_parse_manual_backfill', {
+      dayKey: opts.dayKey ?? null,
+      prompt: opts.prompt,
+      hintStartMs: opts.hintStartMs ?? null,
+      hintEndMs: opts.hintEndMs ?? null,
+    }),
+  applyManualBackfill: (
+    entries: import('./types').ManualBackfillDraft[],
+    conflictPolicy: 'fill_gaps_only' | 'keep_both' = 'fill_gaps_only',
+  ) =>
+    call<import('./types').ApplyBackfillResult>('screen_record_apply_manual_backfill', {
+      entries,
+      conflictPolicy,
+    }),
+  updateManualSession: (input: import('./types').UpdateManualSessionInput) =>
+    call<boolean>('screen_record_update_manual_session', { input }),
+  deleteManualSessions: (sessionIds: number[]) =>
+    call<number>('screen_record_delete_manual_sessions', { sessionIds }),
 };
 
 export const system = {
@@ -797,7 +878,8 @@ export const system = {
     call<boolean>('window_start_resize', { direction, minWidth, minHeight, topInset }),
   isForeground: () => call<boolean>('window_is_foreground'),
   settings: () => call<Settings>('settings_get'),
-  setSettings: (settings: Settings) => call<Settings>('settings_set', { settings }),
+  setSettings: (settings: Settings, base?: Settings | null) =>
+    call<Settings>('settings_set', { settings, base: base ?? null }),
   resetSettings: () => call<Settings>('settings_reset'),
   visuals: () => call<VisualCapabilities>('visuals_get'),
   hotkeys: () => call<HotkeyStatus[]>('hotkeys_status'),

@@ -155,6 +155,7 @@ export interface EventMap {
   'input-stats-tick': InputStatsTick;
   /** 光标进出灵动岛当前画出来的区域（Rust 侧轮询判定） */
   'island-hover': IslandHoverPayload;
+  'island-apps-changed': null;
   /** 正在播放的媒体状态变更（Windows SMTC） */
   'island-media': MediaSnapshot;
   /** 系统主输出的实时音频峰值（0..1，仅前端看声波时推送） */
@@ -181,8 +182,8 @@ export interface EventMap {
   'island-mixer-peaks': import('./types').MixerPeaksPayload;
   /** 屏幕时间实时心跳（应用/分期跃迁或节流刷新） */
   'screen-record-tick': import('./types').ScreenRecordLiveTick;
-  /** 屏幕时间数据变更（补录 / 改规则 / 改项目），触发查询失效刷新 */
-  'screen-record-changed': null;
+  /** 屏幕时间数据变更（支持按 scope 局部失效：frames/sessions/apps/rules/projects/events/life/storage/pulse/settings，null 表示全量刷新，P2-01） */
+  'screen-record-changed': string | null;
   /** 屏幕时间 → 灵动岛 8 场景实时联动事件 */
   'screen-record-island': import('./types').IslandScreenTimePayload;
   /** 屏幕时间动态 AI 归纳实时流式进度 */

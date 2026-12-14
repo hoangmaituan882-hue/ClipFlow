@@ -7,7 +7,7 @@ import './ai.css';
 
 import clsx from 'clsx';
 import * as Popover from '@radix-ui/react-popover';
-import { ArrowUp, Brain, ChevronRight, Copy, FileText, ImageIcon, Plus, RotateCw, Settings2, Sparkles, Square, SquarePen, X } from 'lucide-react';
+import { ArrowUp, Brain, Copy, FileText, ImageIcon, Plus, RotateCw, Settings2, Sparkles, Square, SquarePen, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -19,8 +19,9 @@ import { assetUrl, shotUrl } from '@/lib/platform';
 import { useSettings, useSettingsStore } from '@/lib/settings';
 import { ZhHeading } from '@/lib/typography';
 import { THINKING_LEVELS, type ChatImage, type ChatMessage, type ChatTurn, type ThinkingLevel } from '@/lib/types';
-import { Button, Collapsible, EmptyState, IconButton, Select, Slider } from '@/ui/controls';
+import { Button, EmptyState, IconButton, Select, Slider } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
+import { ThoughtMatrix } from '@/ui/ThoughtMatrix';
 import { type OrbColor, ORB_COLORS, WaterOrb } from '@/views/clipboard-panel/WaterOrb';
 import '@/views/clipboard-panel/orb.css';
 
@@ -154,31 +155,6 @@ function Thumb({ url, onRemove, removeLabel }: { url: string | undefined; onRemo
   );
 }
 
-/** 回答上方可折叠的思考过程。默认收着：还在想的时候只在这一行上放动效（图标呼吸、文字流光），想看内容自己点开。 */
-function Thought({ text, active }: { text: string; active: boolean }) {
-  const { t } = useTranslation();
-  const [shown, setOpen] = useState(false);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = bodyRef.current;
-    if (el && active) el.scrollTop = el.scrollHeight;
-  }, [text, active]);
-  return (
-    <div className={`ai-think${shown ? ' is-open' : ''}${active ? ' is-active' : ''}`}>
-      <button type="button" className="ai-think__head" aria-expanded={shown} onClick={() => setOpen(!shown)}>
-        <Brain size={13} strokeWidth={1.75} />
-        <span>{active ? t('ai.thinkingNow') : t('ai.thought')}</span>
-        <ChevronRight size={12} className="ai-think__chev" />
-      </button>
-      <Collapsible open={shown}>
-        <div ref={bodyRef} className="ai-think__body cn-selectable">
-          {text}
-        </div>
-      </Collapsible>
-    </div>
-  );
-}
-
 export function AiChat({
   context: initial,
   resetKey,
@@ -212,6 +188,7 @@ export function AiChat({
   const fileRef = useRef<HTMLInputElement>(null);
   const [model, setModel] = useState('');
   const running = useRef<string | null>(null);
+  const thoughtTimingRef = useRef<Map<string, { startedAt: number; durationMs?: number }>>(new Map());
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
@@ -287,6 +264,7 @@ export function AiChat({
         template,
       };
       const reply: Turn = { id: newId(), role: 'assistant', content: '', streaming: true };
+      thoughtTimingRef.current.set(reply.id, { startedAt: Date.now() });
       const next = [...history, user];
       setTurns([...next, reply]);
       setInput('');
@@ -297,20 +275,30 @@ export function AiChat({
       const messages: ChatMessage[] = next
         .filter((m) => !m.error)
         .map((m) => ({ role: m.role, content: m.sent ?? m.content, images: m.images ?? [] }));
+      const lockThoughtDuration = () => {
+        const rec = thoughtTimingRef.current.get(reply.id);
+        if (rec && rec.durationMs === undefined) {
+          rec.durationMs = Math.max(800, Date.now() - rec.startedAt);
+        }
+      };
       const patch = (fn: (r: Turn) => Turn) => setTurns((all) => all.map((m) => (m.id === reply.id ? fn(m) : m)));
       try {
         await ai.chat({ id: requestId, model: activeModel || null, messages, thinking }, (e) => {
           if (e.type === 'start') patch((r) => ({ ...r, model: e.model }));
-          else if (e.type === 'delta') patch((r) => ({ ...r, content: r.content + e.text }));
-          else if (e.type === 'reasoning') patch((r) => ({ ...r, reasoning: (r.reasoning ?? '') + e.text }));
+          else if (e.type === 'delta') {
+            lockThoughtDuration();
+            patch((r) => ({ ...r, content: r.content + e.text }));
+          } else if (e.type === 'reasoning') patch((r) => ({ ...r, reasoning: (r.reasoning ?? '') + e.text }));
           else if (e.type === 'notice') patch((r) => ({ ...r, notice: e.message }));
           else {
+            lockThoughtDuration();
             if (e.type === 'error') patch((r) => ({ ...r, error: e.message, streaming: false }));
             else patch((r) => ({ ...r, streaming: false }));
             if (running.current === requestId) running.current = null;
           }
         });
       } catch (err) {
+        lockThoughtDuration();
         patch((r) => ({ ...r, error: err instanceof Error ? err.message : String(err), streaming: false }));
         running.current = null;
       }
@@ -514,11 +502,37 @@ export function AiChat({
                 </>
               ) : (
                 <>
-                  {m.reasoning && <Thought text={m.reasoning} active={!!m.streaming && !m.content} />}
-                  {m.content ? (
+                  {(() => {
+                    const timing = thoughtTimingRef.current.get(m.id);
+                    const isThinkingLive = Boolean(m.streaming && !m.content);
+                    const showThought =
+                      isThinkingLive ||
+                      Boolean(m.reasoning) ||
+                      (!m.error && (timing?.durationMs ?? 0) >= 1200);
+                    return showThought ? (
+                      <ThoughtMatrix
+                        active={isThinkingLive}
+                        reasoning={m.reasoning}
+                        startedAt={timing?.startedAt}
+                        durationMs={timing?.durationMs}
+                        size={compact ? 'sm' : 'md'}
+                        seed={m.id}
+                        statusText={
+                          isThinkingLive && !m.reasoning
+                            ? hasContext
+                              ? i18n.language.startsWith('zh')
+                                ? '读取上下文与提问…'
+                                : 'Reading context and question…'
+                              : i18n.language.startsWith('zh')
+                                ? '理解问题并组织回答…'
+                                : 'Reading the question…'
+                            : undefined
+                        }
+                      />
+                    ) : null;
+                  })()}
+                  {m.content && (
                     <StreamText className="ai-msg__body cn-selectable" content={m.content} streaming={!!m.streaming} />
-                  ) : (
-                    m.streaming && !m.reasoning && <div className="ai-msg__body ai-typing"><span /><span /><span /></div>
                   )}
                   {m.notice && <div className="ai-msg__notice">{m.notice}</div>}
                   {m.error && <div className="ai-msg__error">{m.error}</div>}

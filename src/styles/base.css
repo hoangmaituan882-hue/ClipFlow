@@ -37,7 +37,8 @@ html[data-win-rounded='css']:not([data-maximized='true'])[data-view='editor'] #r
 html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ai'] #root,
 html[data-win-rounded='css']:not([data-maximized='true'])[data-view='recedit'] #root,
 html[data-win-rounded='css']:not([data-maximized='true'])[data-view='notes-manager'] #root,
-html[data-win-rounded='css']:not([data-maximized='true'])[data-view='screen-time'] #root {
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='screen-time'] #root,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='screen-time-settings'] #root {
   border-radius: 8px;
   overflow: hidden;
   clip-path: inset(0 round 8px);
@@ -48,7 +49,8 @@ html[data-win-rounded='css']:not([data-maximized='true'])[data-view='editor'] #r
 html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ai'] #root::after,
 html[data-win-rounded='css']:not([data-maximized='true'])[data-view='recedit'] #root::after,
 html[data-win-rounded='css']:not([data-maximized='true'])[data-view='notes-manager'] #root::after,
-html[data-win-rounded='css']:not([data-maximized='true'])[data-view='screen-time'] #root::after {
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='screen-time'] #root::after,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='screen-time-settings'] #root::after {
   content: '';
   position: absolute;
   inset: 0;

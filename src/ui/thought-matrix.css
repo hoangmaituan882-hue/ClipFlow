@@ -1,0 +1,448 @@
+/* 全局统一 AI 点阵思维组件（ThoughtMatrix）：
+   - Act 1（思考中）：Bayer 4×4 有序半色调点阵流 + ClipFlow 系统强调色（--cn-accent）右沿写入头
+   - Act 1 → 2（凝结）：活跃点阵粒子收拢进圆角胶囊，凝成静谧山峰思维指纹（待机 0% CPU）
+   - Act 2 → 3（90° 丝带展开）：同一份山峰点阵沿 J 弧顺时针展开为左对齐竖向轨 + 自上而下强调色扫描波
+   - Act 3（步骤对照）：视频同款极简排版——轻细 0.5px 分割线 + 悬停仅以强调色点亮步骤标题与对应波段，无笨重底框 */
+
+.cn-tm {
+  --tm-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --tm-accent: var(--cn-accent, #007aff);
+  --tm-pill-bg: color-mix(in srgb, var(--cn-fill-quaternary, rgba(116, 116, 128, 0.08)) 88%, transparent);
+  --tm-pill-bg-hover: color-mix(in srgb, var(--cn-fill-tertiary, rgba(118, 118, 128, 0.12)) 95%, transparent);
+  --tm-pill-border: color-mix(in srgb, var(--cn-separator, rgba(60, 60, 67, 0.29)) 42%, transparent);
+  --tm-sep: color-mix(in srgb, var(--cn-separator, rgba(60, 60, 67, 0.29)) 30%, transparent);
+  --tm-ink: var(--cn-label, rgba(0, 0, 0, 0.85));
+  --tm-ink-2: var(--cn-label-secondary, rgba(60, 60, 67, 0.62));
+  --tm-ink-3: color-mix(in srgb, var(--cn-label-secondary, rgba(60, 60, 67, 0.6)) 82%, transparent);
+  --tm-dot-solid: color-mix(in srgb, var(--cn-label, #1d1d1f) 86%, transparent);
+  --tm-dot-ghost: color-mix(in srgb, var(--cn-label, #1d1d1f) 6.5%, transparent);
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+  overflow: visible;
+  user-select: none;
+}
+
+[data-theme='dark'] .cn-tm,
+.cn-tm[data-surface='dark'] {
+  --tm-pill-bg: rgba(255, 255, 255, 0.072);
+  --tm-pill-bg-hover: rgba(255, 255, 255, 0.118);
+  --tm-pill-border: rgba(255, 255, 255, 0.115);
+  --tm-sep: rgba(255, 255, 255, 0.085);
+  --tm-ink: #f5f5f7;
+  --tm-ink-2: rgba(245, 245, 247, 0.74);
+  --tm-ink-3: rgba(245, 245, 247, 0.54);
+  --tm-dot-solid: rgba(245, 245, 247, 0.9);
+  --tm-dot-ghost: rgba(255, 255, 255, 0.07);
+}
+
+/* ── 统一过渡画布覆盖层（仅在凝结 / 展开 / 折回的数百毫秒内挂载，静息即卸载） ── */
+.cn-tm__morph-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+/* ── Act 1: 实时思考横向 Bayer 点阵条 ── */
+.cn-tm__live {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.cn-tm--sm .cn-tm__live {
+  gap: 5px;
+}
+
+.cn-tm__live-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.cn-tm--sm .cn-tm__live-row {
+  gap: 9px;
+}
+
+.cn-tm__canvas-wrap {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  border-radius: 4px;
+}
+
+.cn-tm--sm .cn-tm__canvas-wrap {
+  height: 19px;
+}
+
+.cn-tm__canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.cn-tm__timer {
+  flex: none;
+  font: 500 12.5px/1 var(--cn-font-sans);
+  color: var(--tm-ink-2);
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+}
+
+.cn-tm--sm .cn-tm__timer {
+  font-size: 11.5px;
+}
+
+.cn-tm__status {
+  font: 400 12px/1.35 var(--cn-font-sans);
+  color: var(--tm-ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 1;
+  filter: blur(0px);
+  transition: opacity 180ms var(--tm-ease), filter 180ms var(--tm-ease);
+}
+
+@starting-style {
+  .cn-tm__status {
+    opacity: 0;
+    filter: blur(2px);
+  }
+}
+
+.cn-tm--sm .cn-tm__status {
+  font-size: 11px;
+}
+
+/* ── Act 2: 凝结胶囊（[ ▁▃▆▄█▅▂ ] 已思考 3s ›） ── */
+.cn-tm__pill {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 35px;
+  padding: 0 11px 0 11px;
+  border-radius: 11px;
+  background: var(--tm-pill-bg);
+  border: 0.5px solid var(--tm-pill-border);
+  color: var(--tm-ink);
+  font: 500 12.5px/1 var(--cn-font-sans);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    padding 240ms var(--tm-ease),
+    transform 150ms var(--tm-ease);
+}
+
+.cn-tm--sm .cn-tm__pill {
+  height: 28px;
+  gap: 7px;
+  padding: 0 9px 0 9px;
+  border-radius: 9px;
+  font-size: 11.5px;
+}
+
+.cn-tm__pill.is-crystallizing {
+  animation: cn-tm-pill-emerge 280ms 160ms var(--tm-ease) both;
+}
+
+@keyframes cn-tm-pill-emerge {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.cn-tm__pill.is-open {
+  padding-left: 12px;
+}
+
+.cn-tm--sm .cn-tm__pill.is-open {
+  padding-left: 10px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cn-tm__pill:hover:not(:disabled) {
+    background: var(--tm-pill-bg-hover);
+  }
+}
+
+.cn-tm__pill:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.cn-tm__pill:disabled {
+  cursor: default;
+}
+
+.cn-tm__badge-wrap {
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  max-width: 92px;
+  opacity: 1;
+  transition:
+    max-width 250ms var(--tm-ease),
+    opacity 150ms ease,
+    margin-right 250ms var(--tm-ease);
+}
+
+.cn-tm__pill.is-open .cn-tm__badge-wrap {
+  max-width: 0;
+  opacity: 0;
+  margin-right: -9px;
+}
+
+.cn-tm--sm .cn-tm__pill.is-open .cn-tm__badge-wrap {
+  margin-right: -7px;
+}
+
+.cn-tm__badge-svg {
+  display: block;
+  flex: none;
+}
+
+.cn-tm__badge-dot {
+  fill: var(--tm-dot-solid);
+}
+
+.cn-tm__pill-label {
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+}
+
+.cn-tm__chev {
+  flex: none;
+  color: var(--tm-ink-3);
+  transition: transform 230ms var(--tm-ease), color 140ms ease;
+}
+
+.cn-tm__pill.is-open .cn-tm__chev {
+  transform: rotate(90deg);
+  color: var(--tm-ink-2);
+}
+
+/* ── Collapsible 容器：只负责平滑行高联动，交由步骤自身与扫描波同步入场（避免双重动画） ── */
+.cn-tm__collapse {
+  transition-duration: 280ms;
+  transition-timing-function: var(--tm-ease);
+}
+
+.cn-tm__collapse[data-open='true'] {
+  transition-duration: 320ms;
+}
+
+.cn-tm__collapse > .cn-collapse__inner {
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+
+/* ── Act 3: 90° 左对齐竖向点阵轨 × 极简步骤对照区 ── */
+.cn-tm__trace {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 2px 2px;
+}
+
+.cn-tm--sm .cn-tm__trace {
+  padding: 9px 2px 2px;
+  gap: 5px;
+}
+
+.cn-tm__trace-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.cn-tm--sm .cn-tm__trace-main {
+  gap: 12px;
+}
+
+.cn-tm__vtrack {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  padding: 2px 0 0;
+}
+
+.cn-tm__vsvg {
+  display: block;
+}
+
+.cn-tm__vdot {
+  fill: var(--tm-dot-solid);
+  transition: fill 140ms ease, opacity 140ms ease;
+}
+
+/* 悬停某一步时其余点保持清晰墨色仅微弱收敛，突出强调色波段而不发灰发糊 */
+.cn-tm__vdot.is-dim {
+  opacity: 0.72;
+}
+
+.cn-tm__vdot.is-lit {
+  fill: var(--tm-accent);
+  opacity: 1;
+}
+
+.cn-tm__steps {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  transition: opacity 110ms ease;
+}
+
+.cn-tm__trace.is-folding .cn-tm__steps,
+.cn-tm__trace.is-folding .cn-tm__raw-wrap {
+  opacity: 0;
+}
+
+.cn-tm__step {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
+  border-bottom: 0.5px solid var(--tm-sep);
+  cursor: default;
+}
+
+.cn-tm__step:first-child {
+  padding-top: 0;
+}
+
+.cn-tm__step:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.cn-tm--sm .cn-tm__step {
+  padding: 4.5px 0;
+}
+
+.cn-tm--sm .cn-tm__step:first-child {
+  padding-top: 0;
+}
+
+.cn-tm--sm .cn-tm__step:last-child {
+  padding-bottom: 0;
+}
+
+/* 与自上而下强调色扫描波严格合拍的步骤轻柔显影 */
+.cn-tm__step.is-revealing {
+  animation: cn-tm-step-in 220ms var(--tm-ease) var(--tm-step-delay, 260ms) both;
+}
+
+@keyframes cn-tm-step-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 3px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.cn-tm__step-title {
+  font: 550 12.5px/1.38 var(--cn-font-sans);
+  color: var(--tm-ink);
+  letter-spacing: -0.008em;
+  transition: color 140ms ease;
+}
+
+.cn-tm--sm .cn-tm__step-title {
+  font-size: 11.5px;
+}
+
+/* 复刻视频 00:06 悬停态：无笨重高亮底框，仅标题以系统强调色干脆点亮 */
+.cn-tm__step.is-lit .cn-tm__step-title {
+  color: var(--tm-accent);
+}
+
+.cn-tm__step-detail {
+  font: 400 11.5px/1.42 var(--cn-font-sans);
+  color: var(--tm-ink-3);
+  transition: color 140ms ease;
+}
+
+.cn-tm--sm .cn-tm__step-detail {
+  font-size: 11px;
+}
+
+.cn-tm__step.is-lit .cn-tm__step-detail {
+  color: var(--tm-ink-2);
+}
+
+/* 可选完整思考原文抽屉 */
+.cn-tm__raw-wrap {
+  padding-top: 2px;
+  transition: opacity 110ms ease;
+}
+
+.cn-tm__raw-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 0;
+  font: 500 11px/1.3 var(--cn-font-sans);
+  color: var(--tm-ink-3);
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.cn-tm__raw-toggle:hover {
+  color: var(--tm-accent);
+}
+
+.cn-tm__raw-body {
+  margin: 5px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--tm-pill-bg);
+  border: 0.5px solid var(--tm-pill-border);
+  font: 400 11.5px/1.55 var(--cn-font-sans);
+  color: var(--tm-ink-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 200px;
+  overflow-y: auto;
+  user-select: text;
+}
+
+/* ── Reduced Motion 守护：关闭粒子飞行与位移，仅保留 120ms 轻柔淡入 ── */
+@media (prefers-reduced-motion: reduce) {
+  .cn-tm__pill.is-crystallizing,
+  .cn-tm__step.is-revealing {
+    animation: none !important;
+  }
+  .cn-tm__status {
+    filter: none !important;
+    transition: opacity 120ms ease !important;
+  }
+}
+
+[data-reduced-motion='true'] .cn-tm__pill.is-crystallizing,
+[data-reduced-motion='true'] .cn-tm__step.is-revealing {
+  animation: none !important;
+}
+
+[data-reduced-motion='true'] .cn-tm__status {
+  filter: none !important;
+  transition: opacity 120ms ease !important;
+}

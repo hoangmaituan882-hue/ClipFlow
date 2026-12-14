@@ -155,7 +155,7 @@ export interface Settings {
   };
   sync: SyncSettings;
   /** 给 AI 工具用的 MCP 服务 */
-  mcp: { enabled: boolean; port: number; allowWrite: boolean };
+  mcp: { enabled: boolean; port: number; allowWrite: boolean; allowScreenMemory?: boolean };
   record: RecordSettings;
   update: {
     /** 自动检查更新（启动后一次，之后每 6 小时） */
@@ -352,8 +352,16 @@ export interface MixerPeaksPayload {
   sessionsChanged: boolean;
 }
 
+export interface ToolbarApp {
+  handle: number;
+  name: string;
+  icon: string | null;
+  active: boolean;
+}
+
 export interface IslandSettings {
   enabled: boolean;
+  toolbarEnabled: boolean;
   /** 外形：attached 贴住屏幕顶边（带凹形肩部） | floating 顶边下方悬浮全圆角胶囊 */
   style: IslandStyle;
   /** 尺寸模式：auto 按屏幕与内容自适应 | compact 紧凑 | standard 标准 | large 宽大 */
@@ -1867,6 +1875,10 @@ export interface ScreenRecordSettings {
   captureEnabled: boolean;
   captureDir: string;
   captureIntervalSecs: number;
+  dedupeSensitivity?: 'off' | 'loose' | 'balanced' | 'strict';
+  targetSizeEnabled?: boolean;
+  imageFormat?: 'webp' | 'jpeg' | 'png';
+  autoStartCaptureOnOpen?: boolean;
   targetKb: number;
   storageQuotaMb: number;
   retentionDays: number;
@@ -1896,6 +1908,19 @@ export interface ScreenRecordSettings {
   mergeMaxGapSecs: number;
   mergeMaxEvents: number;
   momentsPromptAddon: string;
+  ocrPrimaryEngine?: 'auto' | 'siliconflow' | 'custom_vlm' | 'paddle' | 'rapid' | 'system' | string;
+  ocrSiliconflowModel?: string;
+  ocrCustomModel?: string;
+  ocrUpgradeMode?: 'background_slow' | 'smart_low_conf' | 'manual' | 'local_only' | string;
+  ocrAutoFallback?: boolean;
+  ocrFallbackChain?: string[];
+  ocrConfidenceThreshold?: number;
+  ocrCloudMinIntervalSecs?: number;
+  ocrCloudDailyCap?: number;
+  allowCloudOcr?: boolean;
+  allowAiMoments?: boolean;
+  allowAiAssistant?: boolean;
+  allowAiLife?: boolean;
 }
 
 export interface SrApp {
@@ -1962,6 +1987,7 @@ export interface SrSessionItem {
   ruleId: number | null;
   source: 'auto' | 'manual' | 'away';
   manualNote: string | null;
+  manualTag?: string | null;
   keystrokes: number;
   briefGlance: boolean;
 }
@@ -2129,6 +2155,16 @@ export interface SankeyLink {
   durationMs: number;
 }
 
+export interface WeekTopApp {
+  appId: number;
+  displayName: string;
+  iconRelPath: string | null;
+  dominantColor: string | null;
+  stage: ScreenStage;
+  durationMs: number;
+  deltaMs: number;
+}
+
 export interface WeekOverview {
   startDay: string;
   endDay: string;
@@ -2141,9 +2177,11 @@ export interface WeekOverview {
   heatmap: WeekHeatCell[];
   days: WeekDayStrip[];
   treemap: WeekCategoryGroup[];
+  topApps?: WeekTopApp[];
   networkNodes: AppNetworkNode[];
   networkEdges: AppNetworkEdge[];
   sankeyLinks: SankeyLink[];
+  sankeyTotalMs?: number;
 }
 
 export interface MonthDayCell {
@@ -2166,6 +2204,7 @@ export interface MonthOverview {
   bestDayKey: string | null;
   bestDayMs: number;
   days: MonthDayCell[];
+  topApps: TopAppEntry[];
 }
 
 export interface SidebarProjectRow {
@@ -2229,6 +2268,8 @@ export interface ManualSessionInput {
   stage: ScreenStage;
   projectId?: string | null;
   note: string;
+  manualTag?: string | null;
+  conflictPolicy?: 'fill_gaps_only' | 'keep_both';
 }
 
 export interface UpsertProjectInput {
@@ -2277,6 +2318,48 @@ export interface SrFrameItem {
   redactionsJson: string | null;
   kpm: number;
   starred?: boolean;
+  note?: string;
+  ocrEngine?: string;
+  ocrConfidence?: number | null;
+  ocrDegraded?: boolean;
+  ocrUpgradedAt?: number | null;
+}
+
+export interface DayFrameAppSummary {
+  appId: number;
+  exeKey: string;
+  displayName: string;
+  iconRelPath: string | null;
+  dominantColor: string | null;
+  frameCount: number;
+}
+
+export interface DayFrameHourSeg {
+  appId: number;
+  appName: string;
+  color: string | null;
+  count: number;
+}
+
+export interface DayFrameHourBucket {
+  hour: number;
+  count: number;
+  segments: DayFrameHourSeg[];
+}
+
+export interface DayFramesSnapshot {
+  dayKey: string;
+  totalCount: number;
+  starredCount: number;
+  notedCount: number;
+  totalBytes: number;
+  firstTsMs: number | null;
+  lastTsMs: number | null;
+  apps: DayFrameAppSummary[];
+  hours: DayFrameHourBucket[];
+  frames: SrFrameItem[];
+  matchedCount?: number;
+  hasMore?: boolean;
 }
 
 export interface AppSubwindowStat {
@@ -2298,6 +2381,8 @@ export interface AppDetailReport {
   weekFrames: number;
   monthMs: number;
   monthFrames: number;
+  totalFrames?: number;
+  rangeTotalFrames?: number;
   activeDays30: number;
   dailyAvgMs: number;
   peakWindow: string | null;
@@ -2341,6 +2426,8 @@ export interface AskMemoryReply {
   matchedFrames: SrFrameItem[];
   matchedSessions: SrSessionItem[];
   mode: string;
+  totalFrames?: number;
+  ambientFrames?: SrFrameItem[];
 }
 
 export interface IslandScreenTimePayload {
@@ -2360,6 +2447,7 @@ export interface IslandScreenTimePayload {
   todayFocusPct: number;
   restUntilMs: number;
   privacyShield: boolean;
+  privacyBlur?: boolean;
   capturePaused: boolean;
 }
 
@@ -2551,6 +2639,125 @@ export interface DynamicsDaySnapshot {
   momentsModelLabel: string | null;
   chatModelLabel: string | null;
   batch: DynamicsBatchStatus;
+  malformedCount?: number;
+}
+
+export interface ProbeSlotStatus {
+  slot: 'chat' | 'moments' | 'ocr' | string;
+  state: 'idle' | 'ready' | 'degraded' | 'error' | 'unconfigured' | 'offline' | string;
+  model: string | null;
+  provider: string | null;
+  latencyMs: number | null;
+  supportsVision: boolean | null;
+  preview: string | null;
+  message: string;
+  checkedAtMs: number;
+}
+
+export interface OcrChainNodeStatus {
+  engine: string;
+  label: string;
+  available: boolean;
+  state: 'ready' | 'degraded' | 'error' | 'unconfigured' | 'offline' | 'cooling' | string;
+  latencyMs: number | null;
+  detail: string;
+}
+
+export interface OcrQueueStats {
+  pending: number;
+  running: boolean;
+  upgradedToday: number;
+  dailyCap: number;
+  activeFrameId: number | null;
+  lastEngine: string | null;
+}
+
+export interface CircuitBreakerSnapshot {
+  tripped: boolean;
+  consecutiveFailures: number;
+  cooldownRemainingSecs: number;
+  lastError: string | null;
+  lastEngine: string | null;
+}
+
+export interface OcrDayQualityStats {
+  dayKey: string;
+  totalFrames: number;
+  textFrames: number;
+  highConfFrames: number;
+  upgradedFrames: number;
+  lowConfFrames: number;
+}
+
+export interface SrAiHealthReport {
+  offline: boolean;
+  chat: ProbeSlotStatus;
+  moments: ProbeSlotStatus;
+  ocr: ProbeSlotStatus;
+  ocrChain: OcrChainNodeStatus[];
+  ocrQueue: OcrQueueStats;
+  circuitBreaker: CircuitBreakerSnapshot;
+  todayQuality?: OcrDayQualityStats;
+  checkedAtMs: number;
+}
+
+export interface ProviderProbeResult {
+  providerId: string;
+  ok: boolean;
+  latencyMs: number;
+  modelTested: string | null;
+  message: string;
+}
+
+export interface ReocrFrameResult {
+  frame: SrFrameItem;
+  engineUsed: string;
+  engineLabel: string;
+  confidence: number | null;
+  degraded: boolean;
+  elapsedMs: number;
+  fallbackReason: string | null;
+}
+
+export interface DayGapItem {
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+  kind: 'blank' | 'away' | 'mixed' | string;
+}
+
+export interface ManualBackfillDraft {
+  startMs: number;
+  endMs: number;
+  stage: ScreenStage;
+  manualTag: string | null;
+  projectId: string | null;
+  note: string;
+  overlapAutoMs: number;
+}
+
+export interface ParseBackfillResult {
+  dayKey: string;
+  entries: ManualBackfillDraft[];
+  parserMode: 'ai' | 'local' | string;
+  modelLabel: string | null;
+  warning: string | null;
+}
+
+export interface ApplyBackfillResult {
+  createdIds: number[];
+  insertedCount: number;
+}
+
+export interface UpdateManualSessionInput {
+  sessionId: number;
+  startMs?: number;
+  endMs?: number;
+  stage?: ScreenStage;
+  projectId?: string | null;
+  note?: string;
+  manualTag?: string | null;
+  conflictPolicy?: 'fill_gaps_only' | 'keep_both' | null;
 }
 
 export interface SrAiConversation {
@@ -2574,6 +2781,8 @@ export interface SrAiSegmentRef {
 export interface SrAiEvidence {
   frames: SrFrameItem[];
   segments: SrAiSegmentRef[];
+  totalFrames?: number;
+  ambientFrames?: SrFrameItem[];
 }
 
 export interface SrAiMessage {
@@ -2666,6 +2875,17 @@ export interface PulseCollectConfig {
   audioIn: boolean;
   media: boolean;
   batteryPower: boolean;
+  /** 2 秒原始遥测保留天数（0 = 不自动清理，按 D3 默认 0，P2-03） */
+  rawRetentionDays?: number;
+}
+
+export interface PulseRetentionPreview {
+  retentionDays: number;
+  cutoffMs: number;
+  telemetrySamples: number;
+  mediaSpans: number;
+  oldestAffectedTsMs: number | null;
+  newestAffectedTsMs: number | null;
 }
 
 export interface PulseCategoryDef {

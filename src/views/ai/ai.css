@@ -195,6 +195,9 @@
   gap: 4px;
   min-width: 0;
 }
+.ai-msg--assistant > .cn-tm {
+  margin-bottom: 4px;
+}
 .ai-msg__body {
   line-height: 1.6;
   word-break: break-word;
