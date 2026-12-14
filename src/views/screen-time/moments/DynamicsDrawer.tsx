@@ -18,9 +18,11 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
+import type { FluidPresenceState } from '@/lib/fluidSpring';
 import { screenRecord } from '@/lib/ipc';
 import { assetUrl } from '@/lib/platform';
 import type { DynamicsBatchStatus, DynamicsSegmentRow, SrFrameItem } from '@/lib/types';
+import { ThoughtMatrix, type ThoughtStep } from '@/ui/ThoughtMatrix';
 
 import { fallbackColorForName } from '../format';
 import {
@@ -45,6 +47,7 @@ interface DynamicsDrawerProps {
   aiReady: boolean;
   canForceMerge: boolean;
   isZh: boolean;
+  presenceState?: FluidPresenceState;
   onClose: () => void;
   onStep: (delta: -1 | 1) => void;
   onSummarize: (seg: DynamicsSegmentRow) => void;
@@ -71,6 +74,7 @@ export function DynamicsDrawer({
   aiReady,
   canForceMerge,
   isZh,
+  presenceState = 'open',
   onClose,
   onStep,
   onSummarize,
@@ -87,12 +91,15 @@ export function DynamicsDrawer({
     setActiveOrigIdx(0);
   }, [seg.id]);
 
-  // 键盘导航：Esc 关闭抽屉，↑ / ↓ 切换相邻段
+  // 键盘导航：Esc 关闭抽屉，↑ / ↓ 切换相邻段（若上层打开了 Lightbox 或确认弹窗则全部让位，I13）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         onClose();
       } else if (e.key === 'ArrowUp' && index > 0) {
@@ -103,8 +110,8 @@ export function DynamicsDrawer({
         onStep(1);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [index, onClose, onStep, total]);
 
   const { data: allFrames = seg.samples } = useQuery({
@@ -120,6 +127,69 @@ export function DynamicsDrawer({
   const liveStream = state === 'running' ? splitStreamPreview(batch?.streamingText) : null;
   const busy = Boolean(batch?.running);
 
+  // 记录实时归纳起止耗时，让同一 ThoughtMatrix 实例从活跃态无缝凝结进「AI 归纳过程 · Ns ›」胶囊
+  const [segTimings, setSegTimings] = useState<Record<number, { startedAt: number; durationMs?: number }>>({});
+  useEffect(() => {
+    if (liveStream && !vm) {
+      setSegTimings((prev) => (prev[seg.id] ? prev : { ...prev, [seg.id]: { startedAt: Date.now() } }));
+    } else if (vm) {
+      setSegTimings((prev) => {
+        const rec = prev[seg.id];
+        if (!rec || rec.durationMs !== undefined) return prev;
+        return { ...prev, [seg.id]: { ...rec, durationMs: Math.max(900, Date.now() - rec.startedAt) } };
+      });
+    }
+  }, [liveStream, vm, seg.id]);
+  const segTiming = segTimings[seg.id];
+
+  const traceSteps = useMemo<ThoughtStep[]>(() => {
+    if (!vm) return [];
+    const steps: ThoughtStep[] = [
+      {
+        id: 'dy-frames',
+        title: isZh
+          ? `分析 ${seg.frameCount} 帧画面与 ${shares.length} 个应用`
+          : `Analyzed ${seg.frameCount} frames across ${shares.length} apps`,
+        detail: shares
+          .slice(0, 3)
+          .map((s) => `${s.displayName} ${s.pct}%`)
+          .join(' · '),
+        weight: 44,
+      },
+    ];
+    if (vm.chips.length > 0) {
+      steps.push({
+        id: 'dy-steps',
+        title: isZh ? `提炼 ${vm.chips.length} 个关键节点` : `Extracted ${vm.chips.length} key milestones`,
+        detail: vm.chips
+          .slice(0, 2)
+          .map((c) => c.label)
+          .join(' · '),
+        weight: 32 + vm.chips.length * 6,
+      });
+    }
+    if (vm.entities.length > 0) {
+      steps.push({
+        id: 'dy-entities',
+        title: isZh ? `识别 ${vm.entities.length} 个上下文实体` : `Identified ${vm.entities.length} entities`,
+        detail: vm.entities
+          .slice(0, 3)
+          .map((e) => e.name)
+          .join(' · '),
+        weight: 26 + vm.entities.length * 5,
+      });
+    }
+    if (seg.merged && seg.mergeDecisionReason) {
+      steps.push({
+        id: 'dy-merge',
+        title: isZh ? '相邻语义段合并判定' : 'Semantic merge decision',
+        detail: seg.mergeDecisionReason,
+        weight: 30,
+      });
+    }
+    return steps;
+  }, [vm, isZh, seg.frameCount, seg.merged, seg.mergeDecisionReason, shares]);
+
   const openFrameAt = (frameId?: number) => {
     if (!onOpenLightbox) return;
     const pool = allFrames.length > 0 ? allFrames : seg.samples;
@@ -129,7 +199,12 @@ export function DynamicsDrawer({
   };
 
   return (
-    <aside className="st-dy-drawer" id="dy-drawer" aria-label={isZh ? '动态详情' : 'Moment details'}>
+    <aside
+      className="st-dy-drawer"
+      id="dy-drawer"
+      data-state={presenceState}
+      aria-label={isZh ? '动态详情' : 'Moment details'}
+    >
       {/* 顶部粘性工具栏 */}
       <header className="st-dy-drawer__head">
         <div className="st-dy-drawer__time">
@@ -146,7 +221,7 @@ export function DynamicsDrawer({
             type="button"
             className="st-pill-btn st-dy-ask-pill"
             onClick={() => onAskAi(seg)}
-            title={isZh ? '带入此段上下文向 AI 助手提问' : 'Ask AI Assistant about this segment'}
+            data-tip={isZh ? '带入此段上下文向 AI 助手提问' : 'Ask AI Assistant about this segment'}
           >
             <MessageSquareText size={13} strokeWidth={1.8} />
             <span>{isZh ? '问 AI' : 'Ask AI'}</span>
@@ -189,46 +264,74 @@ export function DynamicsDrawer({
 
       {/* 可滚动正文 */}
       <div className="st-dy-drawer__body">
-        {/* 标题与状态摘要 */}
-        {vm ? (
+        {/* 标题与状态摘要：合并运行态与完成态为同一挂载点，完整播放 Act 1 → 2 凝结过渡 */}
+        {vm || liveStream ? (
           <section className="st-dy-drawer__sec">
-            <h3 className="st-dy-drawer__title st-sensitive">{vm.title}</h3>
-            {vm.categories.length > 0 && (
-              <div className="st-dy-drawer__tags">
-                {vm.categories.map((cat) => (
-                  <span key={cat} className="st-dy-tag">
-                    {categoryLabel(cat, isZh)}
-                  </span>
-                ))}
-                {seg.merged && (
-                  <span className="st-dy-tag is-merge">
-                    <GitMerge size={11} />
-                    <span>
-                      {isZh
-                        ? `${seg.mergeForced ? '强制合并' : '合并'} ${Math.max(2, vm.originals.length)} 段`
-                        : `Merged ${Math.max(2, vm.originals.length)}`}
-                    </span>
-                  </span>
+            {vm ? (
+              <>
+                <h3 className="st-dy-drawer__title st-sensitive">{vm.title}</h3>
+                {vm.categories.length > 0 && (
+                  <div className="st-dy-drawer__tags">
+                    {vm.categories.map((cat) => (
+                      <span key={cat} className="st-dy-tag">
+                        {categoryLabel(cat, isZh)}
+                      </span>
+                    ))}
+                    {seg.merged && (
+                      <span className="st-dy-tag is-merge">
+                        <GitMerge size={11} />
+                        <span>
+                          {isZh
+                            ? `${seg.mergeForced ? '强制合并' : '合并'} ${Math.max(2, vm.originals.length)} 段`
+                            : `Merged ${Math.max(2, vm.originals.length)}`}
+                        </span>
+                      </span>
+                    )}
+                  </div>
                 )}
+              </>
+            ) : (
+              liveStream?.title && <h3 className="st-dy-drawer__title">{liveStream.title}</h3>
+            )}
+
+            {(Boolean(liveStream && !vm) || traceSteps.length > 0) && (
+              <div style={{ margin: '6px 0 8px' }}>
+                <ThoughtMatrix
+                  active={Boolean(liveStream && !vm)}
+                  size="sm"
+                  liveVerb={isZh ? '归纳中' : 'Summarizing'}
+                  doneVerb={isZh ? 'AI 归纳过程' : 'AI trace'}
+                  startedAt={segTiming?.startedAt}
+                  durationMs={segTiming?.durationMs}
+                  statusText={
+                    liveStream?.title
+                      ? isZh
+                        ? `正在提炼「${liveStream.title}」…`
+                        : `Drafting "${liveStream.title}"…`
+                      : isZh
+                        ? `正在阅读 ${seg.frameCount} 帧截图与窗口活动…`
+                        : `Reading ${seg.frameCount} screenshots & activity…`
+                  }
+                  steps={traceSteps}
+                  seed={`dy-drawer-${seg.id}`}
+                />
               </div>
             )}
-            <div className="st-dy-drawer__narrative st-sensitive">
-              {vm.narrative.map((p, i) => (
-                <p key={i}>{p}</p>
-              ))}
-            </div>
-          </section>
-        ) : liveStream ? (
-          <section className="st-dy-drawer__sec">
-            <div className="st-dy-state-pill is-run">
-              <Sparkles size={12} />
-              <span>{isZh ? '正在流式归纳…' : 'Summarizing…'}</span>
-            </div>
-            <h3 className="st-dy-drawer__title">{liveStream.title || (isZh ? '归纳中' : 'Summarizing')}</h3>
-            <p className="st-dy-drawer__stream">
-              {liveStream.body || (isZh ? '模型正在阅读这段时间的截图与窗口活动…' : 'Analyzing screenshots and activity…')}
-              <span className="st-dy-caret" aria-hidden="true" />
-            </p>
+
+            {vm ? (
+              <div className="st-dy-drawer__narrative st-sensitive">
+                {vm.narrative.map((p, i) => (
+                  <p key={i}>{p}</p>
+                ))}
+              </div>
+            ) : (
+              liveStream?.body && (
+                <p className="st-dy-drawer__stream">
+                  {liveStream.body}
+                  <span className="st-dy-caret" aria-hidden="true" />
+                </p>
+              )
+            )}
           </section>
         ) : (
           <section className="st-dy-drawer__sec">

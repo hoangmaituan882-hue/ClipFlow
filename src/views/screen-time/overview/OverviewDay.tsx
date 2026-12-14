@@ -21,6 +21,8 @@ import {
 import { ReplayCard } from '../replay/ReplayCard';
 import { ScreenTimeSegmented } from '../ScreenTimeSegmented';
 import { useScreenTime } from '../useScreenTimeState';
+import { AppCapsuleRingCard } from './AppCapsuleRingCard';
+import { AppToyboxFooter, type ToyboxAppItem } from './AppToyboxFooter';
 import { FlowStagesCard } from './FlowStagesCard';
 
 const FOLD_BRIEF_KEY = 'clipflow.screenTime.foldBrief.v1';
@@ -107,6 +109,43 @@ export function OverviewDay({
 
   const hasProjects = (data?.projects.length ?? 0) > 0;
   const effectiveRightTab = hasProjects ? rightTab : 'apps';
+
+  const toyboxApps = useMemo<ToyboxAppItem[]>(() => {
+    if (!data) return [];
+    const byId = new Map<number, ToyboxAppItem>();
+    for (const a of data.topApps) {
+      if (a.durationMs <= 0) continue;
+      byId.set(a.appId, {
+        appId: a.appId,
+        name: a.displayName,
+        iconRelPath: a.iconRelPath,
+        dominantColor: a.dominantColor,
+        stage: a.stage,
+        durationMs: a.durationMs,
+      });
+    }
+    // 补全未进 TopApps 截断列表的其余当日活跃应用
+    const extraByKey = new Map<string, ToyboxAppItem>();
+    for (const s of data.sessions) {
+      if (s.stage === 'away' || s.durationMs <= 0) continue;
+      if (s.appId !== null && byId.has(s.appId)) continue;
+      const key = s.appId !== null ? `id-${s.appId}` : `name-${s.appName}`;
+      const prev = extraByKey.get(key);
+      if (prev) {
+        prev.durationMs += s.durationMs;
+      } else {
+        extraByKey.set(key, {
+          appId: s.appId ?? 0,
+          name: s.appName,
+          iconRelPath: s.appIcon ?? null,
+          dominantColor: s.appColor ?? null,
+          stage: s.stage,
+          durationMs: s.durationMs,
+        });
+      }
+    }
+    return [...byId.values(), ...extraByKey.values()];
+  }, [data]);
 
   const rightTabOptions = useMemo<{ value: 'apps' | 'projects'; label: string }[]>(
     () => [
@@ -377,85 +416,95 @@ export function OverviewDay({
         onOpenLightbox={onOpenLightbox}
       />
 
-      {/* Row 3：精简行为洞察卡（左：3 项核心节奏指标；右：常见中断 Top 3） */}
-      <section className="st-card st-day-insights">
-        <div className="st-day-insights__metrics">
-          <div className="st-insight-metric">
-            <span className="st-kpi-tile__label">{t('screenTime.overview.deepStreak')}</span>
-            <strong className="st-insight-metric__val cn-numeric">
-              {formatDuration(data.deepStreakMs)}
-            </strong>
-            <span className="st-kpi-tile__sub cn-numeric">
-              {data.peakHour !== null ? `${isZh ? '峰值' : 'Peak'} ${String(data.peakHour).padStart(2, '0')}:00` : '—'}
-            </span>
+      {/* Row 3：左交互式胶囊应用环 × 右核心节奏指标与常见中断 */}
+      <section className="st-day-ring-row">
+        <AppCapsuleRingCard
+          title={isZh ? '应用分布' : 'App Breakdown'}
+          periodCaption={isZh ? '今日总计' : 'Today'}
+          apps={toyboxApps}
+          totalMs={data.totals.activeMs}
+          onSelectApp={onSelectApp}
+        />
+
+        <article className="st-card st-day-insights">
+          <div className="st-day-insights__metrics">
+            <div className="st-insight-metric">
+              <span className="st-kpi-tile__label">{t('screenTime.overview.deepStreak')}</span>
+              <strong className="st-insight-metric__val cn-numeric">
+                {formatDuration(data.deepStreakMs)}
+              </strong>
+              <span className="st-kpi-tile__sub cn-numeric">
+                {data.peakHour !== null ? `${isZh ? '峰值' : 'Peak'} ${String(data.peakHour).padStart(2, '0')}:00` : '—'}
+              </span>
+            </div>
+
+            <div className="st-insight-metric">
+              <span className="st-kpi-tile__label">{t('screenTime.overview.switches')}</span>
+              <strong className="st-insight-metric__val cn-numeric">
+                {data.switchesPerHour.toFixed(1)}
+                <span className="st-insight-metric__unit">{t('screenTime.overview.switchesPerHour')}</span>
+              </strong>
+              <span className="st-kpi-tile__sub cn-numeric">
+                {data.switchCount} · {t('screenTime.overview.briefCount', { count: data.briefGlanceCount })}
+              </span>
+            </div>
+
+            <div className="st-insight-metric">
+              <span className="st-kpi-tile__label">{t('screenTime.overview.keystrokes')}</span>
+              <strong className="st-insight-metric__val cn-numeric">
+                {data.totalKeystrokes.toLocaleString()}
+              </strong>
+              <span className="st-kpi-tile__sub cn-numeric">
+                {data.frameCount > 0
+                  ? `${data.frameCount} ${isZh ? '帧' : 'frames'} · ${formatBytes(data.frameBytes)}`
+                  : t('screenTime.overview.frames')}
+              </span>
+            </div>
           </div>
 
-          <div className="st-insight-metric">
-            <span className="st-kpi-tile__label">{t('screenTime.overview.switches')}</span>
-            <strong className="st-insight-metric__val cn-numeric">
-              {data.switchesPerHour.toFixed(1)}
-              <span className="st-insight-metric__unit">{t('screenTime.overview.switchesPerHour')}</span>
-            </strong>
-            <span className="st-kpi-tile__sub cn-numeric">
-              {data.switchCount} · {t('screenTime.overview.briefCount', { count: data.briefGlanceCount })}
-            </span>
-          </div>
-
-          <div className="st-insight-metric">
-            <span className="st-kpi-tile__label">{t('screenTime.overview.keystrokes')}</span>
-            <strong className="st-insight-metric__val cn-numeric">
-              {data.totalKeystrokes.toLocaleString()}
-            </strong>
-            <span className="st-kpi-tile__sub cn-numeric">
-              {data.frameCount > 0
-                ? `${data.frameCount} ${isZh ? '帧' : 'frames'} · ${formatBytes(data.frameBytes)}`
-                : t('screenTime.overview.frames')}
-            </span>
-          </div>
-        </div>
-
-        <div className="st-day-insights__drift">
-          <div className="st-card__head">
-            <h3 className="st-card__title">{t('screenTime.overview.driftDiagnosis')}</h3>
-            {data.driftTriggers.length > 0 && (
-              <span className="st-card__meta cn-numeric">{data.driftTriggers.length}</span>
+          <div className="st-day-insights__drift">
+            <div className="st-card__head">
+              <h3 className="st-card__title">{t('screenTime.overview.driftDiagnosis')}</h3>
+              {data.driftTriggers.length > 0 && (
+                <span className="st-card__meta cn-numeric">{data.driftTriggers.length}</span>
+              )}
+            </div>
+            {data.driftTriggers.length === 0 ? (
+              <div className="st-day-insights__empty">{t('screenTime.overview.noDriftYet')}</div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {data.driftTriggers.slice(0, 3).map((d, idx) => {
+                  const pct = Math.max(8, Math.round((d.totalDistractMs / maxDriftMs) * 100));
+                  return (
+                    <div
+                      key={`${d.fromApp}-${d.toApp}-${idx}`}
+                      className="st-drift-row st-drift-row--bar"
+                    >
+                      <span
+                        className="st-drift-row__fill"
+                        style={{ width: `${pct}%` }}
+                        aria-hidden="true"
+                      />
+                      <span className="st-sensitive cn-truncate" style={{ color: 'var(--st-flow)', position: 'relative' }}>
+                        {d.fromApp}
+                      </span>
+                      <ArrowRight size={12.5} style={{ flex: 'none', color: 'var(--st-ink-3)', position: 'relative' }} />
+                      <span className="st-sensitive cn-truncate" style={{ color: 'var(--st-distract)', position: 'relative' }}>
+                        {d.toApp}
+                      </span>
+                      <span
+                        className="cn-numeric"
+                        style={{ marginLeft: 'auto', color: 'var(--st-ink-2)', whiteSpace: 'nowrap', position: 'relative' }}
+                      >
+                        {d.count}× · {formatDuration(d.totalDistractMs)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
-          {data.driftTriggers.length === 0 ? (
-            <div className="st-day-insights__empty">{t('screenTime.overview.noDriftYet')}</div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {data.driftTriggers.slice(0, 3).map((d, idx) => {
-                const pct = Math.max(8, Math.round((d.totalDistractMs / maxDriftMs) * 100));
-                return (
-                  <div
-                    key={`${d.fromApp}-${d.toApp}-${idx}`}
-                    className="st-drift-row st-drift-row--bar"
-                  >
-                    <span
-                      className="st-drift-row__fill"
-                      style={{ width: `${pct}%` }}
-                      aria-hidden="true"
-                    />
-                    <span className="st-sensitive cn-truncate" style={{ color: 'var(--st-flow)', position: 'relative' }}>
-                      {d.fromApp}
-                    </span>
-                    <ArrowRight size={12.5} style={{ flex: 'none', color: 'var(--st-ink-3)', position: 'relative' }} />
-                    <span className="st-sensitive cn-truncate" style={{ color: 'var(--st-distract)', position: 'relative' }}>
-                      {d.toApp}
-                    </span>
-                    <span
-                      className="cn-numeric"
-                      style={{ marginLeft: 'auto', color: 'var(--st-ink-2)', whiteSpace: 'nowrap', position: 'relative' }}
-                    >
-                      {d.count}× · {formatDuration(d.totalDistractMs)}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        </article>
       </section>
 
       {/* Row 4：今日回放（默认折叠成单行轻条，点击制作后平滑展开） */}
@@ -468,6 +517,15 @@ export function OverviewDay({
           const idx = all.findIndex((f) => f.id === frame.id);
           onOpenLightbox?.(all, Math.max(0, idx));
         }}
+      />
+
+      {/* 底栏：100% 全宽沉浸式应用积木池 */}
+      <AppToyboxFooter
+        apps={toyboxApps}
+        totalMs={data.totals.activeMs}
+        periodLabel={isZh ? '今日' : 'Today'}
+        resetKey={`day-${st.dayKey}`}
+        onSelectApp={onSelectApp}
       />
     </>
   );

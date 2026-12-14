@@ -1466,30 +1466,21 @@ export function SettingsPage({
                   onChange={(v) => set((d) => void (d.screenRecord.targetKb = Number(v)))}
                 />
               </Row>
-              <Row title={t('settings.screenRecord.storageQuota')} desc={t('settings.screenRecord.storageQuotaDesc')}>
-                <Select
-                  value={String(settings.screenRecord?.storageQuotaMb ?? 5120)}
-                  options={[
-                    { value: '2048', label: '2 GB' },
-                    { value: '5120', label: '5 GB' },
-                    { value: '10240', label: '10 GB' },
-                    { value: '20480', label: '20 GB' },
-                  ]}
-                  onChange={(v) => set((d) => void (d.screenRecord.storageQuotaMb = Number(v)))}
-                />
-              </Row>
-              <Row title={t('settings.screenRecord.retention')} desc={t('settings.screenRecord.retentionDesc')}>
-                <Select
-                  value={String(settings.screenRecord?.retentionDays ?? 30)}
-                  options={[
-                    { value: '7', label: '7d' },
-                    { value: '14', label: '14d' },
-                    { value: '30', label: '30d' },
-                    { value: '90', label: '90d' },
-                    { value: '0', label: t('settings.screenRecord.retentionForever') },
-                  ]}
-                  onChange={(v) => set((d) => void (d.screenRecord.retentionDays = Number(v)))}
-                />
+              <Row
+                title={t('settings.screenRecord.storageQuota')}
+                desc={
+                  i18n.language.startsWith('zh')
+                    ? `旧配额/保留期已统一由「屏幕时间 · 存储维护」预览与管理（当前自动维护：${settings.screenRecord?.autoMaintenance ? '已开启' : '未开启'}，过期清理：${(settings.screenRecord?.expireAfterDays ?? 0) > 0 ? `${settings.screenRecord.expireAfterDays} 天` : '永不过期'}，不会自动静默删图）`
+                    : `Legacy quota/retention are now unified under Screen Time → Storage Maintenance (auto: ${settings.screenRecord?.autoMaintenance ? 'on' : 'off'}, expire: ${(settings.screenRecord?.expireAfterDays ?? 0) > 0 ? `${settings.screenRecord.expireAfterDays}d` : 'never'}; no silent auto-delete).`
+                }
+              >
+                <Button
+                  size="sm"
+                  icon={ExternalLink}
+                  onClick={() => void screenRecord.openWindow('storage').catch(notify.error)}
+                >
+                  {i18n.language.startsWith('zh') ? '前往存储维护' : 'Open Storage'}
+                </Button>
               </Row>
             </Collapsible>
             <Row title={t('settings.screenRecord.skipPrivate')} desc={t('settings.screenRecord.skipPrivateDesc')}>
@@ -1543,6 +1534,7 @@ export function SettingsPage({
                 <Select
                   value={String(settings.screenRecord?.driftNudgeMins ?? 10)}
                   options={[
+                    { value: '0', label: i18n.language.startsWith('zh') ? '关闭' : 'Off' },
                     { value: '5', label: '5m' },
                     { value: '10', label: '10m' },
                     { value: '15', label: '15m' },

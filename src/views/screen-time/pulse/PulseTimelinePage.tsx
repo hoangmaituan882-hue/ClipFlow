@@ -29,7 +29,7 @@ import type { PulseCategoriesDocument, PulseCollectConfig } from '@/lib/types';
 import { AnimatedValue, Segmented, Switch } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
 
-import { todayDayKey } from '../format';
+import { localDayBoundsMs, todayDayKey } from '../format';
 import { useScreenTime } from '../useScreenTimeState';
 import { PulseCategoriesModal } from './PulseCategoriesModal';
 import { PulseInspectorPanel } from './PulseInspectorPanel';
@@ -74,9 +74,7 @@ const DEFAULT_COLLECT_CONFIG: PulseCollectConfig = {
 };
 
 function dayBoundsMs(dayKey: string): { start: number; end: number } {
-  const [y, m, d] = dayKey.split('-').map(Number);
-  const start = new Date(y || 2026, (m || 1) - 1, d || 1, 0, 0, 0, 0).getTime();
-  return { start, end: start + 86_400_000 };
+  return localDayBoundsMs(dayKey);
 }
 
 function dayKeyFromMs(ms: number): string {
@@ -96,33 +94,37 @@ function loadHiddenTracks(): Set<PulseTrackId> {
   }
 }
 
+function computeInitialPulseWindow(dayKey: string) {
+  const now = Date.now();
+  const today = todayDayKey();
+  if (dayKey === today) {
+    const { start: dayStart, end: dayEnd } = dayBoundsMs(today);
+    const end = Math.max(now, dayStart + 3_600_000);
+    return {
+      domainStart: dayStart,
+      domainEnd: Math.max(now + 60_000, dayEnd),
+      viewStart: Math.max(dayStart, end - 3_600_000),
+      viewEnd: end,
+    };
+  }
+  const { start, end } = dayBoundsMs(dayKey);
+  return { domainStart: start, domainEnd: end, viewStart: start, viewEnd: end };
+}
+
 export function PulseTimelinePage() {
   const { i18n } = useTranslation();
   const isZh = i18n.language.startsWith('zh');
   const st = useScreenTime();
   const qc = useQueryClient();
 
-  const initWindow = useMemo(() => {
-    const now = Date.now();
-    const today = todayDayKey();
-    if (st.dayKey === today) {
-      const { start: dayStart } = dayBoundsMs(today);
-      const end = Math.max(now, dayStart + 3_600_000);
-      return {
-        domainStart: dayStart,
-        domainEnd: Math.max(now + 60_000, dayStart + 86_400_000),
-        viewStart: Math.max(dayStart, end - 3_600_000),
-        viewEnd: end,
-      };
-    }
-    const { start, end } = dayBoundsMs(st.dayKey);
-    return { domainStart: start, domainEnd: end, viewStart: start, viewEnd: end };
-  }, []);
+  const [initWindow] = useState(() => computeInitialPulseWindow(st.dayKey));
 
   const [domainStartMs, setDomainStartMs] = useState(initWindow.domainStart);
   const [domainEndMs, setDomainEndMs] = useState(initWindow.domainEnd);
   const [viewStartMs, setViewStartMs] = useState(initWindow.viewStart);
   const [viewEndMs, setViewEndMs] = useState(initWindow.viewEnd);
+  const viewBoundsRef = useRef({ viewStartMs: initWindow.viewStart, viewEndMs: initWindow.viewEnd });
+  viewBoundsRef.current = { viewStartMs, viewEndMs };
   const [liveFollow, setLiveFollow] = useState(() => st.dayKey === todayDayKey());
   const [selection, setSelection] = useState<{ startMs: number; endMs: number } | null>(null);
   const [tool, setTool] = useState<PulsePointerTool>('brush');
@@ -130,23 +132,22 @@ export function PulseTimelinePage() {
   const [catsModalOpen, setCatsModalOpen] = useState(false);
   const [hiddenTracks, setHiddenTracks] = useState<Set<PulseTrackId>>(loadHiddenTracks);
 
-  // 实时模式：每 4 秒平滑跟随最新采样
+  // 实时模式：每 4 秒平滑跟随最新采样（扁平状态更新，杜绝在 setState updater 内嵌套写其他状态，P2-12）
   useEffect(() => {
     if (!liveFollow) return;
     const id = window.setInterval(() => {
       const now = Date.now();
-      setViewEndMs((prevEnd) => {
-        const span = Math.max(MIN_SPAN_MS, prevEnd - viewStartMs);
-        const nextEnd = now;
-        const nextStart = nextEnd - span;
-        setViewStartMs(nextStart);
-        setDomainEndMs((dEnd) => (nextEnd > dEnd ? nextEnd + 60_000 : dEnd));
-        setDomainStartMs((dStart) => (nextStart < dStart ? nextStart : dStart));
-        return nextEnd;
-      });
+      const { viewStartMs: curStart, viewEndMs: curEnd } = viewBoundsRef.current;
+      const spanMs = Math.max(MIN_SPAN_MS, curEnd - curStart);
+      const nextEnd = now;
+      const nextStart = nextEnd - spanMs;
+      setViewStartMs(nextStart);
+      setViewEndMs(nextEnd);
+      setDomainEndMs((dEnd) => (nextEnd > dEnd ? nextEnd + 60_000 : dEnd));
+      setDomainStartMs((dStart) => (nextStart < dStart ? nextStart : dStart));
     }, 4_000);
     return () => window.clearInterval(id);
-  }, [liveFollow, viewStartMs]);
+  }, [liveFollow]);
 
   const queryStart = Math.floor(Math.min(domainStartMs, viewStartMs) / 10_000) * 10_000;
   const queryEnd = Math.ceil(Math.max(domainEndMs, viewEndMs) / 10_000) * 10_000;
@@ -250,37 +251,43 @@ export function PulseTimelinePage() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || catsModalOpen) return;
+      if (e.isComposing || e.defaultPrevented) return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable || catsModalOpen) return;
       if (e.key === 'Escape' && selection) {
+        if (document.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) return;
+        e.preventDefault();
         setSelection(null);
-      } else if (e.key === '=' || e.key === '+') {
+      } else if ((e.key === '=' || e.key === '+') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         zoomBy(0.65);
-      } else if (e.key === '-') {
+      } else if (e.key === '-' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         zoomBy(1.5);
-      } else if (e.key === 'ArrowLeft') {
+      } else if (e.key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         const delta = Math.round((viewEndMs - viewStartMs) * 0.2);
         handleChangeView(viewStartMs - delta, viewEndMs - delta);
-      } else if (e.key === 'ArrowRight') {
+      } else if (e.key === 'ArrowRight' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         const delta = Math.round((viewEndMs - viewStartMs) * 0.2);
         handleChangeView(viewStartMs + delta, viewEndMs + delta);
-      } else if (e.key.toLowerCase() === 'b') {
+      } else if (e.key.toLowerCase() === 'b' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         setTool((prev) => (prev === 'brush' ? 'pan' : 'brush'));
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [catsModalOpen, selection, zoomBy, viewStartMs, viewEndMs, handleChangeView]);
 
   const updateCollectKey = async (patch: Partial<PulseCollectConfig>) => {
-    const next: PulseCollectConfig = { ...collectConfig, ...patch };
-    qc.setQueryData(['sr-pulse-config'], next);
+    qc.setQueryData<PulseCollectConfig>(['sr-pulse-config'], (prev) => ({
+      ...(prev ?? collectConfig),
+      ...patch,
+    }));
     try {
-      const saved = await screenRecord.pulseConfigSet(next);
+      const saved = await screenRecord.pulseConfigSet(patch);
       qc.setQueryData(['sr-pulse-config'], saved);
     } catch (err) {
       notify.error(err);
@@ -308,14 +315,24 @@ export function PulseTimelinePage() {
     const rest = categoriesDoc.data.rules.filter(
       (r) => !(r.exe && !r.domain && !r.title_contains && r.exe.trim().toLowerCase() === norm),
     );
+    const trimmedCat = categoryId.trim();
+    // 支持空值「未分类」：清除该应用的显式 exe 规则而非静默丢弃（P2-12）
     const nextFile = {
       ...categoriesDoc.data,
-      rules: [{ exe: exeKey, category_id: categoryId }, ...rest],
+      rules: trimmedCat ? [{ exe: exeKey, category_id: trimmedCat }, ...rest] : rest,
     };
     try {
       const saved = await screenRecord.pulseCategoriesSave(JSON.stringify(nextFile, null, 2));
       qc.setQueryData(['sr-pulse-categories'], saved);
-      notify.success(isZh ? '已更新分类' : 'Category updated');
+      notify.success(
+        trimmedCat
+          ? isZh
+            ? '已更新分类'
+            : 'Category updated'
+          : isZh
+            ? '已设为未分类'
+            : 'Cleared app category',
+      );
     } catch (err) {
       notify.error(err);
     }
@@ -780,6 +797,15 @@ export function PulseTimelinePage() {
       <PulseCategoriesModal
         open={catsModalOpen}
         doc={categoriesDoc}
+        loading={categoriesQuery.isLoading}
+        loadError={
+          categoriesQuery.isError
+            ? categoriesQuery.error instanceof Error
+              ? categoriesQuery.error.message
+              : String(categoriesQuery.error)
+            : null
+        }
+        onRetryLoad={() => void categoriesQuery.refetch()}
         onClose={() => setCatsModalOpen(false)}
         onSaved={(saved: PulseCategoriesDocument) => {
           qc.setQueryData(['sr-pulse-categories'], saved);

@@ -194,3 +194,83 @@ export function tokenizeBoldMetrics(text: string): MetricSpan[] {
   }
   return out;
 }
+
+export interface ColumnBand {
+  y: number;
+  h: number;
+}
+
+/**
+ * 桑基图保底高度归一化布局（water-filling）：
+ * 保证每个节点达到 minH（若总空间足够）且全部节点 + 间隙严格贴合 usableH，彻底消除底部溢出裁切。
+ */
+export function allocateColumnHeights(
+  weights: readonly number[],
+  usableH: number,
+  minH: number,
+  gap: number,
+): ColumnBand[] {
+  const n = weights.length;
+  if (n === 0) return [];
+  const avail = Math.max(0, usableH - Math.max(0, n - 1) * gap);
+  const heights = new Array<number>(n).fill(0);
+
+  if (n * minH >= avail) {
+    const each = avail / n;
+    for (let i = 0; i < n; i += 1) heights[i] = each;
+  } else {
+    const safeW = weights.map((w) => (Number.isFinite(w) && w > 0 ? w : 0));
+    const locked = new Array<boolean>(n).fill(false);
+    let remAvail = avail;
+    let remSum = safeW.reduce((acc, w) => acc + w, 0);
+
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const freeCount = locked.reduce((acc, l) => acc + (l ? 0 : 1), 0);
+      if (freeCount === 0) break;
+      for (let i = 0; i < n; i += 1) {
+        if (locked[i]) continue;
+        const share = remSum > 0 ? (safeW[i]! / remSum) * remAvail : remAvail / freeCount;
+        if (share < minH) {
+          locked[i] = true;
+          heights[i] = minH;
+          remAvail -= minH;
+          remSum -= safeW[i]!;
+          changed = true;
+        }
+      }
+    }
+
+    const freeCount = locked.reduce((acc, l) => acc + (l ? 0 : 1), 0);
+    for (let i = 0; i < n; i += 1) {
+      if (locked[i]) continue;
+      heights[i] = remSum > 0 ? (safeW[i]! / remSum) * remAvail : remAvail / Math.max(1, freeCount);
+    }
+  }
+
+  let curY = 0;
+  return heights.map((h) => {
+    const band = { y: curY, h };
+    curY += h + gap;
+    return band;
+  });
+}
+
+/** 按中英文视觉宽估算安全截断 SVG 标签并补省略号，避免英文单词半截切断。 */
+export function truncateSvgLabel(text: string, maxUnits = 15): string {
+  let units = 0;
+  let cutIdx = text.length;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    const w = code > 0x2e80 ? 1.75 : 1;
+    if (units + w > maxUnits) {
+      cutIdx = i;
+      break;
+    }
+    units += w;
+  }
+  if (cutIdx >= text.length) return text;
+  const trimmed = text.slice(0, Math.max(1, cutIdx - 1)).trimEnd();
+  return `${trimmed}…`;
+}

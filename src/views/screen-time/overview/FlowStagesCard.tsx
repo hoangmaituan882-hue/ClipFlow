@@ -32,6 +32,7 @@ import { Collapsible, Select, Switch } from '@/ui/controls';
 import { ContextMenu, type MenuItemSpec, notify } from '@/ui/overlays';
 
 import {
+  computeStageTotalsUnion,
   formatClock,
   formatDuration,
   formatDurationLong,
@@ -181,15 +182,17 @@ export function FlowStagesCard({
   const [dragSel, setDragSel] = useState<{ anchorPct: number; curPct: number } | null>(null);
 
   const [hovered, setHovered] = useState<SrSessionItem | null>(null);
-  const [cursorPct, setCursorPct] = useState<number | null>(null);
-  const [cursorTs, setCursorTs] = useState<number | null>(null);
+  const [contextAnchorTs, setContextAnchorTs] = useState<number | null>(null);
   const [scrubPreview, setScrubPreview] = useState<{
     frame: SrFrameItem;
     index: number;
-    pct: number;
   } | null>(null);
 
   const plotRef = useRef<HTMLDivElement | null>(null);
+  const cursorLineRef = useRef<SVGLineElement | null>(null);
+  const scrubThumbRef = useRef<HTMLDivElement | null>(null);
+  const cursorTsRef = useRef<number | null>(null);
+  const scrubPctRef = useRef<number>(50);
   const dragMetaRef = useRef<{ startX: number; anchorPct: number; moved: boolean } | null>(null);
   const suppressClickRef = useRef(false);
 
@@ -313,41 +316,12 @@ export function FlowStagesCard({
     [winStartMs, winSpan],
   );
 
-  // 当前可见窗口内的四态汇总（画布框选或切至子时段时实时反映所选范围统计）
+  // 当前可见窗口内的四态汇总：缩放前后统一基于 `visibleSessions` 按并集口径计算，避免缩放切换统计集合（P2-10）
   const isScopedRange = brushZoom !== null || (prefs.preset !== 'auto' && prefs.preset !== 'full');
-  const rangeTotals = useMemo(() => {
-    if (!isScopedRange) {
-      return {
-        flowMs: data.totals.flowMs,
-        createMs: data.totals.createMs,
-        browseMs: data.totals.browseMs,
-        distractMs: data.totals.distractMs,
-        activeMs: data.totals.activeMs,
-      };
-    }
-    let flowMs = 0;
-    let createMs = 0;
-    let browseMs = 0;
-    let distractMs = 0;
-    for (const s of visibleSessions) {
-      if (s.stage === 'away') continue;
-      const a = Math.max(winStartMs, s.startMs);
-      const b = Math.min(winEndMs, s.endMs);
-      if (b <= a) continue;
-      const dur = b - a;
-      if (s.stage === 'flow') flowMs += dur;
-      else if (s.stage === 'create') createMs += dur;
-      else if (s.stage === 'browse') browseMs += dur;
-      else if (s.stage === 'distract') distractMs += dur;
-    }
-    return {
-      flowMs,
-      createMs,
-      browseMs,
-      distractMs,
-      activeMs: flowMs + createMs + browseMs + distractMs,
-    };
-  }, [isScopedRange, data.totals, visibleSessions, winStartMs, winEndMs]);
+  const rangeTotals = useMemo(
+    () => computeStageTotalsUnion(visibleSessions, winStartMs, winEndMs),
+    [visibleSessions, winStartMs, winEndMs],
+  );
 
   const { longestFlowId, lastFlowId } = useMemo(() => {
     let best: StagePill | null = null;
@@ -425,14 +399,36 @@ export function FlowStagesCard({
     return Math.max(0, Math.min(1, (clientX - plotLeft) / Math.max(1, plotWidth)));
   }, []);
 
+  const scrubLeftCss = (pct: number) =>
+    `clamp(104px, calc(${(PAD_L / VIEW_W) * 100}% + ${(pct / 100) * (PLOT_W / VIEW_W) * 100}%), calc(100% - 104px))`;
+
+  const syncCursorDom = useCallback((rel: number | null) => {
+    const line = cursorLineRef.current;
+    if (line) {
+      if (rel === null) {
+        line.style.opacity = '0';
+      } else {
+        line.setAttribute('transform', `translate(${(rel * PLOT_W).toFixed(2)}, 0)`);
+        line.style.opacity = '1';
+      }
+    }
+    if (rel !== null) {
+      const pct = rel * 100;
+      scrubPctRef.current = pct;
+      if (scrubThumbRef.current) {
+        scrubThumbRef.current.style.left = scrubLeftCss(pct);
+      }
+    }
+  }, []);
+
   const inspectAtRel = useCallback(
     (rel: number) => {
-      setCursorPct(rel * 100);
+      syncCursorDom(rel);
       const ts = winStartMs + rel * winSpan;
-      setCursorTs(ts);
+      cursorTsRef.current = ts;
 
       const hit = visibleSessions.find((s) => ts >= s.startMs && ts <= s.endMs) ?? null;
-      setHovered(hit);
+      setHovered((prev) => ((prev?.id ?? null) === (hit?.id ?? null) ? prev : hit));
 
       if (dayFrames.length > 0) {
         let lo = 0;
@@ -451,15 +447,15 @@ export function FlowStagesCard({
         }
         const cand = dayFrames[bestIdx]!;
         if (Math.abs(cand.tsMs - ts) <= 30 * 60_000) {
-          setScrubPreview({ frame: cand, index: bestIdx, pct: rel * 100 });
+          setScrubPreview((prev) => (prev?.frame.id === cand.id ? prev : { frame: cand, index: bestIdx }));
         } else {
-          setScrubPreview(null);
+          setScrubPreview((prev) => (prev === null ? prev : null));
         }
       } else {
-        setScrubPreview(null);
+        setScrubPreview((prev) => (prev === null ? prev : null));
       }
     },
-    [winStartMs, winSpan, visibleSessions, dayFrames],
+    [syncCursorDom, winStartMs, winSpan, visibleSessions, dayFrames],
   );
 
   const handlePointerDown = useCallback(
@@ -483,13 +479,13 @@ export function FlowStagesCard({
         }
         if (drag.moved) {
           setDragSel({ anchorPct: drag.anchorPct, curPct: rel * 100 });
-          setCursorPct(rel * 100);
+          syncCursorDom(rel);
           return;
         }
       }
       inspectAtRel(rel);
     },
-    [relFromClientX, inspectAtRel],
+    [relFromClientX, syncCursorDom, inspectAtRel],
   );
 
   const handlePointerUp = useCallback(
@@ -518,11 +514,11 @@ export function FlowStagesCard({
 
   const handlePlotLeave = useCallback(() => {
     if (dragMetaRef.current?.moved) return;
-    setCursorPct(null);
-    setCursorTs(null);
-    setHovered(null);
-    setScrubPreview(null);
-  }, []);
+    syncCursorDom(null);
+    cursorTsRef.current = null;
+    setHovered((prev) => (prev === null ? prev : null));
+    setScrubPreview((prev) => (prev === null ? prev : null));
+  }, [syncCursorDom]);
 
   const toggleStageFilter = (sg: ActiveStage) => {
     setStageFilter((prev) => (prev === sg ? null : sg));
@@ -610,7 +606,7 @@ export function FlowStagesCard({
       }
     }
     if (items.length > 0) items.push({ separator: true });
-    const anchor = cursorTs ?? winStartMs + winSpan * 0.5;
+    const anchor = contextAnchorTs ?? winStartMs + winSpan * 0.5;
     items.push({
       label: isZh ? `在 ${formatClock(anchor)} 附近补录` : `Add entry around ${formatClock(anchor)}`,
       icon: Plus,
@@ -633,7 +629,7 @@ export function FlowStagesCard({
     dayFrames,
     hovered,
     onSelectApp,
-    cursorTs,
+    contextAnchorTs,
     winStartMs,
     winSpan,
     brushZoom,
@@ -819,7 +815,7 @@ export function FlowStagesCard({
                 className="st-icon-btn"
                 style={{ width: 24, height: 24 }}
                 aria-label={isZh ? '重置缩放' : 'Reset zoom'}
-                title={isZh ? '重置缩放' : 'Reset zoom'}
+                data-tip={isZh ? '重置缩放' : 'Reset zoom'}
                 onClick={() => setBrushZoom(null)}
               >
                 <X size={13} strokeWidth={1.6} />
@@ -916,6 +912,7 @@ export function FlowStagesCard({
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
             onMouseLeave={handlePlotLeave}
+            onContextMenu={() => setContextAnchorTs(cursorTsRef.current)}
             onDoubleClick={() => setBrushZoom(null)}
             onClick={() => {
               if (suppressClickRef.current) {
@@ -938,9 +935,10 @@ export function FlowStagesCard({
           >
             {scrubPreview && !dragSel && (
               <div
+                ref={scrubThumbRef}
                 className="st-scrub-thumb"
                 style={{
-                  left: `clamp(104px, calc(${(PAD_L / VIEW_W) * 100}% + ${(scrubPreview.pct / 100) * (PLOT_W / VIEW_W) * 100}%), calc(100% - 104px))`,
+                  left: scrubLeftCss(scrubPctRef.current),
                 }}
               >
                 <img src={assetUrl(scrubPreview.frame.relPath)} alt="" className="st-sensitive" />
@@ -1126,16 +1124,16 @@ export function FlowStagesCard({
                 )}
               </g>
 
-              {/* 交互搓动垂直游标 */}
-              {cursorPct !== null && (
-                <line
-                  x1={PAD_L + (cursorPct / 100) * PLOT_W}
-                  y1={8}
-                  x2={PAD_L + (cursorPct / 100) * PLOT_W}
-                  y2={COMPANION_Y + 6}
-                  className="st-flow-stage__cursor"
-                />
-              )}
+              {/* 交互搓动垂直游标（纯 DOM 直驱 transform，避免 pointermove 触发整卡重渲染） */}
+              <line
+                ref={cursorLineRef}
+                x1={PAD_L}
+                y1={8}
+                x2={PAD_L}
+                y2={COMPANION_Y + 6}
+                className="st-flow-stage__cursor"
+                style={{ opacity: 0 }}
+              />
             </svg>
           </div>
         </ContextMenu>

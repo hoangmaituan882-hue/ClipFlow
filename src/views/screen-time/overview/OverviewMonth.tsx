@@ -6,7 +6,7 @@
 
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, CalendarDays, Camera, Flame } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { screenRecord } from '@/lib/ipc';
@@ -22,10 +22,16 @@ import {
 } from '../format';
 import { ScreenTimeSegmented } from '../ScreenTimeSegmented';
 import { useScreenTime } from '../useScreenTimeState';
+import { AppCapsuleRingCard } from './AppCapsuleRingCard';
+import { AppToyboxFooter, type ToyboxAppItem } from './AppToyboxFooter';
 
 type MonthMode = 'rings' | 'heat';
 
-export function OverviewMonth() {
+export function OverviewMonth({
+  onSelectApp,
+}: {
+  onSelectApp?: (appId: number) => void;
+}) {
   const { t, i18n } = useTranslation();
   const isZh = i18n.language.startsWith('zh');
   const st = useScreenTime();
@@ -33,6 +39,7 @@ export function OverviewMonth() {
   const [mode, setMode] = useState<MonthMode>('rings');
   const [selectedDayKey, setSelectedDayKey] = useState<string | null>(null);
   const [hoverCurveDay, setHoverCurveDay] = useState<MonthDayCell | null>(null);
+  const [showColdSkeleton, setShowColdSkeleton] = useState(false);
 
   const [year, month] = useMemo(() => {
     const parts = st.dayKey.split('-').map(Number);
@@ -44,6 +51,31 @@ export function OverviewMonth() {
     queryFn: () => screenRecord.monthOverview(year, month),
     placeholderData: keepPreviousData,
   });
+
+  // 严格使用当前自然月后端聚合的 topApps，不再混用滚动 30 天 appsSummary（P2-10 / D5）
+  const toyboxApps = useMemo<ToyboxAppItem[]>(
+    () =>
+      (data?.topApps ?? [])
+        .filter((item) => item.durationMs > 0)
+        .map((item) => ({
+          appId: item.appId,
+          name: item.displayName,
+          iconRelPath: item.iconRelPath,
+          dominantColor: item.dominantColor,
+          stage: item.stage,
+          durationMs: item.durationMs,
+        })),
+    [data?.topApps],
+  );
+
+  useEffect(() => {
+    if (!isLoading || data) {
+      setShowColdSkeleton(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowColdSkeleton(true), 150);
+    return () => window.clearTimeout(timer);
+  }, [isLoading, data]);
 
   const focusGoalMs = (settings?.screenRecord?.dailyFocusGoalMins ?? 240) * 60_000;
   const today = todayDayKey();
@@ -141,9 +173,11 @@ export function OverviewMonth() {
   }, [data?.days, focusGoalMs]);
 
   if (isLoading && !data) {
+    if (!showColdSkeleton) return null;
     return (
-      <div className="st-card st-empty">
-        <span className="st-empty__sub">…</span>
+      <div className="st-skel-stack" aria-busy="true">
+        <div className="st-card st-skel-card" style={{ height: 108 }} />
+        <div className="st-card st-skel-card" style={{ height: 340 }} />
       </div>
     );
   }
@@ -189,22 +223,22 @@ export function OverviewMonth() {
         </article>
 
         <article className="st-kpi-tile">
-          <span className="st-kpi-tile__label">{isZh ? '连续达标闭环' : 'Goal Ring Streak'}</span>
+          <span className="st-kpi-tile__label">{isZh ? '连续达标' : 'Goal Streak'}</span>
           <span className="st-kpi-tile__val cn-numeric" style={{ color: 'var(--st-good)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             <Flame size={17} />
             <AnimatedValue value={`${monthInsights.bestStreak} ${isZh ? '天' : 'd'}`} variant="pop" />
           </span>
           <span className="st-kpi-tile__sub cn-numeric">
             {isZh
-              ? `本月闭环 ${monthInsights.closedDays} / ${data.days.length} 天`
-              : `${monthInsights.closedDays} / ${data.days.length} days closed`}
+              ? `本月达标 ${monthInsights.closedDays} / ${data.days.length} 天`
+              : `${monthInsights.closedDays} / ${data.days.length} days met`}
           </span>
         </article>
 
         <article className="st-kpi-tile">
           <span className="st-kpi-tile__label">{t('screenTime.overview.monthDailyAvg')}</span>
           <span className="st-kpi-tile__val cn-numeric">
-            <AnimatedValue value={formatDuration(data.dailyAvgMs)} />
+            {formatDuration(data.dailyAvgMs)}
           </span>
           <span className="st-kpi-tile__sub cn-numeric">
             {t('screenTime.overview.monthActiveDays')} {data.activeDays} / {data.days.length}
@@ -218,9 +252,9 @@ export function OverviewMonth() {
             if (data.bestDayKey) openDayView(data.bestDayKey);
           }}
         >
-          <span className="st-kpi-tile__label">{isZh ? '峰值日 & 视觉帧库' : 'Best Day & Frames'}</span>
+          <span className="st-kpi-tile__label">{isZh ? '最高单日' : 'Peak Day'}</span>
           <span className="st-kpi-tile__val cn-numeric">
-            <AnimatedValue value={data.bestDayMs > 0 ? formatDuration(data.bestDayMs) : '—'} />
+            {data.bestDayMs > 0 ? formatDuration(data.bestDayMs) : '—'}
           </span>
           <span className="st-kpi-tile__sub cn-numeric">
             {data.bestDayKey ? data.bestDayKey.slice(5) : '—'} ·{' '}
@@ -345,9 +379,9 @@ export function OverviewMonth() {
                   <h3 className="st-card__title cn-numeric">{activePreviewCell.dayKey}</h3>
                   <span style={{ fontSize: 11.5, color: 'var(--st-ink-3)' }}>
                     {activePreviewCell.topAppName
-                      ? `${isZh ? '主导应用' : 'Top'}: ${activePreviewCell.topAppName}`
+                      ? `${isZh ? '最常用' : 'Most used'}：${activePreviewCell.topAppName}`
                       : isZh
-                        ? '当日暂无活动'
+                        ? '当日无记录'
                         : 'No activity'}
                   </span>
                 </div>
@@ -392,21 +426,17 @@ export function OverviewMonth() {
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, fontSize: 11.5 }}>
                 <div>
                   <div style={{ color: 'var(--st-ink-3)', fontSize: 10.5 }}>{t('screenTime.overview.activeTime')}</div>
-                  <strong className="cn-numeric">
-                    <AnimatedValue value={formatDuration(activePreviewCell.totals.activeMs)} />
-                  </strong>
+                  <strong className="cn-numeric">{formatDuration(activePreviewCell.totals.activeMs)}</strong>
                 </div>
                 <div>
                   <div style={{ color: 'var(--st-ink-3)', fontSize: 10.5 }}>{t('screenTime.overview.focusRatio')}</div>
                   <strong className="cn-numeric" style={{ color: 'var(--st-flow)' }}>
-                    <AnimatedValue value={`${Math.round(activePreviewCell.focusPct)}%`} />
+                    {Math.round(activePreviewCell.focusPct)}%
                   </strong>
                 </div>
                 <div>
                   <div style={{ color: 'var(--st-ink-3)', fontSize: 10.5 }}>{t('screenTime.overview.frames')}</div>
-                  <strong className="cn-numeric">
-                    <AnimatedValue value={String(activePreviewCell.frameCount)} />
-                  </strong>
+                  <strong className="cn-numeric">{activePreviewCell.frameCount}</strong>
                 </div>
               </div>
 
@@ -417,7 +447,7 @@ export function OverviewMonth() {
                   style={{ flex: 1, justifyContent: 'center' }}
                   onClick={() => openDayView(activePreviewCell.dayKey)}
                 >
-                  <span>{isZh ? '进入当日总览' : 'Open Day'}</span>
+                  <span>{isZh ? '查看当日' : 'Open Day'}</span>
                   <ArrowUpRight size={13} />
                 </button>
                 <button
@@ -427,7 +457,7 @@ export function OverviewMonth() {
                     st.setDayKey(activePreviewCell.dayKey);
                     st.navigate('calendar');
                   }}
-                  data-tip={isZh ? '在 Drifty 日历中查看' : 'Open in Drifty Calendar'}
+                  data-tip={isZh ? '在日历中查看' : 'Open in Calendar'}
                 >
                   <CalendarDays size={13} />
                 </button>
@@ -435,10 +465,24 @@ export function OverviewMonth() {
             </article>
           )}
 
-          {/* 月度 4 分期结构 */}
+          {/* 交互式本月应用胶囊环 */}
+          <AppCapsuleRingCard
+            compact
+            title={isZh ? '应用分布' : 'App Breakdown'}
+            periodCaption={
+              isZh
+                ? `${month} 月总计`
+                : new Date(year, month - 1, 1).toLocaleDateString(i18n.language, { month: 'long' })
+            }
+            apps={toyboxApps}
+            totalMs={data.totals.activeMs}
+            onSelectApp={onSelectApp}
+          />
+
+          {/* 本月构成 */}
           <article className="st-card">
             <div className="st-card__head">
-              <h3 className="st-card__title">{isZh ? '月度时间结构' : 'Monthly Structure'}</h3>
+              <h3 className="st-card__title">{isZh ? '本月构成' : 'Monthly Breakdown'}</h3>
               <span className="st-card__meta cn-numeric">{Math.round(data.focusPct)}%</span>
             </div>
             <div className="st-today-bar__track" style={{ height: 10 }}>
@@ -473,7 +517,7 @@ export function OverviewMonth() {
             {monthInsights.leadApps.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5, paddingTop: 6, borderTop: '0.5px solid var(--st-line)' }}>
                 <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--st-ink-3)' }}>
-                  {isZh ? '本月日榜主导应用' : 'Daily Top Apps'}
+                  {isZh ? '每日最常用' : 'Most Used by Day'}
                 </span>
                 {monthInsights.leadApps.map((a) => (
                   <div key={a.name} className="st-drifty__leg-row">
@@ -494,14 +538,14 @@ export function OverviewMonth() {
         <article className="st-card">
           <div className="st-card__head">
             <h3 className="st-card__title">
-              {isZh ? '30日活动曲线与7日均线' : '30-Day Activity & 7-Day Avg'}
+              {isZh ? '每日趋势' : 'Daily Trend'}
             </h3>
             <span className="st-card__meta cn-numeric">
               {hoverCurveDay
                 ? `${hoverCurveDay.dayKey.slice(5)} · ${formatDuration(hoverCurveDay.totals.activeMs)} (${Math.round(hoverCurveDay.focusPct)}%)`
                 : isZh
-                  ? '实柱=每日 · 紫线=7日均线'
-                  : 'Bars = daily · Line = 7d avg'}
+                  ? '每日 · 7 日均值'
+                  : 'Daily · 7d avg'}
             </span>
           </div>
           <MonthActivityCurveSvg
@@ -515,7 +559,7 @@ export function OverviewMonth() {
 
         <article className="st-card">
           <div className="st-card__head">
-            <h3 className="st-card__title">{isZh ? '星期节律分布' : 'Weekday Rhythm'}</h3>
+            <h3 className="st-card__title">{isZh ? '按星期统计' : 'By Day of Week'}</h3>
             {monthInsights.bestWd && (
               <span
                 className="st-stage-chip cn-numeric"
@@ -556,6 +600,19 @@ export function OverviewMonth() {
           </div>
         </article>
       </section>
+
+      {/* 底栏：100% 全宽沉浸式应用积木池 */}
+      <AppToyboxFooter
+        apps={toyboxApps}
+        totalMs={data.totals.activeMs}
+        periodLabel={
+          isZh
+            ? `${month} 月`
+            : new Date(year, month - 1, 1).toLocaleDateString(i18n.language, { month: 'short' })
+        }
+        resetKey={`month-${year}-${month}`}
+        onSelectApp={onSelectApp}
+      />
     </>
   );
 }

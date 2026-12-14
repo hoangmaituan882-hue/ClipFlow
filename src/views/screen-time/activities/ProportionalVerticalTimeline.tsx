@@ -27,6 +27,7 @@ import type { ScreenStage, SrCalendarEvent, SrSessionItem } from '@/lib/types';
 import { Collapsible, Select } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
 
+import { formatManualCategoryLabel } from '../aiOcrModel';
 import {
   fallbackColorForName,
   formatClock,
@@ -35,6 +36,7 @@ import {
   stageSoftVar,
   todayDayKey,
 } from '../format';
+import { useScreenTime } from '../useScreenTimeState';
 
 const ZOOM_STEPS = [50, 75, 100, 125, 150, 200] as const;
 const BASE_PX_PER_HOUR = 112;
@@ -135,6 +137,7 @@ export function ProportionalVerticalTimeline({
   const { t, i18n } = useTranslation();
   const isZh = i18n.language.startsWith('zh');
   const qc = useQueryClient();
+  const st = useScreenTime();
   const [zoomPct, setZoomPct] = useState<number>(100);
   const [showCalendar, setShowCalendar] = useState<boolean>(true);
   const [selectedCalId, setSelectedCalId] = useState<string | null>(null);
@@ -396,13 +399,15 @@ export function ProportionalVerticalTimeline({
     });
   }, [blocks, viewStartMs, pxPerMs]);
 
+  const firstBlockStartMs = blocks[0]?.startMs ?? null;
+
   // 首次加载或切换日期时自动滚动至首个活动块附近
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (!scroller || blocks.length === 0) return;
-    const firstTop = Math.max(0, (blocks[0]!.startMs - viewStartMs) * pxPerMs - 28);
+    if (!scroller || firstBlockStartMs == null) return;
+    const firstTop = Math.max(0, (firstBlockStartMs - viewStartMs) * pxPerMs - 28);
     scroller.scrollTop = firstTop;
-  }, [dayKey, blocks.length, viewStartMs, pxPerMs]);
+  }, [dayKey, firstBlockStartMs, viewStartMs, pxPerMs]);
 
   // 当联动筛选变化时，平滑滚至首个命中块
   useEffect(() => {
@@ -700,8 +705,8 @@ export function ProportionalVerticalTimeline({
                           {s.projectName ? ` · ${s.projectName}` : ''}
                         </span>
                         {s.source === 'manual' && (
-                          <span className="st-vtl__badge">
-                            {isZh ? '手动补录' : 'Manual'}
+                          <span className="st-manual-src-pill is-xs">
+                            {isZh ? '手动' : 'Manual'}
                           </span>
                         )}
                       </div>
@@ -835,7 +840,47 @@ export function ProportionalVerticalTimeline({
                 {formatClock(inspectedSession.startMs)}–{formatClock(inspectedSession.endMs)} ·{' '}
                 {formatDuration(inspectedSession.durationMs)}
               </span>
-              {inspectedSession.appId !== null && onSelectApp && (
+              {inspectedSession.source === 'manual' && (
+                <>
+                  <span className="st-manual-src-pill is-xs">{isZh ? '手动' : 'Manual'}</span>
+                  <span style={{ fontSize: 11, color: 'var(--st-ink-3)', whiteSpace: 'nowrap' }}>
+                    {formatManualCategoryLabel(inspectedSession.manualTag, inspectedSession.stage, isZh)}
+                  </span>
+                </>
+              )}
+              {inspectedSession.source === 'manual' && (
+                <div style={{ display: 'flex', gap: 4, marginLeft: 'auto' }}>
+                  <button
+                    type="button"
+                    className="st-pill-btn"
+                    style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                    onClick={() => st.openManualEdit(inspectedSession)}
+                  >
+                    <Pencil size={11} />
+                    <span>{isZh ? '编辑' : 'Edit'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="st-pill-btn"
+                    style={{ height: 22, padding: '0 8px', fontSize: 11, color: 'var(--cn-danger, #ff3b30)' }}
+                    onClick={async () => {
+                      try {
+                        await screenRecord.deleteManualSessions([inspectedSession.id]);
+                        onSelectSession(null);
+                        void qc.invalidateQueries({ queryKey: ['sr-day', dayKey] });
+                        void qc.invalidateQueries({ queryKey: ['sr-sidebar', dayKey] });
+                        notify.success(isZh ? '已删除该手动记录' : 'Manual entry deleted');
+                      } catch (err) {
+                        notify.error(err);
+                      }
+                    }}
+                  >
+                    <Trash2 size={11} />
+                    <span>{isZh ? '删除' : 'Delete'}</span>
+                  </button>
+                </div>
+              )}
+              {inspectedSession.source !== 'manual' && inspectedSession.appId !== null && onSelectApp && (
                 <button
                   type="button"
                   className="st-pill-btn"
@@ -849,7 +894,14 @@ export function ProportionalVerticalTimeline({
               <button
                 type="button"
                 className="st-icon-btn"
-                style={{ width: 22, height: 22, marginLeft: inspectedSession.appId !== null && onSelectApp ? 0 : 'auto' }}
+                style={{
+                  width: 22,
+                  height: 22,
+                  marginLeft:
+                    inspectedSession.source === 'manual' || (inspectedSession.appId !== null && onSelectApp)
+                      ? 0
+                      : 'auto',
+                }}
                 aria-label={t('common.close')}
                 onClick={() => onSelectSession(null)}
               >

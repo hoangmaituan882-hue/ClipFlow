@@ -1,11 +1,18 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { useEvent } from '@/lib/events';
 import { screenRecord } from '@/lib/ipc';
-import type { ScreenRecordLiveTick, SidebarSummary, SrAiSegmentRef, SrFrameItem } from '@/lib/types';
+import { useSettings, useSettingsStore } from '@/lib/settings';
+import type {
+  ScreenRecordLiveTick,
+  SidebarSummary,
+  SrAiSegmentRef,
+  SrFrameItem,
+  SrSessionItem,
+} from '@/lib/types';
 
-import { shiftDayKey, todayDayKey } from './format';
+import { dayKeyOf, shiftDayKey, todayDayKey } from './format';
 
 export type ScreenTimeTab =
   | 'overview'
@@ -18,7 +25,7 @@ export type ScreenTimeTab =
   | 'storage'
   | 'settings';
 export type ScreenTimePeriod = 'day' | 'week' | 'month';
-export type TimelineSubView = 'calendar' | 'activities' | 'system';
+export type TimelineSubView = 'frames' | 'calendar' | 'activities' | 'system';
 export type MomentsSubView = 'events' | 'life';
 export type AppsViewMode = 'list' | 'grid';
 export type SettingsSubSection = 'recording' | 'ai';
@@ -41,11 +48,11 @@ function loadAppsViewMode(): AppsViewMode {
 function loadTimelineView(): TimelineSubView {
   try {
     const raw = localStorage.getItem(TIMELINE_VIEW_KEY);
-    if (raw === 'calendar' || raw === 'activities' || raw === 'system') return raw;
+    if (raw === 'frames' || raw === 'calendar' || raw === 'activities' || raw === 'system') return raw;
   } catch {
     // ignore
   }
-  return 'calendar';
+  return 'frames';
 }
 
 function loadMomentsView(): MomentsSubView {
@@ -102,6 +109,8 @@ interface ScreenTimeContextValue {
   setManualOpen: (open: boolean) => void;
   manualDraftRange: { startMs: number; endMs: number } | null;
   openManualWithRange: (startMs: number, endMs: number) => void;
+  editingManualSession: SrSessionItem | null;
+  openManualEdit: (session: SrSessionItem) => void;
   projectModalOpen: boolean;
   setProjectModalOpen: (open: boolean) => void;
   pendingAskSegment: SrAiSegmentRef | null;
@@ -110,18 +119,207 @@ interface ScreenTimeContextValue {
   pendingAskFrame: SrFrameItem | null;
   setPendingAskFrame: (frame: SrFrameItem | null) => void;
   askAboutFrame: (frame: SrFrameItem) => void;
+  /** 从截图详情「在时间线中定位」传入的目标帧 ID */
+  locatedFrameId: number | null;
+  setLocatedFrameId: (id: number | null) => void;
+  locateFrameInTimeline: (frame: SrFrameItem) => void;
   sidebarSummary: SidebarSummary | undefined;
   liveTick: ScreenRecordLiveTick | undefined;
 }
 
+const ALL_SCREEN_RECORD_QUERY_KEYS: readonly (readonly string[])[] = [
+  ['sr-sidebar'],
+  ['sr-day'],
+  ['sr-week'],
+  ['sr-month'],
+  ['sr-apps'],
+  ['sr-app-detail'],
+  ['sr-events'],
+  ['sr-rules'],
+  ['sr-projects'],
+  ['sr-storage-overview'],
+  ['sr-maint-preview'],
+  ['sr-life-overview'],
+  ['sr-pulse-range'],
+  ['sr-pulse-config'],
+  ['sr-pulse-categories'],
+  ['sr-favorites'],
+  ['sr-day-frames'],
+];
+
+/** 按后端变更范围返回主工作台即时失效的 TanStack Query key 集合（P2-01 / Item 3）：
+ * - `frames` 仅即时失效轻量查询（`sr-day-frames` / `sr-favorites`），不再每帧触发含全库 `SUM(bytes)` 的 `sr-sidebar` / `sr-apps` / `sr-app-detail`；
+ * - `storage` 补齐 `sr-apps`/`sr-app-detail`/`sr-dynamics-day`；`sessions` 补齐 `sr-day-gaps`。 */
+export function queryKeysForScreenRecordChange(scope?: string | null): readonly (readonly string[])[] {
+  switch (scope) {
+    case 'frames':
+      return [['sr-day-frames'], ['sr-favorites']];
+    case 'sessions':
+      return [
+        ['sr-sidebar'],
+        ['sr-day'],
+        ['sr-day-gaps'],
+        ['sr-week'],
+        ['sr-month'],
+        ['sr-apps'],
+        ['sr-app-detail'],
+        ['sr-pulse-range'],
+      ];
+    case 'apps':
+      return [['sr-apps'], ['sr-app-detail'], ['sr-day'], ['sr-week'], ['sr-month'], ['sr-sidebar'], ['sr-day-frames']];
+    case 'rules':
+      return [['sr-rules'], ['sr-day'], ['sr-week'], ['sr-month'], ['sr-apps'], ['sr-sidebar']];
+    case 'projects':
+      return [['sr-projects'], ['sr-sidebar'], ['sr-day'], ['sr-week'], ['sr-month']];
+    case 'events':
+      return [['sr-events'], ['sr-day'], ['sr-dynamics-day']];
+    case 'life':
+      return [['sr-life-overview']];
+    case 'storage':
+      return [
+        ['sr-storage-overview'],
+        ['sr-maint-preview'],
+        ['sr-sidebar'],
+        ['sr-day-frames'],
+        ['sr-favorites'],
+        ['sr-apps'],
+        ['sr-app-detail'],
+        ['sr-dynamics-day'],
+      ];
+    case 'pulse':
+      return [['sr-pulse-range'], ['sr-pulse-config'], ['sr-pulse-categories']];
+    case 'settings':
+      return [['sr-sidebar'], ['sr-live'], ['sr-pulse-config']];
+    default:
+      return [...ALL_SCREEN_RECORD_QUERY_KEYS, ['sr-day-gaps'], ['sr-dynamics-day']];
+  }
+}
+
+/** 独立设置窗按范围失效的查询键（确保主窗修改 Pulse 采集开关时设置窗 `sr-pulse-config` 同步刷新，杜绝配置回退，P2-01）。 */
+export function queryKeysForSettingsWindowChange(scope?: string | null): readonly (readonly string[])[] {
+  switch (scope) {
+    case 'pulse':
+      return [['sr-pulse-config']];
+    case 'life':
+    case 'events':
+      return [];
+    case 'settings':
+      return [['sr-settings-live'], ['sr-settings-sidebar'], ['sr-ai-health'], ['sr-pulse-config']];
+    case 'storage':
+      return [['sr-settings-live'], ['sr-settings-sidebar'], ['sr-ai-health']];
+    case 'frames':
+      // 1 秒抓帧不刷新设置窗侧栏（避免触发全库 SUM(bytes)），仅更新实时状态
+      return [['sr-settings-live']];
+    case 'sessions':
+    case 'apps':
+    case 'rules':
+    case 'projects':
+      return [['sr-settings-live'], ['sr-settings-sidebar']];
+    default:
+      return [['sr-settings-live'], ['sr-settings-sidebar'], ['sr-ai-health'], ['sr-pulse-config']];
+  }
+}
+
+export interface InvalidatorTimerApi {
+  setTimeout: (fn: () => void, ms: number) => ReturnType<typeof globalThis.setTimeout>;
+  clearTimeout: (id: ReturnType<typeof globalThis.setTimeout>) => void;
+  now?: () => number;
+}
+
+/** 结合范围过滤与重聚合首尾限频（leading + trailing）的变更失效调度器（Item 3 / R4）：
+ * - `frames` 即时失效轻量键，重聚合 `sr-apps`/`sr-app-detail` 最多每 `heavyMinIntervalMs` 触发一次；
+ * - 受限期间若有新帧到来，仅登记一个尾部定时器在窗口结束时补刷，保证停帧后不会长期滞后；
+ * - 其他范围已刷新 `sr-apps` 时自动取消重复尾部定时；组件卸载时调用 `dispose()` 清理定时器。 */
+export function createScreenRecordInvalidator(
+  invalidate: (queryKey: readonly string[]) => void,
+  heavyMinIntervalMs = 15_000,
+  timers: InvalidatorTimerApi = {
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clearTimeout: (id) => globalThis.clearTimeout(id),
+    now: () => Date.now(),
+  },
+) {
+  let lastHeavyAppsRefreshMs = -Infinity;
+  let trailingTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  let disposed = false;
+
+  const cancelTrailing = () => {
+    if (trailingTimer !== null) {
+      timers.clearTimeout(trailingTimer);
+      trailingTimer = null;
+    }
+  };
+
+  const dispatch = (scope: string | null | undefined, nowMs: number = timers.now ? timers.now() : Date.now()) => {
+    if (disposed) return;
+    const keys = queryKeysForScreenRecordChange(scope);
+    let refreshedApps = false;
+    let refreshedAppDetail = false;
+    for (const key of keys) {
+      invalidate(key);
+      if (key[0] === 'sr-apps') {
+        refreshedApps = true;
+      } else if (key[0] === 'sr-app-detail') {
+        refreshedAppDetail = true;
+      }
+    }
+    // 仅当两个重聚合键均已在本轮刷新时才取消尾部定时器，避免仅刷 sr-apps 的 rules 事件提前取消 sr-app-detail 尾刷（R4）
+    if (refreshedApps && refreshedAppDetail) {
+      cancelTrailing();
+      lastHeavyAppsRefreshMs = nowMs;
+      return;
+    }
+    if (scope === 'frames') {
+      const elapsed = nowMs - lastHeavyAppsRefreshMs;
+      if (elapsed >= heavyMinIntervalMs) {
+        cancelTrailing();
+        lastHeavyAppsRefreshMs = nowMs;
+        invalidate(['sr-apps']);
+        invalidate(['sr-app-detail']);
+      } else if (trailingTimer === null) {
+        const delay = Math.max(0, heavyMinIntervalMs - elapsed);
+        trailingTimer = timers.setTimeout(() => {
+          trailingTimer = null;
+          if (disposed) return;
+          lastHeavyAppsRefreshMs = timers.now ? timers.now() : Date.now();
+          invalidate(['sr-apps']);
+          invalidate(['sr-app-detail']);
+        }, delay);
+      }
+    }
+  };
+
+  const dispose = () => {
+    disposed = true;
+    cancelTrailing();
+  };
+
+  return { dispatch, dispose };
+}
+
 const ScreenTimeContext = createContext<ScreenTimeContextValue | null>(null);
+
+/** 跨午夜自动推进辅助（P2-10）：仅当用户当前停留在昨日“今天”时自动推进到新一天，浏览历史日保持不动。 */
+export function resolveMidnightDayRollover(
+  currentDayKey: string,
+  prevTodayKey: string,
+  nextTodayKey: string,
+): string {
+  if (prevTodayKey !== nextTodayKey && currentDayKey === prevTodayKey) {
+    return nextTodayKey;
+  }
+  return currentDayKey;
+}
 
 export function ScreenTimeProvider({
   children,
   defaultSidebarOpen = true,
+  active = true,
 }: {
   children: ReactNode;
   defaultSidebarOpen?: boolean;
+  /** 仅当屏幕时间工作台处于激活态（独立窗或主窗位于 screenTime 页）时才启用自动开始与高频轮询（P0-04） */
+  active?: boolean;
 }) {
   const qc = useQueryClient();
   const [tab, setTab] = useState<ScreenTimeTab>('overview');
@@ -131,6 +329,25 @@ export function ScreenTimeProvider({
   const [appsView, setAppsViewState] = useState<AppsViewMode>(loadAppsViewMode);
   const [settingsSection, setSettingsSection] = useState<SettingsSubSection>('recording');
   const [dayKey, setDayKey] = useState<string>(() => todayDayKey());
+  const lastKnownTodayRef = useRef<string>(todayDayKey());
+
+  // 跨午夜自动推进“今天”并刷新当日查询（定时轮询 + 窗口切回前台双兜底，P2-10）
+  const checkMidnightRollover = useCallback(() => {
+    const nextToday = todayDayKey();
+    const prevToday = lastKnownTodayRef.current;
+    if (nextToday === prevToday) return;
+    lastKnownTodayRef.current = nextToday;
+    setDayKey((cur) => resolveMidnightDayRollover(cur, prevToday, nextToday));
+    void qc.invalidateQueries({ queryKey: ['sr-sidebar'] });
+    void qc.invalidateQueries({ queryKey: ['sr-day'] });
+    void qc.invalidateQueries({ queryKey: ['sr-live'] });
+  }, [qc]);
+
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(checkMidnightRollover, 30_000);
+    return () => window.clearInterval(timer);
+  }, [active, checkMidnightRollover]);
 
   const setTimelineView = useCallback((view: TimelineSubView) => {
     setTimelineViewState(view);
@@ -172,6 +389,10 @@ export function ScreenTimeProvider({
       case 'timeline':
         setTab('timeline');
         break;
+      case 'frames':
+        setTimelineView('frames');
+        setTab('timeline');
+        break;
       case 'calendar':
         setTimelineView('calendar');
         setTab('timeline');
@@ -186,6 +407,7 @@ export function ScreenTimeProvider({
         setTab('timeline');
         break;
       case 'moments':
+      case 'events':
         setMomentsView('events');
         setTab('moments');
         break;
@@ -194,12 +416,10 @@ export function ScreenTimeProvider({
         setTab('moments');
         break;
       case 'settings':
-        setSettingsSection('recording');
-        setTab('settings');
+        void screenRecord.openSettingsWindow('recording');
         break;
       case 'ai-settings':
-        setSettingsSection('ai');
-        setTab('settings');
+        void screenRecord.openSettingsWindow('ai');
         break;
       default:
         break;
@@ -218,9 +438,34 @@ export function ScreenTimeProvider({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [manualOpen, setManualOpenState] = useState<boolean>(false);
   const [manualDraftRange, setManualDraftRange] = useState<{ startMs: number; endMs: number } | null>(null);
+  const [editingManualSession, setEditingManualSession] = useState<SrSessionItem | null>(null);
   const [projectModalOpen, setProjectModalOpen] = useState<boolean>(false);
   const [pendingAskSegment, setPendingAskSegment] = useState<SrAiSegmentRef | null>(null);
   const [pendingAskFrame, setPendingAskFrame] = useState<SrFrameItem | null>(null);
+  const [locatedFrameId, setLocatedFrameId] = useState<number | null>(null);
+
+  const settings = useSettings();
+  const updateSettings = useSettingsStore((s) => s.update);
+  const autoStartAppliedRef = useRef(false);
+
+  // 仅当屏幕时间工作台实际被激活时，才检查「打开窗口时自动开始录制」（绝不在主窗打开剪贴板/OCR等其他页时误触，P0-04）
+  useEffect(() => {
+    if (!active) {
+      autoStartAppliedRef.current = false;
+      return;
+    }
+    if (autoStartAppliedRef.current || !settings?.screenRecord) return;
+    const sr = settings.screenRecord;
+    autoStartAppliedRef.current = true;
+    if (sr.autoStartCaptureOnOpen && (!sr.enabled || !sr.captureEnabled)) {
+      void updateSettings((d) => {
+        d.screenRecord.enabled = true;
+        d.screenRecord.captureEnabled = true;
+      })
+        .then(() => screenRecord.setPaused(false))
+        .catch(() => undefined);
+    }
+  }, [active, settings, updateSettings]);
 
   const askAboutSegment = useCallback((seg: SrAiSegmentRef) => {
     setPendingAskFrame(null);
@@ -234,58 +479,91 @@ export function ScreenTimeProvider({
     setTab('assistant');
   }, []);
 
+  const locateFrameInTimeline = useCallback(
+    (frame: SrFrameItem) => {
+      setDayKey(dayKeyOf(frame.tsMs));
+      setTimelineView('frames');
+      setTab('timeline');
+      setLocatedFrameId(frame.id);
+    },
+    [setTimelineView],
+  );
+
   const setManualOpen = useCallback((open: boolean) => {
     setManualOpenState(open);
-    if (!open) setManualDraftRange(null);
+    if (!open) {
+      setManualDraftRange(null);
+      setEditingManualSession(null);
+    }
   }, []);
 
   const openManualWithRange = useCallback((startMs: number, endMs: number) => {
+    setEditingManualSession(null);
     setManualDraftRange({ startMs, endMs });
+    setManualOpenState(true);
+  }, []);
+
+  const openManualEdit = useCallback((session: SrSessionItem) => {
+    setManualDraftRange(null);
+    setEditingManualSession(session);
     setManualOpenState(true);
   }, []);
 
   const sidebarQuery = useQuery({
     queryKey: ['sr-sidebar', dayKey],
     queryFn: () => screenRecord.sidebarSummary(dayKey),
-    refetchInterval: 15_000,
+    refetchInterval: active ? 15_000 : false,
     placeholderData: keepPreviousData,
   });
 
   const liveQuery = useQuery({
     queryKey: ['sr-live'],
     queryFn: () => screenRecord.liveTick(),
-    refetchInterval: 10_000,
+    enabled: active,
+    refetchInterval: active ? 10_000 : false,
   });
 
-  const privacyBlur = sidebarQuery.data?.privacyBlur ?? liveQuery.data?.privacyBlur ?? false;
-  const capturePaused = sidebarQuery.data?.capturePaused ?? liveQuery.data?.capturePaused ?? false;
+  // 优先以实时 tick 为权威运行态，避免旧侧栏缓存遮盖刚刚切换的防窥/暂停状态（P0-04）
+  const privacyBlur = liveQuery.data?.privacyBlur ?? sidebarQuery.data?.privacyBlur ?? Boolean(settings?.screenRecord?.privacyBlur);
+  const capturePaused = liveQuery.data?.capturePaused ?? sidebarQuery.data?.capturePaused ?? !settings?.screenRecord?.captureEnabled;
+
+  const lastSidebarTickInvalidateRef = useRef<number>(0);
+  const invalidatorRef = useRef<ReturnType<typeof createScreenRecordInvalidator> | null>(null);
+  // 在 effect 内成对创建与清理实例，确保 React 18 StrictMode 开发模式双挂载/清理重放后实例仍可用（R4）
+  useEffect(() => {
+    const inv = createScreenRecordInvalidator(
+      (queryKey) => {
+        void qc.invalidateQueries({ queryKey });
+      },
+      15_000,
+    );
+    invalidatorRef.current = inv;
+    return () => {
+      inv.dispose();
+      if (invalidatorRef.current === inv) {
+        invalidatorRef.current = null;
+      }
+    };
+  }, [qc]);
 
   useEvent('screen-record-tick', (tick) => {
-    if (document.hidden) return;
+    if (!active || document.hidden) return;
+    checkMidnightRollover();
     qc.setQueryData(['sr-live'], tick);
     if (dayKey === todayDayKey()) {
-      void qc.invalidateQueries({ queryKey: ['sr-sidebar', dayKey] });
       void qc.invalidateQueries({ queryKey: ['sr-day', dayKey] });
+      // 侧栏摘要含全库帧体积汇总，tick 高频切换时限频 >= 10s 刷新，避免每秒全库求和（P2-01）
+      const now = Date.now();
+      if (now - lastSidebarTickInvalidateRef.current >= 10_000) {
+        lastSidebarTickInvalidateRef.current = now;
+        void qc.invalidateQueries({ queryKey: ['sr-sidebar', dayKey] });
+      }
     }
   });
 
-  useEvent('screen-record-changed', () => {
-    void qc.invalidateQueries({ queryKey: ['sr-sidebar'] });
-    void qc.invalidateQueries({ queryKey: ['sr-day'] });
-    void qc.invalidateQueries({ queryKey: ['sr-week'] });
-    void qc.invalidateQueries({ queryKey: ['sr-month'] });
-    void qc.invalidateQueries({ queryKey: ['sr-apps'] });
-    void qc.invalidateQueries({ queryKey: ['sr-app-detail'] });
-    void qc.invalidateQueries({ queryKey: ['sr-events'] });
-    void qc.invalidateQueries({ queryKey: ['sr-rules'] });
-    void qc.invalidateQueries({ queryKey: ['sr-projects'] });
-    void qc.invalidateQueries({ queryKey: ['sr-storage-overview'] });
-    void qc.invalidateQueries({ queryKey: ['sr-maint-preview'] });
-    void qc.invalidateQueries({ queryKey: ['sr-life-overview'] });
-    void qc.invalidateQueries({ queryKey: ['sr-pulse-range'] });
-    void qc.invalidateQueries({ queryKey: ['sr-pulse-config'] });
-    void qc.invalidateQueries({ queryKey: ['sr-pulse-categories'] });
-    void qc.invalidateQueries({ queryKey: ['sr-favorites'] });
+  useEvent('screen-record-changed', (scope) => {
+    if (!active) return;
+    invalidatorRef.current?.dispatch(scope);
   });
 
   // 便签定时提醒变更时实时刷新当日计划日程列
@@ -299,13 +577,14 @@ export function ScreenTimeProvider({
   useEffect(() => {
     const onVis = () => {
       if (!document.hidden) {
+        checkMidnightRollover();
         void qc.invalidateQueries({ queryKey: ['sr-sidebar'] });
         void qc.invalidateQueries({ queryKey: ['sr-day', dayKey] });
       }
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
-  }, [dayKey, qc]);
+  }, [dayKey, qc, checkMidnightRollover]);
 
   const stepDate = useCallback(
     (dir: -1 | 1) => {
@@ -368,6 +647,8 @@ export function ScreenTimeProvider({
         setManualOpen,
         manualDraftRange,
         openManualWithRange,
+        editingManualSession,
+        openManualEdit,
         projectModalOpen,
         setProjectModalOpen,
         pendingAskSegment,
@@ -376,6 +657,9 @@ export function ScreenTimeProvider({
         pendingAskFrame,
         setPendingAskFrame,
         askAboutFrame,
+        locatedFrameId,
+        setLocatedFrameId,
+        locateFrameInTimeline,
         sidebarSummary: sidebarQuery.data,
         liveTick: liveQuery.data,
       }}

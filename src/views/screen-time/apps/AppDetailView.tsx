@@ -17,6 +17,7 @@ import {
   formatDuration,
   formatDurationLong,
   stageColorVar,
+  todayDayKey,
 } from '../format';
 import { ReplayCard } from '../replay/ReplayCard';
 import { ScreenTimeSegmented } from '../ScreenTimeSegmented';
@@ -43,13 +44,20 @@ export function AppDetailView({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [scrubFrame, setScrubFrame] = useState<SrFrameItem | null>(null);
   const [starredOnly, setStarredOnly] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(48);
   const [showColdSkeleton, setShowColdSkeleton] = useState(false);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isPlaceholderData } = useQuery({
     queryKey: ['sr-app-detail', appId, st.dayKey, range],
     queryFn: () => screenRecord.appDetail(appId, st.dayKey, Number(range)),
     placeholderData: keepPreviousData,
   });
+
+  // 切换应用、日期或时间范围时立即清空旧的滑动预览帧与分页上限，避免残留旧帧（P2-07）
+  useEffect(() => {
+    setScrubFrame(null);
+    setVisibleLimit(48);
+  }, [appId, st.dayKey, range]);
 
   useEffect(() => {
     if (!isLoading || data) {
@@ -106,6 +114,13 @@ export function AppDetailView({
   }
 
   const app = data.app;
+  const isStalePlaceholder =
+    isPlaceholderData || data.app.id !== appId || data.dayKey !== st.dayKey;
+  const totalHistoryFrames = data.totalFrames ?? Math.max(data.monthFrames, data.todayFrames);
+  const rangeTotalFrames = data.rangeTotalFrames ?? data.frames.length;
+  const isViewingToday = st.dayKey === todayDayKey();
+  const activeScrubFrame =
+    scrubFrame && data.frames.some((f) => f.id === scrubFrame.id) ? scrubFrame : null;
   const iconSrc = assetUrl(app.iconRelPath);
   const color = app.dominantColor || fallbackColorForName(app.displayName);
 
@@ -120,6 +135,7 @@ export function AppDetailView({
   };
 
   const handleDeleteAllFrames = async () => {
+    if (isStalePlaceholder) return;
     const ok = await confirmDialog({
       title: isZh ? `删除「${app.displayName}」的全部截图` : `Delete all frames for ${app.displayName}`,
       body: isZh
@@ -138,7 +154,7 @@ export function AppDetailView({
   };
 
   const handleTimelineScrub = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (data.frames.length === 0) return;
+    if (isStalePlaceholder || data.frames.length === 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
     const idx = Math.min(data.frames.length - 1, Math.floor(ratio * data.frames.length));
@@ -202,7 +218,9 @@ export function AppDetailView({
         }}
       >
         <article className="st-kpi-tile">
-          <span className="st-kpi-tile__label">{isZh ? '今天' : 'Today'}</span>
+          <span className="st-kpi-tile__label">
+            {isViewingToday ? (isZh ? '今天' : 'Today') : isZh ? `所选日 (${st.dayKey})` : `Selected (${st.dayKey})`}
+          </span>
           <span className="st-kpi-tile__val cn-numeric">
             <AnimatedValue value={formatDurationLong(data.todayMs, i18n.language)} variant="pop" />
           </span>
@@ -273,22 +291,32 @@ export function AppDetailView({
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
               <div className="st-field">
-                <label>{isZh ? '截屏间隔（秒）' : 'Capture interval (s)'}</label>
-                <input
-                  className="st-input cn-numeric"
-                  type="number"
-                  min={2}
-                  max={600}
+                <label>{isZh ? '截屏间隔' : 'Capture interval'}</label>
+                <Select
+                  size="lg"
                   disabled={!app.customEnabled}
-                  placeholder={isZh ? '跟随全局' : 'Follow global'}
-                  defaultValue={app.customIntervalS ?? ''}
-                  onBlur={(e) => {
-                    const v = e.target.value.trim();
+                  ariaLabel={isZh ? '截屏间隔' : 'Capture interval'}
+                  value={app.customIntervalS === null ? 'global' : String(app.customIntervalS)}
+                  onChange={(v) =>
                     void handlePatchApp({
                       appId: app.id,
-                      customIntervalS: v === '' ? null : Number(v),
-                    });
-                  }}
+                      customIntervalS: v === 'global' ? null : Number(v),
+                    })
+                  }
+                  options={[
+                    { value: 'global', label: isZh ? '跟随全局' : 'Follow global' },
+                    { value: '1', label: isZh ? '1 秒' : '1s' },
+                    { value: '2', label: isZh ? '2 秒' : '2s' },
+                    { value: '3', label: isZh ? '3 秒' : '3s' },
+                    { value: '5', label: isZh ? '5 秒' : '5s' },
+                    { value: '10', label: isZh ? '10 秒' : '10s' },
+                    { value: '15', label: isZh ? '15 秒' : '15s' },
+                    { value: '30', label: isZh ? '30 秒' : '30s' },
+                    { value: '60', label: isZh ? '1 分钟' : '1 min' },
+                    { value: '120', label: isZh ? '2 分钟' : '2 min' },
+                    { value: '300', label: isZh ? '5 分钟' : '5 min' },
+                    { value: '600', label: isZh ? '10 分钟' : '10 min' },
+                  ]}
                 />
                 <span style={{ fontSize: 11, color: 'var(--st-ink-3)' }}>
                   {isZh ? '该应用在前台时的最小采集间隔' : 'Min interval while app is foreground'}
@@ -296,35 +324,40 @@ export function AppDetailView({
               </div>
 
               <div className="st-field">
-                <label>{isZh ? '目标大小（KB，0=不限）' : 'Target frame size (KB)'}</label>
-                <input
-                  className="st-input cn-numeric"
-                  type="number"
-                  min={0}
-                  max={2048}
+                <label>{isZh ? '单帧目标大小' : 'Target frame size'}</label>
+                <Select
+                  size="lg"
                   disabled={!app.customEnabled}
-                  placeholder={isZh ? '跟随全局' : 'Follow global'}
-                  defaultValue={app.customTargetKb ?? ''}
-                  onBlur={(e) => {
-                    const v = e.target.value.trim();
+                  ariaLabel={isZh ? '单帧目标大小' : 'Target frame size'}
+                  value={app.customTargetKb === null ? 'global' : String(app.customTargetKb)}
+                  onChange={(v) =>
                     void handlePatchApp({
                       appId: app.id,
-                      customTargetKb: v === '' ? null : Number(v),
-                    });
-                  }}
+                      customTargetKb: v === 'global' ? null : Number(v),
+                    })
+                  }
+                  options={[
+                    { value: 'global', label: isZh ? '跟随全局' : 'Follow global' },
+                    { value: '0', label: isZh ? '不限制（保存原图）' : 'Unlimited (original)' },
+                    { value: '120', label: '120 KB' },
+                    { value: '180', label: '180 KB' },
+                    { value: '240', label: '240 KB' },
+                    { value: '360', label: '360 KB' },
+                    { value: '500', label: '500 KB' },
+                  ]}
                 />
                 <span style={{ fontSize: 11, color: 'var(--st-ink-3)' }}>
-                  {isZh ? '限制该应用每帧文件大小（自动质量二分，强制 JPEG）' : 'Binary-search JPEG cap per frame'}
+                  {isZh ? '限制每帧大小时自动调节质量并保存为 JPEG' : 'Caps size per frame using JPEG compression'}
                 </span>
               </div>
 
               <div className="st-field">
-                <label>{isZh ? '默认分期与隐私范围' : 'Default stage & privacy'}</label>
+                <label>{isZh ? '默认分类与记录范围' : 'Default category & scope'}</label>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <Select
                     size="lg"
                     style={{ flex: 1 }}
-                    ariaLabel={isZh ? '默认分期' : 'Default stage'}
+                    ariaLabel={isZh ? '默认分类' : 'Default category'}
                     value={app.defaultStage}
                     onChange={(v) =>
                       void handlePatchApp({ appId: app.id, defaultStage: v as ScreenStage })
@@ -339,7 +372,7 @@ export function AppDetailView({
                   <Select
                     size="lg"
                     style={{ flex: 1 }}
-                    ariaLabel={isZh ? '隐私范围' : 'Privacy scope'}
+                    ariaLabel={isZh ? '记录范围' : 'Recording scope'}
                     value={app.privacyMode}
                     onChange={(v) =>
                       void handlePatchApp({
@@ -348,8 +381,8 @@ export function AppDetailView({
                       })
                     }
                     options={[
-                      { value: 'capture', label: isZh ? '计时+回溯' : 'Track + Capture' },
-                      { value: 'track_only', label: isZh ? '仅计时不截屏' : 'Track only' },
+                      { value: 'capture', label: isZh ? '统计并截图' : 'Track + Capture' },
+                      { value: 'track_only', label: isZh ? '仅计时不截图' : 'Track only' },
                       { value: 'ignore', label: isZh ? '完全忽略' : 'Ignore' },
                     ]}
                   />
@@ -379,7 +412,7 @@ export function AppDetailView({
                 type="button"
                 className="st-pill-btn"
                 style={{ color: 'var(--st-distract)', background: 'var(--st-distract-soft)' }}
-                disabled={data.monthFrames === 0 && data.todayFrames === 0}
+                disabled={isStalePlaceholder || totalHistoryFrames === 0}
                 onClick={() => void handleDeleteAllFrames()}
               >
                 <Trash2 size={13} />
@@ -462,7 +495,11 @@ export function AppDetailView({
           <div className="st-card__head">
             <h3 className="st-card__title">{isZh ? '时间轴滑动预览' : 'Timeline Scrub Preview'}</h3>
             <span className="st-card__meta cn-numeric">
-              {data.frames.length} {isZh ? '帧' : 'frames'}
+              {rangeTotalFrames > data.frames.length
+                ? isZh
+                  ? `已载入 ${data.frames.length} / ${rangeTotalFrames} 帧`
+                  : `${data.frames.length} / ${rangeTotalFrames} frames`
+                : `${data.frames.length} ${isZh ? '帧' : 'frames'}`}
             </span>
           </div>
           {data.frames.length === 0 ? (
@@ -484,13 +521,27 @@ export function AppDetailView({
                       left: `${(idx / Math.max(1, data.frames.length)) * 100}%`,
                       width: `${Math.max(1, 100 / Math.max(1, data.frames.length))}%`,
                       background: stageColorVar(app.defaultStage),
-                      opacity: scrubFrame?.id === f.id ? 1 : 0.65,
+                      opacity: activeScrubFrame?.id === f.id ? 1 : 0.65,
                     }}
                   />
                 ))}
               </div>
-              {(() => {
-                const preview = scrubFrame ?? data.frames[data.frames.length - 1]!;
+              {isStalePlaceholder ? (
+                <div
+                  style={{
+                    borderRadius: 10,
+                    background: 'var(--st-card-subtle)',
+                    aspectRatio: '16 / 9',
+                    display: 'grid',
+                    placeItems: 'center',
+                    color: 'var(--st-ink-3)',
+                    fontSize: 12,
+                  }}
+                >
+                  {isZh ? '正在切换截图预览…' : 'Loading frames…'}
+                </div>
+              ) : (() => {
+                const preview = activeScrubFrame ?? data.frames[data.frames.length - 1]!;
                 return (
                   <div
                     style={{
@@ -502,6 +553,7 @@ export function AppDetailView({
                       cursor: 'zoom-in',
                     }}
                     onClick={() => {
+                      if (isStalePlaceholder) return;
                       const idx = data.frames.findIndex((x) => x.id === preview.id);
                       onOpenLightbox(data.frames, idx >= 0 ? idx : 0);
                     }}
@@ -571,6 +623,7 @@ export function AppDetailView({
               </button>
             </div>
           ) : (
+            <>
             <div
               style={{
                 display: 'grid',
@@ -579,14 +632,19 @@ export function AppDetailView({
                 contentVisibility: 'auto',
               }}
             >
-              {visibleFrames.slice(0, 48).map((f, idx) => (
+              {visibleFrames.slice(0, visibleLimit).map((f, idx) => (
                 <div
                   key={f.id}
                   role="button"
-                  tabIndex={0}
+                  tabIndex={isStalePlaceholder ? -1 : 0}
+                  aria-disabled={isStalePlaceholder}
                   className="st-frame-tile"
-                  onClick={() => onOpenLightbox(visibleFrames, idx)}
+                  onClick={() => {
+                    if (isStalePlaceholder) return;
+                    onOpenLightbox(visibleFrames, idx);
+                  }}
                   onKeyDown={(e) => {
+                    if (isStalePlaceholder) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
                       onOpenLightbox(visibleFrames, idx);
@@ -600,7 +658,9 @@ export function AppDetailView({
                     boxShadow: 'var(--st-shadow-card)',
                     textAlign: 'left',
                     padding: 0,
-                    cursor: 'zoom-in',
+                    cursor: isStalePlaceholder ? 'default' : 'zoom-in',
+                    opacity: isStalePlaceholder ? 0.55 : 1,
+                    pointerEvents: isStalePlaceholder ? 'none' : undefined,
                   }}
                 >
                   <img
@@ -612,11 +672,13 @@ export function AppDetailView({
                   />
                   <button
                     type="button"
+                    disabled={isStalePlaceholder}
                     className={`st-frame-star${f.starred ? ' is-on' : ''}`}
                     aria-label={f.starred ? (isZh ? '取消收藏' : 'Unstar') : isZh ? '收藏' : 'Star'}
                     title={f.starred ? (isZh ? '取消收藏' : 'Unstar') : isZh ? '标星收藏' : 'Star frame'}
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (isStalePlaceholder) return;
                       const next = !f.starred;
                       void screenRecord
                         .toggleFrameStar(f.id, next)
@@ -647,6 +709,42 @@ export function AppDetailView({
                 </div>
               ))}
             </div>
+            {(visibleFrames.length > visibleLimit || rangeTotalFrames > data.frames.length) && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  marginTop: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span className="cn-numeric" style={{ fontSize: 11.5, color: 'var(--st-ink-3)' }}>
+                  {rangeTotalFrames > data.frames.length
+                    ? isZh
+                      ? `当前范围共 ${rangeTotalFrames} 帧（详情页最多展示最近 ${data.frames.length} 帧，完整历史可在「时间线」分页查看）`
+                      : `${rangeTotalFrames} frames in range (showing latest ${data.frames.length}; browse full history in Timeline)`
+                    : isZh
+                      ? `已展示 ${Math.min(visibleLimit, visibleFrames.length)} / ${visibleFrames.length} 帧`
+                      : `Showing ${Math.min(visibleLimit, visibleFrames.length)} / ${visibleFrames.length} frames`}
+                </span>
+                {visibleFrames.length > visibleLimit && (
+                  <button
+                    type="button"
+                    className="st-pill-btn"
+                    onClick={() => setVisibleLimit((v) => v + 48)}
+                  >
+                    <span>
+                      {isZh
+                        ? `加载更多（剩余 ${visibleFrames.length - visibleLimit} 帧）`
+                        : `Load more (${visibleFrames.length - visibleLimit} remaining)`}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+            </>
           )}
         </section>
       )}

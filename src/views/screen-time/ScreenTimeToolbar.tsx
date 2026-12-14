@@ -32,7 +32,7 @@ export function ScreenTimeToolbar({
   forceShowSidebarBtn?: boolean;
   inAppDetail?: boolean;
   onExpandSidebar?: () => void;
-  onOpenRecall?: (mode: 'search' | 'ask') => void;
+  onOpenRecall?: (mode: 'search' | 'ask', instant?: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
   const isZh = i18n.language.startsWith('zh');
@@ -44,7 +44,8 @@ export function ScreenTimeToolbar({
     st.tab === 'timeline' ||
     (st.tab === 'moments' && st.momentsView === 'events');
 
-  const showManualAdd = st.tab === 'overview' || st.tab === 'timeline';
+  const showManualAdd =
+    st.tab === 'overview' || (st.tab === 'timeline' && st.timelineView !== 'frames' && st.timelineView !== 'system');
 
   const dateLabel = useMemo(() => {
     const [y, m, d] = st.dayKey.split('-').map(Number);
@@ -77,6 +78,7 @@ export function ScreenTimeToolbar({
 
   const timelineOptions = useMemo<{ value: TimelineSubView; label: string }[]>(
     () => [
+      { value: 'frames', label: t('screenTime.tabs.frames') },
       { value: 'calendar', label: t('screenTime.tabs.calendar') },
       { value: 'activities', label: t('screenTime.tabs.activities') },
       { value: 'system', label: t('screenTime.tabs.pulse') },
@@ -102,8 +104,8 @@ export function ScreenTimeToolbar({
 
   const settingsOptions = useMemo<{ value: SettingsSubSection; label: string }[]>(
     () => [
-      { value: 'recording', label: isZh ? '记录与隐私' : 'Recording' },
-      { value: 'ai', label: isZh ? 'AI 与模型' : 'AI & Models' },
+      { value: 'recording', label: isZh ? '录制与隐私' : 'Recording' },
+      { value: 'ai', label: isZh ? 'AI 与识别' : 'AI & Recognition' },
     ],
     [isZh],
   );
@@ -135,10 +137,10 @@ export function ScreenTimeToolbar({
           title:
             st.settingsSection === 'ai'
               ? isZh
-                ? 'AI 与模型'
-                : 'AI & Models'
+                ? 'AI 与识别'
+                : 'AI & Recognition'
               : isZh
-                ? '记录与隐私'
+                ? '录制与隐私'
                 : 'Recording & Privacy',
         };
       default:
@@ -302,7 +304,7 @@ export function ScreenTimeToolbar({
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter' && onOpenRecall) {
                   e.preventDefault();
-                  onOpenRecall('search');
+                  onOpenRecall('search', true);
                 }
               }}
               placeholder={t('screenTime.toolbar.searchPlaceholder')}

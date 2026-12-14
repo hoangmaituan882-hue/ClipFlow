@@ -115,7 +115,7 @@ export function PulseInspectorPanel({
                 ariaLabel={isZh ? `${app.displayName} 分类` : `${app.displayName} category`}
                 value={app.categoryId === UNCATEGORIZED_ID ? '' : app.categoryId}
                 onChange={(v) => {
-                  if (v) onAssignAppCategory(app.exeKey, v);
+                  onAssignAppCategory(app.exeKey, v);
                 }}
                 options={[
                   { value: '', label: isZh ? '未分类' : 'Uncategorized' },

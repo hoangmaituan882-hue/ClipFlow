@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildDayChronoRuns, squarifyLayout, tokenizeBoldMetrics } from './dayflowLayout';
+import {
+  allocateColumnHeights,
+  buildDayChronoRuns,
+  squarifyLayout,
+  tokenizeBoldMetrics,
+  truncateSvgLabel,
+} from './dayflowLayout';
 
 describe('dayflowLayout helpers', () => {
   it('squarifyLayout preserves total 100% area and handles empty inputs', () => {
@@ -45,5 +51,20 @@ describe('dayflowLayout helpers', () => {
     const spans = tokenizeBoldMetrics('从 14:30 开始，持续 1小时20分，专注度 83.5%，切屏 4 次。');
     const boldTexts = spans.filter((s) => s.bold).map((s) => s.text);
     expect(boldTexts).toEqual(['14:30', '1小时20分', '83.5%', '4 次']);
+  });
+
+  it('allocateColumnHeights guarantees minHeight without overflowing usableH', () => {
+    const bands = allocateColumnHeights([92, 58, 49, 47, 7, 3, 2], 240, 22, 8);
+    expect(bands).toHaveLength(7);
+    for (const b of bands) {
+      expect(b.h).toBeGreaterThanOrEqual(21.9);
+    }
+    const last = bands[bands.length - 1]!;
+    expect(last.y + last.h).toBeCloseTo(240, 2);
+  });
+
+  it('truncateSvgLabel adds ellipsis cleanly for long names', () => {
+    expect(truncateSvgLabel('ClipFlow', 14)).toBe('ClipFlow');
+    expect(truncateSvgLabel('Tabbit Browser', 13)).toMatch(/…$/);
   });
 });

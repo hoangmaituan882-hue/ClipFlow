@@ -116,6 +116,11 @@ export function PulseTracksCanvas({
   const isZh = i18n.language.startsWith('zh');
 
   const gridRef = useRef<HTMLDivElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+  }, []);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageWidth, setStageWidth] = useState(860);
   const [collapsed, setCollapsed] = useState<Record<GroupKey, boolean>>({
@@ -348,15 +353,30 @@ export function PulseTracksCanvas({
       }
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      if (!moved && mode === 'brush' && selection) {
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
+    };
+    const onCancel = () => {
+      cleanup();
+    };
+    const onUp = () => {
+      cleanup();
+      if (!moved && mode === 'brush' && origSel) {
         onChangeSelection(null);
       }
     };
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
   };
 
   const handleStageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {

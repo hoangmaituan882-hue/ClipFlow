@@ -18,10 +18,11 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
+import { useFluidPresence } from '@/lib/fluidSpring';
 import { screenRecord } from '@/lib/ipc';
 import { assetUrl } from '@/lib/platform';
 import type { ScreenStage, SrFrameItem, SrSessionItem } from '@/lib/types';
@@ -88,6 +89,10 @@ export function ActivitiesWorkspace({
   } | null>(null);
   const [selectedSession, setSelectedSession] = useState<SrSessionItem | null>(null);
   const [ctxMenu, setCtxMenu] = useState<ContextTarget | null>(null);
+  const ctxMenuPresence = useFluidPresence(Boolean(ctxMenu), 120);
+  const lastCtxMenuRef = useRef<ContextTarget | null>(null);
+  if (ctxMenu) lastCtxMenuRef.current = ctxMenu;
+  const shownCtxMenu = ctxMenu ?? lastCtxMenuRef.current;
   const [hoveredSlot, setHoveredSlot] = useState<{
     hour: number;
     slotIdx: number;
@@ -106,13 +111,16 @@ export function ActivitiesWorkspace({
     if (!ctxMenu) return;
     const onClose = () => setCtxMenu(null);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setCtxMenu(null);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setCtxMenu(null);
+      }
     };
     window.addEventListener('click', onClose);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('click', onClose);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [ctxMenu]);
 
@@ -122,7 +130,7 @@ export function ActivitiesWorkspace({
     setSelectedSession(null);
   }, [st.dayKey, st.selectedProjectId]);
 
-  const projects = st.sidebarSummary?.projects ?? [];
+  const projects = useMemo(() => st.sidebarSummary?.projects ?? [], [st.sidebarSummary?.projects]);
   const selectedProject = useMemo(
     () => (st.selectedProjectId ? projects.find((p) => p.id === st.selectedProjectId) ?? null : null),
     [projects, st.selectedProjectId],
@@ -921,9 +929,7 @@ export function ActivitiesWorkspace({
                     </>
                   ) : (
                     <span style={{ color: 'var(--st-ink-3)' }}>
-                      {isZh
-                        ? '每格 4 分钟，悬停查看切屏详情，点击直达该时刻视觉回溯帧'
-                        : 'Each slot = 4 min · hover for details, click to open frame'}
+                      {isZh ? '每格 4 分钟' : '4 min per slot'}
                     </span>
                   )}
                 </div>
@@ -958,65 +964,74 @@ export function ActivitiesWorkspace({
         </section>
       </div>
 
-      {/* Portal 右键「归类到分期 / 归类到项目并自动建规则」统一菜单 */}
-      {ctxMenu &&
+      {/* Portal 右键「归类到分期 / 归类到项目并自动建规则」统一菜单（动态翻转原点 + 可打断过渡） */}
+      {ctxMenuPresence.mounted &&
+        shownCtxMenu &&
         typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            className="st-ctx-menu cn-glass-thick"
-            style={{
-              left: Math.min(ctxMenu.x, window.innerWidth - 224),
-              top: Math.min(ctxMenu.y, window.innerHeight - 300),
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="st-ctx-menu__title">
-              {isZh ? '设为分期并建规则' : 'Classify stage & save rule'}
-            </div>
-            {STAGES.map((sg) => (
-              <button
-                key={sg}
-                type="button"
-                className="st-nav-item"
-                style={{ height: 28, fontSize: 12 }}
-                onClick={() => void applyContextStage(ctxMenu, sg)}
-              >
-                <span className="st-legend-dot" style={{ background: stageColorVar(sg) }} />
-                <span>{t(`screenTime.stages.${sg}`)}</span>
-              </button>
-            ))}
-
-            <div className="st-ctx-menu__sep" />
-            <div className="st-ctx-menu__title">
-              {isZh ? '归类到项目并建规则' : 'Assign to project & save rule'}
-            </div>
-            {projects.slice(0, 6).map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className="st-nav-item"
-                style={{ height: 28, fontSize: 12 }}
-                onClick={() => void applyContextProject(ctxMenu, p.id, p.name)}
-              >
-                <span className="st-legend-dot" style={{ background: p.color }} />
-                <span className="cn-truncate">{p.name}</span>
-              </button>
-            ))}
-            <button
-              type="button"
-              className="st-nav-item"
-              style={{ height: 28, fontSize: 12, color: 'var(--st-flow)' }}
-              onClick={() => {
-                setCtxMenu(null);
-                st.setProjectModalOpen(true);
+        (() => {
+          const flipX = shownCtxMenu.x + 224 > window.innerWidth;
+          const flipY = shownCtxMenu.y + 300 > window.innerHeight;
+          const menuLeft = flipX ? Math.max(8, shownCtxMenu.x - 224) : shownCtxMenu.x;
+          const menuTop = flipY ? Math.max(8, shownCtxMenu.y - 300) : shownCtxMenu.y;
+          return createPortal(
+            <div
+              className="st-ctx-menu cn-glass-thick"
+              data-state={ctxMenuPresence.state}
+              style={{
+                left: menuLeft,
+                top: menuTop,
+                transformOrigin: `${flipY ? 'bottom' : 'top'} ${flipX ? 'right' : 'left'}`,
               }}
+              onClick={(e) => e.stopPropagation()}
             >
-              <FolderPlus size={13} />
-              <span>{t('screenTime.sidebar.newProject')}</span>
-            </button>
-          </div>,
-          document.body,
-        )}
+              <div className="st-ctx-menu__title">
+                {isZh ? '设为分期并建规则' : 'Classify stage & save rule'}
+              </div>
+              {STAGES.map((sg) => (
+                <button
+                  key={sg}
+                  type="button"
+                  className="st-nav-item"
+                  style={{ height: 28, fontSize: 12 }}
+                  onClick={() => void applyContextStage(shownCtxMenu, sg)}
+                >
+                  <span className="st-legend-dot" style={{ background: stageColorVar(sg) }} />
+                  <span>{t(`screenTime.stages.${sg}`)}</span>
+                </button>
+              ))}
+
+              <div className="st-ctx-menu__sep" />
+              <div className="st-ctx-menu__title">
+                {isZh ? '归类到项目并建规则' : 'Assign to project & save rule'}
+              </div>
+              {projects.slice(0, 6).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="st-nav-item"
+                  style={{ height: 28, fontSize: 12 }}
+                  onClick={() => void applyContextProject(shownCtxMenu, p.id, p.name)}
+                >
+                  <span className="st-legend-dot" style={{ background: p.color }} />
+                  <span className="cn-truncate">{p.name}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                className="st-nav-item"
+                style={{ height: 28, fontSize: 12, color: 'var(--st-flow)' }}
+                onClick={() => {
+                  setCtxMenu(null);
+                  st.setProjectModalOpen(true);
+                }}
+              >
+                <FolderPlus size={13} />
+                <span>{t('screenTime.sidebar.newProject')}</span>
+              </button>
+            </div>,
+            document.body,
+          );
+        })()}
     </div>
   );
 }

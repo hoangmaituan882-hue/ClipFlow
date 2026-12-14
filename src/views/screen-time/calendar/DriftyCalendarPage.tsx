@@ -20,10 +20,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
+import { useFluidPresence } from '@/lib/fluidSpring';
 import { clipboard, screenRecord } from '@/lib/ipc';
 import { useRecedeBackdrop } from '@/lib/motion';
 import { assetUrl } from '@/lib/platform';
-import type { ScreenStage, SrSessionItem } from '@/lib/types';
+import type { DayOverview, ScreenStage, SrSessionItem } from '@/lib/types';
 import { AnimatedValue, Select } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
 
@@ -35,6 +36,7 @@ import {
   stageColorVar,
   todayDayKey,
 } from '../format';
+import { formatManualCategoryLabel } from '../aiOcrModel';
 import { ScreenTimeSegmented } from '../ScreenTimeSegmented';
 import { useScreenTime } from '../useScreenTimeState';
 import {
@@ -77,6 +79,165 @@ function loadHourScope(): DriftyHourScope {
   }
 }
 
+/** 日/周历共用的会话过滤函数：同时应用项目筛选、搜索词与顶部三态滤镜（P2-10）。 */
+export function filterCalendarSessions(
+  sessions: readonly SrSessionItem[],
+  opts: {
+    selectedProjectId: string | null;
+    searchQuery: string;
+    activeGroups: ReadonlySet<ProductivityGroup>;
+  },
+): SrSessionItem[] {
+  const q = opts.searchQuery.trim().toLowerCase();
+  return sessions.filter((s) => {
+    if (s.stage === 'away') return false;
+    if (opts.selectedProjectId && s.projectId !== opts.selectedProjectId) return false;
+    const grp = productivityGroupOf(s.stage);
+    if (!opts.activeGroups.has(grp)) return false;
+    if (!q) return true;
+    return (
+      s.appName.toLowerCase().includes(q) ||
+      s.subwindowName.toLowerCase().includes(q) ||
+      (s.domain ?? '').toLowerCase().includes(q) ||
+      (s.manualNote ?? '').toLowerCase().includes(q)
+    );
+  });
+}
+
+/** 纯函数：基于 7 天稳定数据槽位计算周历切片，供组件 useMemo 与单测直接复用，杜绝悬停时因查询数组新引用重复计算 7 天（P3-02）。 */
+export function computeWeekCalendarBlocks(
+  weekDayData: ReadonlyArray<DayOverview | undefined>,
+  filterOpts: {
+    selectedProjectId: string | null;
+    searchQuery: string;
+    activeGroups: ReadonlySet<ProductivityGroup>;
+  },
+  colorMode: DriftyColorMode,
+): DriftyMatrixBlock[][] {
+  return weekDayData.map((q) => {
+    if (!q) return [];
+    const filt = filterCalendarSessions(q.sessions, filterOpts);
+    return sliceSessionsIntoHourRows(filt, q.dayStartMs, colorMode);
+  });
+}
+
+/** 纯函数：基于 7 天稳定数据槽位计算周历右侧明细指标，供生产 hook 与单测复用（B9 / P3-02）。 */
+export function computeWeekInspectorMetrics(
+  weekDayData: ReadonlyArray<DayOverview | undefined>,
+  filterOpts: {
+    selectedProjectId: string | null;
+    searchQuery: string;
+    activeGroups: ReadonlySet<ProductivityGroup>;
+  },
+  colorMode: DriftyColorMode,
+) {
+  const allWeekSessions: SrSessionItem[] = [];
+  const allWeekStrips = [];
+  for (const q of weekDayData) {
+    if (!q) continue;
+    const filt = filterCalendarSessions(q.sessions, filterOpts);
+    allWeekSessions.push(...filt);
+    allWeekStrips.push(...buildAlignedActivityStrips(filt, q.dayStartMs, colorMode));
+  }
+  return computeCalendarMetrics(undefined, allWeekSessions, allWeekStrips);
+}
+
+/** 生产级周历记忆化选择器：按 7 天独立 data 槽位缓存时间块与右侧明细，供 `useWeekCalendarDerived` 与单测共用，确保悬停重渲染两条路径均 0 重算（B9 / P3-02）。 */
+export function createWeekCalendarSelector(hooks?: {
+  onComputeBlocks?: () => void;
+  onComputeMetrics?: () => void;
+}) {
+  let prevCalMode: DriftyCalendarMode | null = null;
+  let prevSlots: readonly (DayOverview | undefined)[] | null = null;
+  let prevFilterOpts: {
+    selectedProjectId: string | null;
+    searchQuery: string;
+    activeGroups: ReadonlySet<ProductivityGroup>;
+  } | null = null;
+  let prevColorMode: DriftyColorMode | null = null;
+  let cachedBlocks: DriftyMatrixBlock[][] = [];
+  let cachedWeekMetrics: ReturnType<typeof computeCalendarMetrics> | null = null;
+
+  return {
+    select(opts: {
+      calMode: DriftyCalendarMode;
+      weekDayQueries: ReadonlyArray<{ data?: DayOverview }>;
+      filterOpts: {
+        selectedProjectId: string | null;
+        searchQuery: string;
+        activeGroups: ReadonlySet<ProductivityGroup>;
+      };
+      colorMode: DriftyColorMode;
+      dayData: DayOverview | undefined;
+      filteredSessions: SrSessionItem[];
+      strips: ReturnType<typeof buildAlignedActivityStrips>;
+    }) {
+      const slots: readonly (DayOverview | undefined)[] = [
+        opts.weekDayQueries[0]?.data,
+        opts.weekDayQueries[1]?.data,
+        opts.weekDayQueries[2]?.data,
+        opts.weekDayQueries[3]?.data,
+        opts.weekDayQueries[4]?.data,
+        opts.weekDayQueries[5]?.data,
+        opts.weekDayQueries[6]?.data,
+      ];
+      const sameWeekInputs =
+        prevCalMode === opts.calMode &&
+        prevFilterOpts === opts.filterOpts &&
+        prevColorMode === opts.colorMode &&
+        prevSlots !== null &&
+        slots.every((d, i) => d === prevSlots![i]);
+
+      if (opts.calMode !== 'week') {
+        prevCalMode = opts.calMode;
+        prevSlots = slots;
+        prevFilterOpts = opts.filterOpts;
+        prevColorMode = opts.colorMode;
+        cachedBlocks = [];
+        cachedWeekMetrics = null;
+        return {
+          weekDayBlocks: cachedBlocks,
+          inspectorMetrics: computeCalendarMetrics(opts.dayData, opts.filteredSessions, opts.strips),
+        };
+      }
+
+      if (!sameWeekInputs || cachedWeekMetrics === null) {
+        hooks?.onComputeBlocks?.();
+        cachedBlocks = computeWeekCalendarBlocks(slots, opts.filterOpts, opts.colorMode);
+        hooks?.onComputeMetrics?.();
+        cachedWeekMetrics = computeWeekInspectorMetrics(slots, opts.filterOpts, opts.colorMode);
+        prevCalMode = opts.calMode;
+        prevSlots = slots;
+        prevFilterOpts = opts.filterOpts;
+        prevColorMode = opts.colorMode;
+      }
+
+      return {
+        weekDayBlocks: cachedBlocks,
+        inspectorMetrics: cachedWeekMetrics,
+      };
+    },
+  };
+}
+
+/** 生产 hook：共享 `createWeekCalendarSelector` 对 7 天独立 data 槽位的稳定记忆化，确保悬停重渲染 0 重算（B9 / P3-02）。 */
+export function useWeekCalendarDerived(opts: {
+  calMode: DriftyCalendarMode;
+  weekDayQueries: ReadonlyArray<{ data?: DayOverview }>;
+  filterOpts: {
+    selectedProjectId: string | null;
+    searchQuery: string;
+    activeGroups: ReadonlySet<ProductivityGroup>;
+  };
+  colorMode: DriftyColorMode;
+  dayData: DayOverview | undefined;
+  filteredSessions: SrSessionItem[];
+  strips: ReturnType<typeof buildAlignedActivityStrips>;
+}) {
+  const selectorRef = useRef(createWeekCalendarSelector());
+  return selectorRef.current.select(opts);
+}
+
 export function DriftyCalendarPage({
   onSelectApp,
 }: {
@@ -113,7 +274,56 @@ export function DriftyCalendarPage({
   const [shareOpen, setShareOpen] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; session: SrSessionItem } | null>(null);
 
+  // 悬浮卡冷启动意图延迟 + 热窗口无延迟切滑（Emil Tooltip 节奏：防路过误闪、邻块瞬切）
+  const [hoverTipReady, setHoverTipReady] = useState(false);
+  const [hoverTipWarm, setHoverTipWarm] = useState(false);
+  const hoverTimerRef = useRef<number | null>(null);
+  const lastHoverShownAtRef = useRef<number>(0);
+
+  const hasHoverTarget = Boolean(hoveredBlock || (hoveredCard && !selectedCard));
+  useEffect(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    if (!hasHoverTarget) {
+      if (hoverTipReady) lastHoverShownAtRef.current = performance.now();
+      setHoverTipReady(false);
+      setHoverTipWarm(false);
+      return;
+    }
+    const isWarm = hoverTipReady || performance.now() - lastHoverShownAtRef.current < 320;
+    if (isWarm) {
+      setHoverTipWarm(true);
+      setHoverTipReady(true);
+      return;
+    }
+    setHoverTipWarm(false);
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      setHoverTipReady(true);
+    }, 140);
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+    };
+  }, [hasHoverTarget, hoverTipReady]);
+
+  // 可打断 CSS transition 浮层保活（替代一次性 keyframes）
+  const cardPopPresence = useFluidPresence(Boolean(selectedCard), 130);
+  const lastSelectedCardRef = useRef(selectedCard);
+  if (selectedCard) lastSelectedCardRef.current = selectedCard;
+  const shownSelectedCard = selectedCard ?? lastSelectedCardRef.current;
+
+  const ctxMenuPresence = useFluidPresence(Boolean(ctxMenu), 120);
+  const lastCtxMenuRef = useRef(ctxMenu);
+  if (ctxMenu) lastCtxMenuRef.current = ctxMenu;
+  const shownCtxMenu = ctxMenu ?? lastCtxMenuRef.current;
+
   const matrixScrollRef = useRef<HTMLDivElement | null>(null);
+  const shareDialogRef = useRef<HTMLDivElement | null>(null);
   const [scrollViewportH, setScrollViewportH] = useState<number>(0);
   const positionedKeyRef = useRef<string | null>(null);
   const prevRowHeightRef = useRef<number>(0);
@@ -121,16 +331,32 @@ export function DriftyCalendarPage({
 
   useRecedeBackdrop(shareOpen);
 
+  // Esc 仅关闭当前最上层弹层，且在已有更上层对话框/菜单时先行让位（Important 6 / I13）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (shareOpen) setShareOpen(false);
-        if (selectedCard) setSelectedCard(null);
-        if (ctxMenu) setCtxMenu(null);
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[data-radix-popper-content-wrapper]')) return;
+      const dialogs = document.querySelectorAll('[role="dialog"]');
+      const topDialog = dialogs.length > 0 ? dialogs[dialogs.length - 1] : null;
+      if (ctxMenu) {
+        if (topDialog) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setCtxMenu(null);
+      } else if (shareOpen) {
+        if (topDialog && topDialog !== shareDialogRef.current) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setShareOpen(false);
+      } else if (selectedCard) {
+        if (topDialog) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setSelectedCard(null);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [shareOpen, selectedCard, ctxMenu]);
 
   // 切换日期/模式时收起旧的卡片详情浮层
@@ -185,23 +411,20 @@ export function DriftyCalendarPage({
     })),
   });
 
-  // 搜索与顶部三态滤镜共同作用
-  const filteredSessions = useMemo(() => {
-    const raw = dayData?.sessions ?? [];
-    const q = st.searchQuery.trim().toLowerCase();
-    return raw.filter((s) => {
-      if (s.stage === 'away') return false;
-      if (st.selectedProjectId && s.projectId !== st.selectedProjectId) return false;
-      const grp = productivityGroupOf(s.stage);
-      if (!activeGroups.has(grp)) return false;
-      if (!q) return true;
-      return (
-        s.appName.toLowerCase().includes(q) ||
-        s.subwindowName.toLowerCase().includes(q) ||
-        (s.domain ?? '').toLowerCase().includes(q)
-      );
-    });
-  }, [dayData?.sessions, st.searchQuery, st.selectedProjectId, activeGroups]);
+  // 搜索、项目筛选与顶部三态滤镜共同作用（日/周视图口径一致，P2-10）
+  const filterOpts = useMemo(
+    () => ({
+      selectedProjectId: st.selectedProjectId,
+      searchQuery: st.searchQuery,
+      activeGroups,
+    }),
+    [st.selectedProjectId, st.searchQuery, activeGroups],
+  );
+
+  const filteredSessions = useMemo(
+    () => filterCalendarSessions(dayData?.sessions ?? [], filterOpts),
+    [dayData?.sessions, filterOpts],
+  );
 
   const dayStartMs = dayData?.dayStartMs ?? 0;
   const blocks = useMemo(
@@ -226,43 +449,26 @@ export function DriftyCalendarPage({
     [blocks, hourScope, isToday, nowHour],
   );
 
-  // 周视图切片与共享可见小时窗口
-  const weekDayBlocks = useMemo(() => {
-    if (calMode !== 'week') return [] as DriftyMatrixBlock[][];
-    return weekDays.map((_, idx) => {
-      const q = weekDayQueries[idx]?.data;
-      if (!q) return [];
-      const filt = q.sessions.filter(
-        (s) => s.stage !== 'away' && activeGroups.has(productivityGroupOf(s.stage)),
-      );
-      return sliceSessionsIntoHourRows(filt, q.dayStartMs, colorMode);
-    });
-  }, [calMode, weekDays, weekDayQueries, activeGroups, colorMode]);
+  // 仅当 7 天的实际 data 引用发生变化时才触发周视图时间块与右侧明细重算，悬停重渲染 0 重算（B9 / P3-02）
+  const { weekDayBlocks, inspectorMetrics } = useWeekCalendarDerived({
+    calMode,
+    weekDayQueries,
+    filterOpts,
+    colorMode,
+    dayData,
+    filteredSessions,
+    strips,
+  });
+
+  const nowHoursVal = nowDate.getHours();
+  const nowMinsVal = nowDate.getMinutes();
 
   const weekVisibleHours = useMemo(() => {
     if (calMode !== 'week') return visibleHours;
     const flat = weekDayBlocks.flat();
     const weekHasToday = weekDays.includes(todayKey);
-    return computeVisibleHourRange(flat, hourScope, weekHasToday, nowDate.getHours(), 8);
-  }, [calMode, weekDayBlocks, hourScope, weekDays, todayKey, visibleHours]);
-
-  // 周模式合并汇总指标，使右侧「明细」在日/周模式都准确联动
-  const inspectorMetrics = useMemo(() => {
-    if (calMode === 'week') {
-      const allWeekSessions: SrSessionItem[] = [];
-      const allWeekStrips = [];
-      for (const q of weekDayQueries) {
-        if (!q.data) continue;
-        const filt = q.data.sessions.filter(
-          (s) => s.stage !== 'away' && activeGroups.has(productivityGroupOf(s.stage)),
-        );
-        allWeekSessions.push(...filt);
-        allWeekStrips.push(...buildAlignedActivityStrips(filt, q.data.dayStartMs, colorMode));
-      }
-      return computeCalendarMetrics(undefined, allWeekSessions, allWeekStrips);
-    }
-    return computeCalendarMetrics(dayData, filteredSessions, strips);
-  }, [calMode, weekDayQueries, activeGroups, colorMode, dayData, filteredSessions, strips]);
+    return computeVisibleHourRange(flat, hourScope, weekHasToday, nowHoursVal, 8);
+  }, [calMode, weekDayBlocks, hourScope, weekDays, todayKey, visibleHours, nowHoursVal]);
 
   // 移植自 Drifty FlowChartScrollArea.tsx：量测滚动视口实际像素高度以自动铺满屏幕
   useLayoutEffect(() => {
@@ -318,7 +524,7 @@ export function DriftyCalendarPage({
       let targetHours = Math.max(0, firstHour - visibleHours.startHour);
       if (isToday && nowHour >= 0) {
         const visibleSpanHours = (el.clientHeight || 520) / rowHeight;
-        const nowRel = nowHour + nowDate.getMinutes() / 60 - visibleHours.startHour;
+        const nowRel = nowHour + nowMinsVal / 60 - visibleHours.startHour;
         targetHours = Math.max(targetHours, nowRel + 0.5 - visibleSpanHours);
       }
       viewedOffsetHoursRef.current = Math.max(0, targetHours);
@@ -326,7 +532,7 @@ export function DriftyCalendarPage({
     }
     positionedKeyRef.current = posKey;
     prevRowHeightRef.current = rowHeight;
-  }, [st.dayKey, calMode, hourScope, visibleHours.startHour, blocks, isToday, nowHour, rowHeight]);
+  }, [st.dayKey, calMode, hourScope, visibleHours.startHour, blocks, isToday, nowHour, nowMinsVal, rowHeight]);
 
   // 移植自 Drifty yourDayLaneNotes.tsx：比例锚定 + 借位 + 连续短卡合并布局
   const placedCards = useMemo(
@@ -405,7 +611,9 @@ export function DriftyCalendarPage({
     if (calMode === 'week') {
       const [, m1, d1] = weekDays[0]!.split('-').map(Number);
       const [, m2, d2] = weekDays[6]!.split('-').map(Number);
-      return isZh ? `${m1}月${d1}日 – ${m2}月${d2}日` : `${m1}/${d1} – ${m2}/${d2}`;
+      return isZh
+        ? `自然周 · ${m1}月${d1}日 – ${m2}月${d2}日`
+        : `Calendar week · ${m1}/${d1} – ${m2}/${d2}`;
     }
     return dt.toLocaleDateString(i18n.language, { month: 'short', day: 'numeric', weekday: 'short' });
   }, [st.dayKey, calMode, weekDays, i18n.language, isZh]);
@@ -792,6 +1000,18 @@ export function DriftyCalendarPage({
                           </span>
 
                           <span className="st-drifty__card-right">
+                            {strip.primarySession.source === 'manual' && (
+                              <span
+                                className="st-manual-src-pill is-xs"
+                                title={
+                                  isZh
+                                    ? `来源：手动补充（分类：${formatManualCategoryLabel(strip.primarySession.manualTag, strip.primarySession.stage, true)}）`
+                                    : 'Source: Manual'
+                                }
+                              >
+                                {isZh ? '手动' : 'Manual'}
+                              </span>
+                            )}
                             {card.foldedCount > 0 && (
                               <span className="st-drifty__card-more cn-numeric">
                                 +{card.foldedCount}
@@ -1182,12 +1402,14 @@ export function DriftyCalendarPage({
         </aside>
       )}
 
-      {/* 悬浮矩阵块详情浮卡（Portal 到 body，避免被裁剪） */}
-      {hoveredBlock &&
+      {/* 悬浮矩阵块详情浮卡（Portal 到 body，冷启动 140ms 意图延迟 + 热窗口瞬切） */}
+      {hoverTipReady &&
+        hoveredBlock &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
             className="st-drifty__tooltip"
+            data-instant={hoverTipWarm ? 'true' : undefined}
             style={{
               left: Math.min(hoveredBlock.x + 14, window.innerWidth - 268),
               top: Math.max(12, hoveredBlock.y - 76),
@@ -1217,12 +1439,14 @@ export function DriftyCalendarPage({
         )}
 
       {/* 悬浮活动卡片摘要浮卡（含折叠短活动时自动展示细项） */}
-      {hoveredCard &&
+      {hoverTipReady &&
+        hoveredCard &&
         !selectedCard &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
             className="st-drifty__tooltip"
+            data-instant={hoverTipWarm ? 'true' : undefined}
             style={{
               left: Math.max(12, Math.min(hoveredCard.x - 270, window.innerWidth - 278)),
               top: Math.max(12, Math.min(hoveredCard.y - 24, window.innerHeight - 190)),
@@ -1265,177 +1489,270 @@ export function DriftyCalendarPage({
           document.body,
         )}
 
-      {/* 点击活动卡片弹出的详情浮卡（Portal 到 body，支持查看折叠细项、一键改分期、直达应用详情） */}
-      {selectedCard &&
+      {/* 点击活动卡片弹出的详情浮卡（Portal 到 body，动态锚点原点 + 可打断 CSS transition） */}
+      {cardPopPresence.mounted &&
+        shownSelectedCard &&
         typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            className="st-drifty__popover cn-glass-thick"
-            style={{
-              left: Math.max(14, Math.min(selectedCard.x - 304, window.innerWidth - 314)),
-              top: Math.max(14, Math.min(selectedCard.y, window.innerHeight - 310)),
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="st-drifty__pop-head">
-              <span
-                className="st-drifty__card-ico"
-                style={{
-                  width: 22,
-                  height: 22,
-                  borderRadius: 6,
-                  background: assetUrl(selectedCard.card.strip.iconRelPath)
-                    ? undefined
-                    : selectedCard.card.strip.appColor ||
-                      fallbackColorForName(selectedCard.card.strip.title),
-                  color: '#fff',
-                }}
-              >
-                {assetUrl(selectedCard.card.strip.iconRelPath) ? (
-                  <img src={assetUrl(selectedCard.card.strip.iconRelPath)!} alt="" decoding="async" />
-                ) : (
-                  <span>{selectedCard.card.strip.title.slice(0, 1).toUpperCase()}</span>
-                )}
-              </span>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="cn-truncate st-sensitive" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--st-ink)' }}>
-                  {selectedCard.card.strip.title}
+        (() => {
+          const popLeft = Math.max(14, Math.min(shownSelectedCard.x - 304, window.innerWidth - 314));
+          const popTop = Math.max(14, Math.min(shownSelectedCard.y, window.innerHeight - 310));
+          const originX = shownSelectedCard.x < popLeft + 146 ? 'left' : 'right';
+          const originY = `${Math.max(12, Math.min(240, Math.round(shownSelectedCard.y - popTop + 16)))}px`;
+          return createPortal(
+            <div
+              className="st-drifty__popover cn-glass-thick"
+              data-state={cardPopPresence.state}
+              style={{
+                left: popLeft,
+                top: popTop,
+                transformOrigin: `${originX} ${originY}`,
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="st-drifty__pop-head">
+                <span
+                  className="st-drifty__card-ico"
+                  style={{
+                    width: 22,
+                    height: 22,
+                    borderRadius: 6,
+                    background: assetUrl(shownSelectedCard.card.strip.iconRelPath)
+                      ? undefined
+                      : shownSelectedCard.card.strip.appColor ||
+                        fallbackColorForName(shownSelectedCard.card.strip.title),
+                    color: '#fff',
+                  }}
+                >
+                  {assetUrl(shownSelectedCard.card.strip.iconRelPath) ? (
+                    <img src={assetUrl(shownSelectedCard.card.strip.iconRelPath)!} alt="" decoding="async" />
+                  ) : (
+                    <span>{shownSelectedCard.card.strip.title.slice(0, 1).toUpperCase()}</span>
+                  )}
+                </span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="cn-truncate st-sensitive" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--st-ink)' }}>
+                    {shownSelectedCard.card.strip.title}
+                  </div>
+                  <div className="cn-numeric" style={{ fontSize: 11, color: 'var(--st-ink-3)' }}>
+                    {formatClock(shownSelectedCard.card.strips[0]!.startMs)} –{' '}
+                    {formatClock(shownSelectedCard.card.strips[shownSelectedCard.card.strips.length - 1]!.endMs)} ·{' '}
+                    {formatDurationLong(shownSelectedCard.card.totalDurationMs, i18n.language)}
+                  </div>
                 </div>
-                <div className="cn-numeric" style={{ fontSize: 11, color: 'var(--st-ink-3)' }}>
-                  {formatClock(selectedCard.card.strips[0]!.startMs)} –{' '}
-                  {formatClock(selectedCard.card.strips[selectedCard.card.strips.length - 1]!.endMs)} ·{' '}
-                  {formatDurationLong(selectedCard.card.totalDurationMs, i18n.language)}
-                </div>
+                <button
+                  type="button"
+                  className="st-icon-btn"
+                  style={{ width: 22, height: 22 }}
+                  aria-label={t('common.close')}
+                  onClick={() => setSelectedCard(null)}
+                >
+                  <X size={13} />
+                </button>
               </div>
-              <button
-                type="button"
-                className="st-icon-btn"
-                style={{ width: 22, height: 22 }}
-                aria-label={t('common.close')}
-                onClick={() => setSelectedCard(null)}
-              >
-                <X size={13} />
-              </button>
-            </div>
 
-            {selectedCard.card.subItems.length > 1 && (
+              {shownSelectedCard.card.subItems.length > 1 && (
+                <div className="st-drifty__pop-sec">
+                  <div className="st-drifty__pop-label">
+                    {isZh
+                      ? `合并的活动明细 (${shownSelectedCard.card.subItems.length})`
+                      : `Included activities (${shownSelectedCard.card.subItems.length})`}
+                  </div>
+                  <div className="st-drifty__pop-subs">
+                    {shownSelectedCard.card.subItems.map((sub) => {
+                      const subIcon = assetUrl(sub.iconRelPath);
+                      return (
+                        <div key={sub.key} className="st-drifty__pop-sub-row">
+                          <span
+                            className="st-drifty__card-ico"
+                            style={{
+                              width: 16,
+                              height: 16,
+                              borderRadius: 4,
+                              background: subIcon
+                                ? undefined
+                                : sub.appColor || fallbackColorForName(sub.title),
+                              color: '#fff',
+                            }}
+                          >
+                            {subIcon ? (
+                              <img src={subIcon} alt="" decoding="async" />
+                            ) : (
+                              <span>{sub.title.slice(0, 1).toUpperCase()}</span>
+                            )}
+                          </span>
+                          <span className="cn-truncate st-sensitive" style={{ flex: 1 }}>
+                            {sub.title}
+                          </span>
+                          <strong className="cn-numeric">
+                            {formatDurationLong(sub.durationMs, i18n.language)}
+                          </strong>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="st-drifty__pop-sec">
                 <div className="st-drifty__pop-label">
-                  {isZh
-                    ? `合并的活动明细 (${selectedCard.card.subItems.length})`
-                    : `Included activities (${selectedCard.card.subItems.length})`}
+                  {isZh ? '归类并保存规则' : 'Classify & save rule'}
                 </div>
-                <div className="st-drifty__pop-subs">
-                  {selectedCard.card.subItems.map((sub) => {
-                    const subIcon = assetUrl(sub.iconRelPath);
+                <div className="st-drifty__pop-stages">
+                  {(['flow', 'create', 'browse', 'distract'] as ScreenStage[]).map((sg) => {
+                    const isCurrent = shownSelectedCard.card.strip.primarySession.stage === sg;
                     return (
-                      <div key={sub.key} className="st-drifty__pop-sub-row">
-                        <span
-                          className="st-drifty__card-ico"
-                          style={{
-                            width: 16,
-                            height: 16,
-                            borderRadius: 4,
-                            background: subIcon
-                              ? undefined
-                              : sub.appColor || fallbackColorForName(sub.title),
-                            color: '#fff',
-                          }}
-                        >
-                          {subIcon ? (
-                            <img src={subIcon} alt="" decoding="async" />
-                          ) : (
-                            <span>{sub.title.slice(0, 1).toUpperCase()}</span>
-                          )}
-                        </span>
-                        <span className="cn-truncate st-sensitive" style={{ flex: 1 }}>
-                          {sub.title}
-                        </span>
-                        <strong className="cn-numeric">
-                          {formatDurationLong(sub.durationMs, i18n.language)}
-                        </strong>
-                      </div>
+                      <button
+                        key={sg}
+                        type="button"
+                        className={`st-drifty__pop-stage${isCurrent ? ' is-cur' : ''}`}
+                        onClick={() =>
+                          void classifyAndSaveRule(shownSelectedCard.card.strip.primarySession, sg)
+                        }
+                      >
+                        <span className="st-legend-dot" style={{ background: stageColorVar(sg) }} />
+                        <span>{t(`screenTime.stages.${sg}`)}</span>
+                      </button>
                     );
                   })}
                 </div>
               </div>
-            )}
 
-            <div className="st-drifty__pop-sec">
-              <div className="st-drifty__pop-label">
-                {isZh ? '归类并保存规则' : 'Classify & save rule'}
-              </div>
-              <div className="st-drifty__pop-stages">
-                {(['flow', 'create', 'browse', 'distract'] as ScreenStage[]).map((sg) => {
-                  const isCurrent = selectedCard.card.strip.primarySession.stage === sg;
-                  return (
-                    <button
-                      key={sg}
-                      type="button"
-                      className={`st-drifty__pop-stage${isCurrent ? ' is-cur' : ''}`}
-                      onClick={() =>
-                        void classifyAndSaveRule(selectedCard.card.strip.primarySession, sg)
+              {shownSelectedCard.card.strip.primarySession.source === 'manual' && (
+                <div className="st-drifty__pop-foot" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <span className="st-manual-src-pill">
+                    {isZh ? '来源：手动' : 'Manual'}
+                  </span>
+                  <span style={{ fontSize: 11.5, color: 'var(--st-text-2)', flex: 1 }}>
+                    {formatManualCategoryLabel(
+                      shownSelectedCard.card.strip.primarySession.manualTag,
+                      shownSelectedCard.card.strip.primarySession.stage,
+                      isZh,
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="st-pill-btn"
+                    style={{ height: 26, fontSize: 11.5 }}
+                    onClick={() => {
+                      const target = shownSelectedCard.card.strip.primarySession;
+                      setSelectedCard(null);
+                      st.openManualEdit(target);
+                    }}
+                  >
+                    {isZh ? '编辑' : 'Edit'}
+                  </button>
+                  <button
+                    type="button"
+                    className="st-pill-btn"
+                    style={{ height: 26, fontSize: 11.5, color: 'var(--cn-danger, #ff3b30)' }}
+                    onClick={async () => {
+                      try {
+                        await screenRecord.deleteManualSessions([shownSelectedCard.card.strip.primarySession.id]);
+                        setSelectedCard(null);
+                        notify.success(isZh ? '已删除该手动记录' : 'Manual entry deleted');
+                      } catch (err) {
+                        notify.error(err);
                       }
-                    >
-                      <span className="st-legend-dot" style={{ background: stageColorVar(sg) }} />
-                      <span>{t(`screenTime.stages.${sg}`)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                    }}
+                  >
+                    {isZh ? '删除' : 'Delete'}
+                  </button>
+                </div>
+              )}
 
-            {onSelectApp && selectedCard.card.strip.primarySession.appId !== null && (
-              <div className="st-drifty__pop-foot">
-                <button
-                  type="button"
-                  className="st-pill-btn"
-                  style={{ width: '100%', justifyContent: 'center', height: 28, fontSize: 11.5 }}
-                  onClick={() => {
-                    const appId = selectedCard.card.strip.primarySession.appId;
-                    setSelectedCard(null);
-                    if (appId !== null) onSelectApp(appId);
-                  }}
-                >
-                  <span>{isZh ? '查看应用详情' : 'View App Details'}</span>
-                  <ArrowUpRight size={13} />
-                </button>
-              </div>
-            )}
-          </div>,
-          document.body,
-        )}
+              {onSelectApp && shownSelectedCard.card.strip.primarySession.appId !== null && (
+                <div className="st-drifty__pop-foot">
+                  <button
+                    type="button"
+                    className="st-pill-btn"
+                    style={{ width: '100%', justifyContent: 'center', height: 28, fontSize: 11.5 }}
+                    onClick={() => {
+                      const appId = shownSelectedCard.card.strip.primarySession.appId;
+                      setSelectedCard(null);
+                      if (appId !== null) onSelectApp(appId);
+                    }}
+                  >
+                    <span>{isZh ? '查看应用详情' : 'View App Details'}</span>
+                    <ArrowUpRight size={13} />
+                  </button>
+                </div>
+              )}
+            </div>,
+            document.body,
+          );
+        })()}
 
-      {/* 右键「归类并建规则」菜单（Portal 到 body，沿用 .st-ctx-menu 规范样式） */}
-      {ctxMenu &&
+      {/* 右键「归类并建规则」菜单（Portal 到 body，动态翻转原点 + 可打断 CSS transition） */}
+      {ctxMenuPresence.mounted &&
+        shownCtxMenu &&
         typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            className="st-ctx-menu cn-glass-thick"
-            style={{
-              left: Math.min(ctxMenu.x, window.innerWidth - 210),
-              top: Math.min(ctxMenu.y, window.innerHeight - 190),
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="st-ctx-menu__title">
-              {isZh ? '归类并建规则' : 'Classify & save rule'}
-            </div>
-            {(['flow', 'create', 'browse', 'distract'] as ScreenStage[]).map((sg) => (
-              <button
-                key={sg}
-                type="button"
-                className="st-nav-item"
-                style={{ height: 28, fontSize: 12 }}
-                onClick={() => void classifyAndSaveRule(ctxMenu.session, sg)}
-              >
-                <span className="st-legend-dot" style={{ background: stageColorVar(sg) }} />
-                <span>{t(`screenTime.stages.${sg}`)}</span>
-              </button>
-            ))}
-          </div>,
-          document.body,
-        )}
+        (() => {
+          const flipX = shownCtxMenu.x + 210 > window.innerWidth;
+          const flipY = shownCtxMenu.y + 190 > window.innerHeight;
+          const menuLeft = flipX ? Math.max(8, shownCtxMenu.x - 210) : shownCtxMenu.x;
+          const menuTop = flipY ? Math.max(8, shownCtxMenu.y - 190) : shownCtxMenu.y;
+          return createPortal(
+            <div
+              className="st-ctx-menu cn-glass-thick"
+              data-state={ctxMenuPresence.state}
+              style={{
+                left: menuLeft,
+                top: menuTop,
+                transformOrigin: `${flipY ? 'bottom' : 'top'} ${flipX ? 'right' : 'left'}`,
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="st-ctx-menu__title">
+                {isZh ? '归类并建规则' : 'Classify & save rule'}
+              </div>
+              {(['flow', 'create', 'browse', 'distract'] as ScreenStage[]).map((sg) => (
+                <button
+                  key={sg}
+                  type="button"
+                  className="st-nav-item"
+                  style={{ height: 28, fontSize: 12 }}
+                  onClick={() => void classifyAndSaveRule(shownCtxMenu.session, sg)}
+                >
+                  <span className="st-legend-dot" style={{ background: stageColorVar(sg) }} />
+                  <span>{t(`screenTime.stages.${sg}`)}</span>
+                </button>
+              ))}
+              {shownCtxMenu.session.source === 'manual' && (
+                <>
+                  <button
+                    type="button"
+                    className="st-nav-item"
+                    style={{ height: 28, fontSize: 12, marginTop: 4 }}
+                    onClick={() => {
+                      const target = shownCtxMenu.session;
+                      setCtxMenu(null);
+                      st.openManualEdit(target);
+                    }}
+                  >
+                    <span>{isZh ? '编辑这条手动记录' : 'Edit manual entry'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="st-nav-item"
+                    style={{ height: 28, fontSize: 12, color: 'var(--cn-danger, #ff3b30)' }}
+                    onClick={async () => {
+                      try {
+                        await screenRecord.deleteManualSessions([shownCtxMenu.session.id]);
+                        setCtxMenu(null);
+                        notify.success(isZh ? '已删除该手动记录' : 'Manual entry deleted');
+                      } catch (err) {
+                        notify.error(err);
+                      }
+                    }}
+                  >
+                    <span>{isZh ? '删除这条手动补充' : 'Delete manual entry'}</span>
+                  </button>
+                </>
+              )}
+            </div>,
+            document.body,
+          );
+        })()}
 
       {/* 分享战报弹窗（Portal 到 body，避免被 .cn-recede-root 退场模糊） */}
       {shareOpen &&
@@ -1443,6 +1760,7 @@ export function DriftyCalendarPage({
         createPortal(
           <div className="st-modal-backdrop" onClick={() => setShareOpen(false)}>
             <div
+              ref={shareDialogRef}
               className="st-modal"
               role="dialog"
               aria-modal="true"

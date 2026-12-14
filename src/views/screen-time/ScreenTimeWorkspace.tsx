@@ -5,6 +5,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
+import { useFluidPresence } from '@/lib/fluidSpring';
+import { screenRecord } from '@/lib/ipc';
 import type { SrFrameItem } from '@/lib/types';
 
 import { ActivitiesWorkspace } from './activities/ActivitiesWorkspace';
@@ -26,6 +28,7 @@ import { ScreenTimeToolbar } from './ScreenTimeToolbar';
 import { ScreenTimeSettingsWorkspace } from './settings/ScreenTimeSettingsWorkspace';
 import { StorageWorkspace } from './storage/StorageWorkspace';
 import { AppsWallTab } from './subpages/QuickSubpages';
+import { FramesTimelinePage } from './timeline/FramesTimelinePage';
 import { useScreenTime } from './useScreenTimeState';
 
 type DocWithVT = Document & {
@@ -42,11 +45,17 @@ export function ScreenTimeStage({
   const st = useScreenTime();
   const qc = useQueryClient();
   const [selectedAppId, setSelectedAppId] = useState<number | null>(null);
-  const [lightbox, setLightbox] = useState<{ frames: SrFrameItem[]; index: number } | null>(null);
-  const [recall, setRecall] = useState<{ open: boolean; mode: 'search' | 'ask'; query: string }>({
+  const lightboxSessionRef = useRef(0);
+  const [lightbox, setLightbox] = useState<{ frames: SrFrameItem[]; index: number; sessionKey: number } | null>(null);
+  const lightboxPresence = useFluidPresence(Boolean(lightbox), 160);
+  const lastLightboxRef = useRef<{ frames: SrFrameItem[]; index: number; sessionKey: number } | null>(null);
+  if (lightbox) lastLightboxRef.current = lightbox;
+  const shownLightbox = lightbox ?? lastLightboxRef.current;
+  const [recall, setRecall] = useState<{ open: boolean; mode: 'search' | 'ask'; query: string; instant: boolean }>({
     open: false,
     mode: 'search',
     query: '',
+    instant: false,
   });
   const [scrolled, setScrolled] = useState(false);
   const [windowInactive, setWindowInactive] = useState(() =>
@@ -97,6 +106,7 @@ export function ScreenTimeStage({
           open: !prev.open,
           mode: 'search',
           query: st.searchQuery,
+          instant: true,
         }));
         return;
       }
@@ -113,8 +123,7 @@ export function ScreenTimeStage({
 
       if (key === ',') {
         e.preventDefault();
-        st.setSelectedProjectId(null);
-        st.setTab('settings');
+        void screenRecord.openSettingsWindow('recording');
         return;
       }
 
@@ -190,12 +199,17 @@ export function ScreenTimeStage({
 
   const openLightbox = useCallback((frames: SrFrameItem[], index: number) => {
     if (frames.length === 0) return;
-    setLightbox({ frames, index: Math.max(0, Math.min(frames.length - 1, index)) });
+    lightboxSessionRef.current += 1;
+    setLightbox({
+      frames,
+      index: Math.max(0, Math.min(frames.length - 1, index)),
+      sessionKey: lightboxSessionRef.current,
+    });
   }, []);
 
   const openRecall = useCallback(
-    (mode: 'search' | 'ask', query?: string) => {
-      setRecall({ open: true, mode, query: query ?? st.searchQuery });
+    (mode: 'search' | 'ask', query?: string, instant = false) => {
+      setRecall({ open: true, mode, query: query ?? st.searchQuery, instant });
     },
     [st.searchQuery],
   );
@@ -213,7 +227,7 @@ export function ScreenTimeStage({
         forceShowSidebarBtn={forceShowSidebarBtn}
         inAppDetail={selectedAppId !== null}
         onExpandSidebar={onExpandSidebar}
-        onOpenRecall={(mode) => openRecall(mode)}
+        onOpenRecall={(mode, instant) => openRecall(mode, undefined, Boolean(instant))}
       />
 
       {isSystemTimeline ? (
@@ -239,8 +253,21 @@ export function ScreenTimeStage({
             {st.tab === 'overview' && st.period === 'week' && (
               <OverviewWeek onSelectApp={(id) => navigateAppDetail(id)} />
             )}
-            {st.tab === 'overview' && st.period === 'month' && <OverviewMonth />}
+            {st.tab === 'overview' && st.period === 'month' && (
+              <OverviewMonth onSelectApp={(id) => navigateAppDetail(id)} />
+            )}
 
+            {st.tab === 'timeline' && st.timelineView === 'frames' && (
+              <FramesTimelinePage
+                onOpenLightbox={openLightbox}
+                onAskHour={(dk, hour) => {
+                  const h0 = String(hour).padStart(2, '0');
+                  const h1 = String((hour + 1) % 24).padStart(2, '0');
+                  st.setDayKey(dk);
+                  openRecall('ask', `${dk} ${h0}:00-${h1}:00 我主要做了什么？`, false);
+                }}
+              />
+            )}
             {st.tab === 'timeline' && st.timelineView === 'calendar' && (
               <DriftyCalendarPage onSelectApp={(id) => navigateAppDetail(id)} />
             )}
@@ -266,7 +293,7 @@ export function ScreenTimeStage({
               <MomentsWorkspace
                 onOpenLightbox={openLightbox}
                 onAskSegment={(seg) => st.askAboutSegment(seg)}
-                onOpenAiSettings={() => st.navigate('ai-settings')}
+                onOpenAiSettings={() => void screenRecord.openSettingsWindow('ai')}
               />
             )}
             {st.tab === 'moments' && st.momentsView === 'life' && <LifeWorkspace />}
@@ -280,7 +307,7 @@ export function ScreenTimeStage({
                   st.setDayKey(seg.dayKey);
                   st.navigate('moments');
                 }}
-                onOpenAiSettings={() => st.navigate('ai-settings')}
+                onOpenAiSettings={() => void screenRecord.openSettingsWindow('ai')}
               />
             )}
             {st.tab === 'rules' && <RulesMemoryWorkspace />}
@@ -296,6 +323,7 @@ export function ScreenTimeStage({
         open={recall.open}
         initialMode={recall.mode}
         initialQuery={recall.query}
+        instant={recall.instant}
         onClose={() => setRecall((prev) => ({ ...prev, open: false }))}
         onSelectFrame={(frames, idx) => {
           setRecall((prev) => ({ ...prev, open: false }));
@@ -303,14 +331,21 @@ export function ScreenTimeStage({
         }}
       />
 
-      {lightbox && (
+      {lightboxPresence.mounted && shownLightbox && (
         <FrameLightbox
-          frames={lightbox.frames}
-          initialIndex={lightbox.index}
+          frames={shownLightbox.frames}
+          initialIndex={shownLightbox.index}
+          sessionKey={shownLightbox.sessionKey}
+          privacyBlur={st.privacyBlur}
+          presenceState={lightboxPresence.state}
           onClose={() => setLightbox(null)}
           onAskFrame={(frame) => {
             setLightbox(null);
             st.askAboutFrame(frame);
+          }}
+          onLocateInTimeline={(frame) => {
+            setLightbox(null);
+            st.locateFrameInTimeline(frame);
           }}
           onStarChanged={(frameId, starred) => {
             setLightbox((prev) =>
@@ -321,9 +356,23 @@ export function ScreenTimeStage({
                   }
                 : null,
             );
+            void qc.invalidateQueries({ queryKey: ['sr-day-frames'] });
             void qc.invalidateQueries({ queryKey: ['sr-app-detail'] });
             void qc.invalidateQueries({ queryKey: ['sr-storage-overview'] });
-            void qc.invalidateQueries({ queryKey: ['sr-moments'] });
+            void qc.invalidateQueries({ queryKey: ['sr-dynamics-day'] });
+            void qc.invalidateQueries({ queryKey: ['sr-favorites'] });
+          }}
+          onNoteChanged={(frameId, note) => {
+            setLightbox((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    frames: prev.frames.map((f) => (f.id === frameId ? { ...f, note } : f)),
+                  }
+                : null,
+            );
+            void qc.invalidateQueries({ queryKey: ['sr-day-frames'] });
+            void qc.invalidateQueries({ queryKey: ['sr-app-detail'] });
             void qc.invalidateQueries({ queryKey: ['sr-favorites'] });
           }}
           onDeleted={(frameId) => {
@@ -331,12 +380,13 @@ export function ScreenTimeStage({
               if (!prev) return null;
               const next = prev.frames.filter((f) => f.id !== frameId);
               if (next.length === 0) return null;
-              return { frames: next, index: Math.min(prev.index, next.length - 1) };
+              return { ...prev, frames: next, index: Math.min(prev.index, next.length - 1) };
             });
+            void qc.invalidateQueries({ queryKey: ['sr-day-frames'] });
             void qc.invalidateQueries({ queryKey: ['sr-app-detail'] });
             void qc.invalidateQueries({ queryKey: ['sr-storage-overview'] });
             void qc.invalidateQueries({ queryKey: ['sr-day'] });
-            void qc.invalidateQueries({ queryKey: ['sr-moments'] });
+            void qc.invalidateQueries({ queryKey: ['sr-dynamics-day'] });
             void qc.invalidateQueries({ queryKey: ['sr-favorites'] });
           }}
         />

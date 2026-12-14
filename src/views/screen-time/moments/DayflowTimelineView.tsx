@@ -117,16 +117,20 @@ function computeBlockMetrics(
 export function DayflowTimelineView({
   dayKey,
   segments,
+  selectedSegmentId = null,
   aiReady,
   isZh,
+  onOpenDrawer,
   onSummarizeSegment,
   onAskSegment,
   onOpenLightbox,
 }: {
   dayKey: string;
   segments: DynamicsSegmentRow[];
+  selectedSegmentId?: number | null;
   aiReady: boolean;
   isZh: boolean;
+  onOpenDrawer?: (seg: DynamicsSegmentRow) => void;
   onSummarizeSegment: (seg: DynamicsSegmentRow) => void;
   onAskSegment?: (seg: SrAiSegmentRef) => void;
   onOpenLightbox?: (frames: SrFrameItem[], index: number) => void;
@@ -309,6 +313,13 @@ export function DayflowTimelineView({
     return filtered[filtered.length - 1] ?? null;
   }, [filtered, selectedId]);
 
+  // 响应顶部 24h 分段活动条的跨视图联动定位（P2-09）
+  useEffect(() => {
+    if (selectedSegmentId == null) return;
+    setCatFilter('all');
+    setSelectedId(`seg-${selectedSegmentId}`);
+  }, [selectedSegmentId]);
+
   useEffect(() => {
     setFrameIdx(0);
     setPlaying(false);
@@ -381,7 +392,11 @@ export function DayflowTimelineView({
               const mins = Math.max(1, Math.round(blk.durationMs / 60_000));
               const cardH = Math.max(52, Math.min(138, Math.round(34 + mins * 1.45)));
               return (
-                <div key={blk.id} className="st-df-row">
+                <div
+                  key={blk.id}
+                  id={blk.segment ? `dy-row-${blk.segment.id}` : undefined}
+                  className="st-df-row"
+                >
                   <div className="st-df-axis">
                     <span className="st-df-axis__time cn-numeric">{formatClock(blk.startMs)}</span>
                     <span className={`st-df-axis__dot is-${blk.category}`} aria-hidden="true" />
@@ -432,7 +447,7 @@ export function DayflowTimelineView({
         {!activeBlock ? (
           <div className="st-empty" style={{ padding: '48px 16px' }}>
             <span className="st-empty__sub">
-              {isZh ? '点击左侧任意时间线卡片查看画面与复盘详情' : 'Select a timeline card to inspect'}
+              {isZh ? '选择左侧时段查看详情' : 'Select a block to view details'}
             </span>
           </div>
         ) : (
@@ -459,6 +474,16 @@ export function DayflowTimelineView({
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                {activeBlock.segment && onOpenDrawer && (
+                  <button
+                    type="button"
+                    className="st-pill-btn"
+                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                    onClick={() => onOpenDrawer(activeBlock.segment!)}
+                  >
+                    <span>{isZh ? '抽屉详情' : 'Drawer'}</span>
+                  </button>
+                )}
                 {activeBlock.segment && !activeBlock.isSummarized && aiReady && (
                   <button
                     type="button"
@@ -522,7 +547,7 @@ export function DayflowTimelineView({
                       className="st-df-media-btn"
                       style={{ marginLeft: 'auto' }}
                       onClick={() => onOpenLightbox(activeBlock.frames, frameIdx)}
-                      title={isZh ? '在 LUCI 瞬间浏览器中打开' : 'Open in Moment Viewer'}
+                      title={isZh ? '查看大图' : 'View full image'}
                     >
                       <Maximize2 size={11} />
                     </button>
@@ -532,13 +557,13 @@ export function DayflowTimelineView({
             ) : (
               <div className="st-df-insp__media is-empty">
                 <span className="st-df-insp__empty-app">{activeBlock.appName}</span>
-                <span>{isZh ? '该时段暂无视觉回溯帧（可在侧栏开启抓帧）' : 'No frames captured in this block'}</span>
+                <span>{isZh ? '该时段没有截屏画面' : 'No screenshots in this block'}</span>
               </div>
             )}
 
             {/* Dayflow SUMMARY 叙事复盘（时间、时长、百分比自动加粗） */}
             <div className="st-df-insp__summary">
-              <div className="st-df-insp__label">{isZh ? 'SUMMARY · 复盘摘要' : 'SUMMARY'}</div>
+              <div className="st-df-insp__label">{isZh ? '摘要' : 'SUMMARY'}</div>
               <p className="st-df-insp__prose st-sensitive">
                 {summarySpans.map((sp, i) =>
                   sp.bold ? <strong key={i}>{sp.text}</strong> : <Fragment key={i}>{sp.text}</Fragment>,

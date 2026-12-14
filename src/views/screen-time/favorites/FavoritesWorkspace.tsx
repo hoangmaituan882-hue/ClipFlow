@@ -2,7 +2,7 @@
 // 所有被星标的截图默认永不自动压缩与清理，可按应用/关键词筛选、直达纯大图预览或带图问 AI。
 
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Copy, FileText, Image as ImageIcon, Sparkles, Star } from 'lucide-react';
+import { Bot, Copy, FileText, FolderOpen, Image as ImageIcon, LocateFixed, Star } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -112,12 +112,17 @@ export function FavoritesWorkspace({
   const buildCardMenu = (frame: SrFrameItem, globalIdx: number): MenuItemSpec[] => {
     const items: MenuItemSpec[] = [
       {
-        label: isZh ? '速览大图' : 'Quick Look',
+        label: isZh ? '查看详情' : 'Open Detail',
         icon: ImageIcon,
         onSelect: () => onOpenLightbox(filtered, Math.max(0, globalIdx)),
       },
       {
-        label: isZh ? '复制画面原图' : 'Copy Image',
+        label: isZh ? '在时间线中定位' : 'Locate in Timeline',
+        icon: LocateFixed,
+        onSelect: () => st.locateFrameInTimeline(frame),
+      },
+      {
+        label: isZh ? '复制原图' : 'Copy Image',
         icon: Copy,
         onSelect: () => {
           void screenRecord
@@ -129,21 +134,28 @@ export function FavoritesWorkspace({
     ];
     if (frame.ocrText.trim()) {
       items.push({
-        label: isZh ? '复制画面文字' : 'Copy Recognized Text',
+        label: isZh ? '复制识别文字' : 'Copy Recognized Text',
         icon: FileText,
         onSelect: () => {
           void clipboard
             .copyText(frame.ocrText.trim())
-            .then(() => notify.success(isZh ? '已复制画面文字' : 'Text copied'))
+            .then(() => notify.success(isZh ? '已复制识别文字' : 'Text copied'))
             .catch(notify.error);
         },
       });
     }
-    items.push({
-      label: isZh ? '问 AI 此画面' : 'Ask AI About Frame',
-      icon: Sparkles,
-      onSelect: () => st.askAboutFrame(frame),
-    });
+    items.push(
+      {
+        label: isZh ? '打开所在文件夹' : 'Show in Folder',
+        icon: FolderOpen,
+        onSelect: () => void screenRecord.revealFrameInFolder(frame.id).catch(notify.error),
+      },
+      {
+        label: isZh ? '问 AI' : 'Ask AI',
+        icon: Bot,
+        onSelect: () => st.askAboutFrame(frame),
+      },
+    );
     items.push({ separator: true });
     items.push({
       label: isZh ? '取消收藏' : 'Remove Favorite',
@@ -253,14 +265,14 @@ export function FavoritesWorkspace({
                             <button
                               type="button"
                               className="st-fav-card__btn"
-                              title={isZh ? '问此帧' : 'Ask about this frame'}
-                              aria-label={isZh ? '问此帧' : 'Ask about this frame'}
+                              title={isZh ? '问 AI' : 'Ask AI'}
+                              aria-label={isZh ? '问 AI' : 'Ask AI'}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 st.askAboutFrame(frame);
                               }}
                             >
-                              <Sparkles size={13} strokeWidth={1.6} />
+                              <Bot size={13} strokeWidth={1.6} />
                             </button>
                             <button
                               type="button"
@@ -293,6 +305,11 @@ export function FavoritesWorkspace({
                         {frame.subwindowName && (
                           <div className="st-fav-card__sub cn-truncate st-sensitive">
                             {frame.subwindowName}
+                          </div>
+                        )}
+                        {frame.note?.trim() && (
+                          <div className="st-ft-card__note cn-truncate" style={{ margin: '0 10px 8px' }} title={frame.note}>
+                            {frame.note.trim()}
                           </div>
                         )}
                       </article>

@@ -81,7 +81,7 @@ export function RulesMemoryWorkspace() {
     }
   }, [memoryText]);
 
-  const projects = st.sidebarSummary?.projects ?? [];
+  const projects = useMemo(() => st.sidebarSummary?.projects ?? [], [st.sidebarSummary?.projects]);
   const projectMap = useMemo(() => {
     const m = new Map<string, { name: string; color: string }>();
     for (const p of projects) m.set(p.id, { name: p.name, color: p.color });
@@ -539,9 +539,9 @@ export function RulesMemoryWorkspace() {
         <section className="st-card">
           <div className="st-card__head">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Columns3 size={15} style={{ color: 'var(--st-flow)' }} />
+              <Columns3 size={15} style={{ color: 'var(--st-accent)' }} />
               <h3 className="st-card__title">
-                {isZh ? 'Drifty Miller 三列分类浏览器' : 'Miller 3-Column Classifier'}
+                {isZh ? '分类浏览' : 'Category Browser'}
               </h3>
             </div>
             <span className="st-card__meta cn-numeric">{apps.length}</span>

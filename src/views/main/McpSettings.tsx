@@ -51,6 +51,12 @@ export function McpSettingsGroup({ settings, set }: { settings: Settings; set: (
       <Row title={t('settings.mcp.allowWrite')} desc={t('settings.mcp.allowWriteDesc')}>
         <Switch checked={mcp.allowWrite} onChange={(v) => set((d) => void (d.mcp.allowWrite = v))} />
       </Row>
+      <Row title={t('settings.mcp.allowScreenMemory')} desc={t('settings.mcp.allowScreenMemoryDesc')}>
+        <Switch
+          checked={Boolean(mcp.allowScreenMemory)}
+          onChange={(v) => set((d) => void (d.mcp.allowScreenMemory = v))}
+        />
+      </Row>
       {mcp.enabled && s && (
         <>
           <Row title={t('settings.mcp.status')}>

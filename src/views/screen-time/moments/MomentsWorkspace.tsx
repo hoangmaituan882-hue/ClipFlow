@@ -23,10 +23,11 @@ import {
   Timer,
   Trash2,
 } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
+import { useFluidPresence } from '@/lib/fluidSpring';
 import { clipboard, screenRecord } from '@/lib/ipc';
 import { assetUrl } from '@/lib/platform';
 import { useSettings, useSettingsStore } from '@/lib/settings';
@@ -38,6 +39,7 @@ import type {
 } from '@/lib/types';
 import { AutoHeight, Segmented, Switch } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
+import { ThoughtMatrix } from '@/ui/ThoughtMatrix';
 
 import { fallbackColorForName } from '../format';
 import { useScreenTime } from '../useScreenTimeState';
@@ -194,10 +196,29 @@ const SegmentCard = memo(function SegmentCard({
             </div>
 
             {live ? (
-              <p className="st-dy-nar is-stream">
-                {narrative || (isZh ? '模型正在分析这段时间的截图与活动…' : 'Analyzing screenshots and activity…')}
-                <span className="st-dy-caret" aria-hidden="true" />
-              </p>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <ThoughtMatrix
+                  active
+                  size="sm"
+                  liveVerb={isZh ? '归纳中' : 'Summarizing'}
+                  statusText={
+                    live.title
+                      ? isZh
+                        ? `正在整理「${live.title}」…`
+                        : `Drafting "${live.title}"…`
+                      : isZh
+                        ? `正在分析 ${seg.frameCount} 帧截图与窗口活动…`
+                        : `Analyzing ${seg.frameCount} frames & activity…`
+                  }
+                  seed={`dy-seg-${seg.id}`}
+                />
+                {narrative && (
+                  <p className="st-dy-nar is-stream">
+                    {narrative}
+                    <span className="st-dy-caret" aria-hidden="true" />
+                  </p>
+                )}
+              </div>
             ) : (
               narrative && <p className="st-dy-nar st-sensitive">{narrative}</p>
             )}
@@ -545,6 +566,25 @@ function loadMomentsViewMode(): MomentsViewMode {
   }
 }
 
+/** 按日期过滤批次进度，防止某日后台归纳进度泄露到另一日期页面（P2-09）。 */
+export function filterDynamicsBatchForDay(
+  batch: DynamicsBatchStatus | null | undefined,
+  dayKey: string,
+): DynamicsBatchStatus | null {
+  if (!batch) return null;
+  if (batch.dayKey && batch.dayKey !== dayKey) return null;
+  return batch;
+}
+
+/** 根据当前视图模式统一抽屉数据源与上下条导航池，防止流视图残留筛选导致 Dayflow 抽屉无法打开（B5 / P2-09）。 */
+export function resolveDrawerPool(
+  viewMode: MomentsViewMode,
+  segments: readonly DynamicsSegmentRow[],
+  filtered: readonly DynamicsSegmentRow[],
+): readonly DynamicsSegmentRow[] {
+  return viewMode === 'dayflow' ? segments : filtered;
+}
+
 export function MomentsWorkspace({
   onOpenLightbox,
   onAskSegment,
@@ -560,11 +600,15 @@ export function MomentsWorkspace({
   const [viewMode, setViewMode] = useState<MomentsViewMode>(loadMomentsViewMode);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [collapsedIds, setCollapsedIds] = useState<Set<number>>(() => new Set());
-  const [allCollapsed, setAllCollapsed] = useState(false);
+  const [collapsedByDay, setCollapsedByDay] = useState<Record<string, Set<number>>>({});
+  const [allCollapsedByDay, setAllCollapsedByDay] = useState<Record<string, boolean>>({});
   const [activeHour, setActiveHour] = useState<number | null>(null);
   const [prefsOpen, setPrefsOpen] = useState(false);
-  const [liveBatch, setLiveBatch] = useState<DynamicsBatchStatus | null>(null);
+  const [liveBatchByDay, setLiveBatchByDay] = useState<Record<string, DynamicsBatchStatus>>({});
+
+  const liveBatch = liveBatchByDay[st.dayKey] ?? null;
+  const collapsedIds = useMemo(() => collapsedByDay[st.dayKey] ?? new Set<number>(), [collapsedByDay, st.dayKey]);
+  const allCollapsed = Boolean(allCollapsedByDay[st.dayKey]);
 
   const { data: snapshot, isLoading, refetch } = useQuery({
     queryKey: ['sr-dynamics-day', st.dayKey],
@@ -573,30 +617,36 @@ export function MomentsWorkspace({
   });
 
   useEffect(() => {
-    if (snapshot?.batch) {
-      setLiveBatch(snapshot.batch);
+    const matched = filterDynamicsBatchForDay(snapshot?.batch, st.dayKey);
+    if (matched) {
+      setLiveBatchByDay((prev) => ({ ...prev, [st.dayKey]: matched }));
     }
-  }, [snapshot?.batch]);
+  }, [snapshot?.batch, st.dayKey]);
 
   useEvent('screen-record-dynamics-progress', (progress) => {
-    setLiveBatch(progress);
+    const targetDay = progress.dayKey || st.dayKey;
+    setLiveBatchByDay((prev) => ({ ...prev, [targetDay]: progress }));
     if (!progress.running) {
-      void qc.invalidateQueries({ queryKey: ['sr-dynamics-day'] });
+      void qc.invalidateQueries({ queryKey: ['sr-dynamics-day', targetDay] });
     }
   });
 
-  useEvent('screen-record-changed', () => {
+  useEvent('screen-record-changed', (scope) => {
+    if (scope && scope !== 'events' && scope !== 'sessions' && scope !== 'apps' && scope !== 'frames') {
+      return;
+    }
     void qc.invalidateQueries({ queryKey: ['sr-dynamics-day', st.dayKey] });
   });
 
-  // 切日期时清除选中抽屉
+  // 切日期时清除选中抽屉与活跃小时（折叠态与批处理进度按 dayKey 独立隔离，P2-09）
   useEffect(() => {
     setSelectedId(null);
+    setActiveHour(null);
   }, [st.dayKey]);
 
-  const segments = snapshot?.segments ?? [];
+  const segments = useMemo(() => snapshot?.segments ?? [], [snapshot?.segments]);
   const aiReady = snapshot?.aiReady ?? false;
-  const batch = liveBatch ?? snapshot?.batch ?? null;
+  const batch = liveBatch ?? filterDynamicsBatchForDay(snapshot?.batch, st.dayKey);
   const busy = Boolean(batch?.running);
 
   // 状态统计
@@ -636,8 +686,18 @@ export function MomentsWorkspace({
   }, [batch, segments, st.searchQuery, statusFilter]);
 
   const hourGroups = useMemo(() => groupSegmentsByHourDesc(filtered), [filtered]);
-  const selectedIndex = selectedId !== null ? filtered.findIndex((s) => s.id === selectedId) : -1;
-  const selectedSeg = selectedIndex >= 0 ? filtered[selectedIndex] ?? null : null;
+  const drawerPool = useMemo(
+    () => resolveDrawerPool(viewMode, segments, filtered),
+    [viewMode, segments, filtered],
+  );
+  const selectedIndex = selectedId !== null ? drawerPool.findIndex((s) => s.id === selectedId) : -1;
+  const selectedSeg = selectedIndex >= 0 ? drawerPool[selectedIndex] ?? null : null;
+
+  const drawerOpen = Boolean(selectedSeg);
+  const drawerPresence = useFluidPresence(drawerOpen, 165);
+  const lastDrawerRef = useRef<{ seg: DynamicsSegmentRow; index: number } | null>(null);
+  if (selectedSeg) lastDrawerRef.current = { seg: selectedSeg, index: selectedIndex };
+  const shownDrawer = selectedSeg ? { seg: selectedSeg, index: selectedIndex } : lastDrawerRef.current;
 
   const canForceMergeSelected = useMemo(() => {
     if (!selectedSeg || selectedSeg.status !== 'completed') return false;
@@ -648,31 +708,43 @@ export function MomentsWorkspace({
     setSelectedId((cur) => (cur === id ? null : id));
   }, []);
 
-  const handleStripSelect = useCallback((seg: DynamicsSegmentRow) => {
-    setStatusFilter('all');
-    setSelectedId(seg.id);
-    setActiveHour(new Date(seg.startMs).getHours());
-    requestAnimationFrame(() => {
-      document.getElementById(`dy-row-${seg.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
-  }, []);
+  const handleStripSelect = useCallback(
+    (seg: DynamicsSegmentRow) => {
+      setStatusFilter('all');
+      if (viewMode === 'stream' && st.searchQuery.trim() && !filtered.some((s) => s.id === seg.id)) {
+        st.setSearchQuery('');
+      }
+      setSelectedId(seg.id);
+      setActiveHour(new Date(seg.startMs).getHours());
+      requestAnimationFrame(() => {
+        document.getElementById(`dy-row-${seg.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    },
+    [viewMode, st, filtered],
+  );
 
-  const handleToggleOpen = useCallback((id: number) => {
-    setCollapsedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+  const handleToggleOpen = useCallback(
+    (id: number) => {
+      const dk = st.dayKey;
+      setAllCollapsedByDay((prev) => ({ ...prev, [dk]: false }));
+      setCollapsedByDay((prev) => {
+        const next = new Set(prev[dk] ?? []);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return { ...prev, [dk]: next };
+      });
+    },
+    [st.dayKey],
+  );
 
   const handleToggleAllCollapse = () => {
+    const dk = st.dayKey;
     if (allCollapsed) {
-      setAllCollapsed(false);
-      setCollapsedIds(new Set());
+      setAllCollapsedByDay((prev) => ({ ...prev, [dk]: false }));
+      setCollapsedByDay((prev) => ({ ...prev, [dk]: new Set() }));
     } else {
-      setAllCollapsed(true);
-      setCollapsedIds(new Set(segments.map((s) => s.id)));
+      setAllCollapsedByDay((prev) => ({ ...prev, [dk]: true }));
+      setCollapsedByDay((prev) => ({ ...prev, [dk]: new Set(segments.map((s) => s.id)) }));
     }
   };
 
@@ -683,7 +755,7 @@ export function MomentsWorkspace({
     }
     try {
       const next = await screenRecord.dynamicsRun({ dayKey: st.dayKey, rebuild });
-      setLiveBatch(next);
+      setLiveBatchByDay((prev) => ({ ...prev, [next.dayKey || st.dayKey]: next }));
       if (next.running) {
         notify.info(
           rebuild
@@ -710,7 +782,7 @@ export function MomentsWorkspace({
       }
       try {
         const next = await screenRecord.dynamicsRun({ dayKey: seg.dayKey, segmentIds: [seg.id] });
-        setLiveBatch(next);
+        setLiveBatchByDay((prev) => ({ ...prev, [next.dayKey || seg.dayKey]: next }));
       } catch (err) {
         notify.error(err);
       }
@@ -812,7 +884,6 @@ export function MomentsWorkspace({
 
   const handleSetViewMode = (mode: MomentsViewMode) => {
     setViewMode(mode);
-    if (mode === 'dayflow') setSelectedId(null);
     try {
       window.localStorage.setItem(MOMENTS_VIEW_KEY, mode);
     } catch {
@@ -821,11 +892,35 @@ export function MomentsWorkspace({
   };
 
   const allPendingNoAi = !aiReady && stats.done === 0 && stats.total > 0;
+  const malformedCount = snapshot?.malformedCount ?? 0;
+  const [resettingMalformed, setResettingMalformed] = useState(false);
+
+  const handleResetMalformed = async (rerunAfter: boolean) => {
+    if (resettingMalformed) return;
+    setResettingMalformed(true);
+    try {
+      const n = await screenRecord.dynamicsResetMalformed(st.dayKey);
+      await qc.invalidateQueries({ queryKey: ['sr-dynamics-day', st.dayKey] });
+      if (n > 0) {
+        notify.success(
+          isZh ? `已清理 ${n} 条异常归纳片段` : `Reset ${n} malformed segment(s)`,
+        );
+        if (rerunAfter && aiReady) {
+          const next = await screenRecord.dynamicsRun({ dayKey: st.dayKey, rebuild: false });
+          setLiveBatchByDay((prev) => ({ ...prev, [next.dayKey || st.dayKey]: next }));
+        }
+      }
+    } catch (err) {
+      notify.error(err);
+    } finally {
+      setResettingMalformed(false);
+    }
+  };
   const progressPct =
     batch && batch.total > 0 ? Math.min(100, Math.round(((batch.done + batch.failed) / batch.total) * 100)) : 0;
 
   return (
-    <div className={`st-dy-page${viewMode === 'stream' && selectedSeg ? ' has-drawer' : ''}`}>
+    <div className={`st-dy-page${selectedSeg ? ' has-drawer' : ''}`}>
       <div className="st-dy-main">
         {/* 顶部 24 小时分段活动分布条（ScreenMemo EventStrip） */}
         <DynamicsEventStrip
@@ -1073,27 +1168,68 @@ export function MomentsWorkspace({
           </div>
         </div>
 
-        {/* 批处理实时进度与流式 ticker */}
-        {busy && batch && (
-          <div className="st-dy-progress">
-            <div className="st-dy-progress__row">
-              <Loader2 size={13} className="st-dy-spin" />
-              <span className="st-dy-progress__label cn-numeric">
-                {batch.stage === 'merging'
-                  ? isZh
-                    ? '正在检查相邻语义合并…'
-                    : 'Checking semantic merge…'
-                  : isZh
-                    ? `正在归纳 ${Math.min(batch.total, batch.done + batch.failed + 1)} / ${batch.total}`
-                    : `Summarizing ${Math.min(batch.total, batch.done + batch.failed + 1)} / ${batch.total}`}
-                {snapshot?.momentsModelLabel ? ` · ${snapshot.momentsModelLabel}` : ''}
-              </span>
-              {batch.streamingText && (
-                <span className="st-dy-progress__tick cn-truncate">
-                  {batch.streamingText.replace(/\s+/g, ' ')}
-                </span>
+        {/* 检测到历史思考链泄露/格式异常的伪成功动态时，给出温和一键重置重跑条 */}
+        {malformedCount > 0 && !busy && (
+          <div className="st-dy-malformed-bar">
+            <span>
+              {isZh
+                ? `检测到 ${malformedCount} 条历史异常归纳（混入思考草稿或未按规范生成），可一键清理后重新归纳。`
+                : `${malformedCount} malformed segment(s) detected from earlier runs.`}
+            </span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="st-dy-ghost-btn"
+                disabled={resettingMalformed}
+                onClick={() => void handleResetMalformed(false)}
+              >
+                {isZh ? '仅重置' : 'Reset'}
+              </button>
+              {aiReady && (
+                <button
+                  type="button"
+                  className="st-dy-primary-btn"
+                  disabled={resettingMalformed}
+                  onClick={() => void handleResetMalformed(true)}
+                >
+                  <RotateCcw size={12} />
+                  <span>{isZh ? '重置并重新归纳' : 'Reset & Re-run'}</span>
+                </button>
               )}
             </div>
+          </div>
+        )}
+
+        {/* 批处理实时进度与点阵思维波 */}
+        {busy && batch && (
+          <div className="st-dy-progress">
+            <ThoughtMatrix
+              active
+              size="sm"
+              liveVerb={
+                batch.stage === 'merging'
+                  ? isZh
+                    ? '语义合并'
+                    : 'Merging'
+                  : isZh
+                    ? `归纳 ${Math.min(batch.total, batch.done + batch.failed + 1)}/${batch.total}`
+                    : `Summarizing ${Math.min(batch.total, batch.done + batch.failed + 1)}/${batch.total}`
+              }
+              statusText={
+                batch.streamingText
+                  ? batch.streamingText.replace(/\s+/g, ' ').slice(0, 72)
+                  : batch.stage === 'merging'
+                    ? isZh
+                      ? '正在评估相邻活动段是否语义连贯…'
+                      : 'Checking adjacent segments for semantic merge…'
+                    : snapshot?.momentsModelLabel
+                      ? `${snapshot.momentsModelLabel} · ${isZh ? '视觉归纳画面中…' : 'Visual summarization…'}`
+                      : isZh
+                        ? '正在逐段阅读屏幕画面…'
+                        : 'Reading captured segments…'
+              }
+              seed={`dy-batch-${st.dayKey}-${batch.total}`}
+            />
             <div className="st-dy-progress__track">
               <div className="st-dy-progress__fill" style={{ width: `${Math.max(4, progressPct)}%` }} />
             </div>
@@ -1105,16 +1241,23 @@ export function MomentsWorkspace({
           <DayflowTimelineView
             dayKey={st.dayKey}
             segments={segments}
+            selectedSegmentId={selectedId}
             aiReady={aiReady}
             isZh={isZh}
+            onOpenDrawer={(seg) => setSelectedId(seg.id)}
             onSummarizeSegment={handleRunSingle}
             onAskSegment={onAskSegment}
             onOpenLightbox={onOpenLightbox}
           />
         ) : isLoading && segments.length === 0 ? (
-          <div className="st-card st-empty">
-            <Loader2 size={20} className="st-dy-spin" style={{ color: 'var(--st-ink-3)' }} />
-            <span className="st-empty__sub">{isZh ? '正在规划当日动态时段…' : 'Planning segments…'}</span>
+          <div className="st-card" style={{ padding: '22px 20px' }}>
+            <ThoughtMatrix
+              active
+              size="sm"
+              liveVerb={isZh ? '规划中' : 'Planning'}
+              statusText={isZh ? '正在规划当日动态时段…' : 'Planning segments…'}
+              seed={`dy-plan-${st.dayKey}`}
+            />
           </div>
         ) : hourGroups.length === 0 ? (
           <div className="st-card st-empty">
@@ -1209,19 +1352,20 @@ export function MomentsWorkspace({
         )}
       </div>
 
-      {/* 右侧全高详情抽屉（仅动态流模式使用） */}
-      {viewMode === 'stream' && selectedSeg && (
+      {/* 右侧全高详情抽屉（Dayflow 与动态流统一使用当前视图数据源，B5 / P2-09） */}
+      {drawerPresence.mounted && shownDrawer && (
         <DynamicsDrawer
-          seg={selectedSeg}
-          index={selectedIndex}
-          total={filtered.length}
+          seg={shownDrawer.seg}
+          index={shownDrawer.index}
+          total={drawerPool.length}
           batch={batch}
           aiReady={aiReady}
           canForceMerge={canForceMergeSelected}
           isZh={isZh}
+          presenceState={drawerPresence.state}
           onClose={() => setSelectedId(null)}
           onStep={(delta) => {
-            const next = filtered[selectedIndex + delta];
+            const next = drawerPool[shownDrawer.index + delta];
             if (next) setSelectedId(next.id);
           }}
           onSummarize={handleRunSingle}

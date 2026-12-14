@@ -160,7 +160,7 @@ export function segStateOf(seg: DynamicsSegmentRow, batch?: DynamicsBatchStatus 
   if (seg.status === 'failed') {
     return 'failed';
   }
-  if (batch?.running && batch.dayKey === seg.dayKey && seg.status !== 'completed') {
+  if (batch?.running && batch.dayKey === seg.dayKey && seg.status !== 'completed' && seg.status !== 'skipped') {
     return 'queued';
   }
   return 'pending';

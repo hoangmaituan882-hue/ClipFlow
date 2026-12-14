@@ -41,6 +41,11 @@ const views: [match: (label: string) => boolean, name: string, load: () => Promi
   [(l) => l.startsWith('notes-editor-'), 'notes-editor', () => import('@/views/notes-editor/NoteEditorView')],
   [(l) => l === 'notes-manager', 'notes-manager', () => import('@/views/notes-manager/NotesManagerWindow')],
   [(l) => l === 'screen-time', 'screen-time', () => import('@/views/screen-time/ScreenTimeWindow')],
+  [
+    (l) => l === 'screen-time-settings',
+    'screen-time-settings',
+    () => import('@/views/screen-time/settings/ScreenTimeSettingsWindow'),
+  ],
   [(l) => l === 'island', 'island', () => import('@/views/island/IslandView')],
   [() => true, 'main', () => import('@/views/main/MainView')],
 ];
@@ -129,7 +134,18 @@ async function boot() {
   const container = document.getElementById('root');
   if (!container) throw new Error('missing #root');
 
-  const recedable = ['main', 'notes-editor', 'notes-manager', 'screen-time', 'ocr', 'ai', 'editor', 'recedit', 'translate'].includes(name);
+  const recedable = [
+    'main',
+    'notes-editor',
+    'notes-manager',
+    'screen-time',
+    'screen-time-settings',
+    'ocr',
+    'ai',
+    'editor',
+    'recedit',
+    'translate',
+  ].includes(name);
   const tree = (
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>

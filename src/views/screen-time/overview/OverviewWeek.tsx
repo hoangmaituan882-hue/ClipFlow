@@ -6,7 +6,7 @@
 
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ArrowRight, Sparkles } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { screenRecord } from '@/lib/ipc';
@@ -22,7 +22,14 @@ import {
   formatSignedDeltaMs,
 } from '../format';
 import { useScreenTime } from '../useScreenTimeState';
-import { buildDayChronoRuns, squarifyLayout } from './dayflowLayout';
+import { AppCapsuleRingCard } from './AppCapsuleRingCard';
+import { AppToyboxFooter, type ToyboxAppItem } from './AppToyboxFooter';
+import {
+  allocateColumnHeights,
+  buildDayChronoRuns,
+  squarifyLayout,
+  truncateSvgLabel,
+} from './dayflowLayout';
 
 /** Dayflow 每周回顾柔彩分类色盘（贴合 Dayflow 薰衣草紫 / 薄荷绿 / 天空蓝 / 暖珊瑚橙，并兼容深色模式）。 */
 const DAYFLOW_STAGE_PALETTE: Record<
@@ -61,6 +68,82 @@ const DAYFLOW_STAGE_PALETTE: Record<
   },
 };
 
+/** 合并全周所有分类里的 Top N 应用并按 appId 去重汇总（跨多阶段出现的应用合并时长与环比，取主导阶段，P3-01）。 */
+export function aggregateTopWeekApps(
+  treemap: ReadonlyArray<{ stage: ScreenStage; apps: readonly WeekCategoryApp[] }> | undefined,
+  limit = 5,
+): Array<WeekCategoryApp & { stage: ScreenStage }> {
+  const byApp = new Map<
+    number,
+    { app: WeekCategoryApp; stage: ScreenStage; bestStageMs: number }
+  >();
+  for (const grp of treemap ?? []) {
+    for (const app of grp.apps) {
+      const existing = byApp.get(app.appId);
+      if (!existing) {
+        byApp.set(app.appId, {
+          app: { ...app },
+          stage: grp.stage,
+          bestStageMs: app.durationMs,
+        });
+      } else {
+        existing.app.durationMs += app.durationMs;
+        existing.app.deltaMs += app.deltaMs;
+        if (app.durationMs > existing.bestStageMs) {
+          existing.bestStageMs = app.durationMs;
+          existing.stage = grp.stage;
+        }
+      }
+    }
+  }
+  return Array.from(byApp.values())
+    .map(({ app, stage }) => ({ ...app, stage }))
+    .sort((a, b) => b.durationMs - a.durationMs)
+    .slice(0, limit);
+}
+
+/** 构造可复算的三级桑基图数据模型：
+ * - 左总柱、中分期、右应用严格统一基于实际绘制集合 `topLinks` 归一；
+ * - 分母 `baseTotalMs` 采用后端未截断同口径 `sankeyTotalMs`（回退 `weekTotalMs`），绝不用 `Math.max` 掩盖越界，
+ *   完整覆盖判定基于原始数值 `topLinks.length === links.length && drawnTotalMs === baseTotalMs`（B8 / P3-01）。 */
+export function buildSankeyModel(
+  links: readonly SankeyLink[],
+  baseTotalMs: number,
+  maxApps = 7,
+): {
+  topLinks: SankeyLink[];
+  drawnTotalMs: number;
+  baseTotalMs: number;
+  coveragePct: number;
+  isFullCoverage: boolean;
+  activeStages: ScreenStage[];
+  stageSums: Map<ScreenStage, number>;
+} {
+  const topLinks = links.slice(0, maxApps);
+  const stages: ScreenStage[] = ['flow', 'create', 'browse', 'distract'];
+  const stageSums = new Map<ScreenStage, number>();
+  let drawnTotalMs = 0;
+  for (const l of topLinks) {
+    if (l.durationMs <= 0) continue;
+    drawnTotalMs += l.durationMs;
+    stageSums.set(l.stage, (stageSums.get(l.stage) ?? 0) + l.durationMs);
+  }
+  const activeStages = stages.filter((s) => (stageSums.get(s) ?? 0) > 0);
+  const denom = baseTotalMs > 0 ? baseTotalMs : drawnTotalMs;
+  const coveragePct = denom > 0 && drawnTotalMs > 0 ? Math.round((drawnTotalMs / denom) * 100) : 0;
+  const isFullCoverage =
+    topLinks.length === links.length && drawnTotalMs > 0 && drawnTotalMs === denom;
+  return {
+    topLinks,
+    drawnTotalMs,
+    baseTotalMs: denom,
+    coveragePct,
+    isFullCoverage,
+    activeStages,
+    stageSums,
+  };
+}
+
 export function OverviewWeek({
   onSelectApp,
 }: {
@@ -81,12 +164,57 @@ export function OverviewWeek({
     distractMs: number;
   } | null>(null);
   const [hoveredTrendDay, setHoveredTrendDay] = useState<string | null>(null);
+  const [showColdSkeleton, setShowColdSkeleton] = useState(false);
 
   const { data, isLoading } = useQuery({
     queryKey: ['sr-week', st.dayKey],
     queryFn: () => screenRecord.weekOverview(st.dayKey),
     placeholderData: keepPreviousData,
   });
+
+  const toyboxApps = useMemo<ToyboxAppItem[]>(() => {
+    if (!data) return [];
+    const map = new Map<number, ToyboxAppItem>();
+    for (const grp of data.treemap) {
+      for (const app of grp.apps) {
+        if (app.durationMs <= 0) continue;
+        const prev = map.get(app.appId);
+        if (!prev) {
+          map.set(app.appId, {
+            appId: app.appId,
+            name: app.displayName,
+            iconRelPath: app.iconRelPath,
+            dominantColor: app.dominantColor,
+            stage: grp.stage,
+            durationMs: app.durationMs,
+          });
+        } else {
+          prev.durationMs += app.durationMs;
+        }
+      }
+    }
+    for (const n of data.networkNodes) {
+      if (n.durationMs <= 0 || map.has(n.appId)) continue;
+      map.set(n.appId, {
+        appId: n.appId,
+        name: n.displayName,
+        iconRelPath: n.iconRelPath,
+        dominantColor: n.dominantColor,
+        stage: n.stage,
+        durationMs: n.durationMs,
+      });
+    }
+    return Array.from(map.values());
+  }, [data]);
+
+  useEffect(() => {
+    if (!isLoading || data) {
+      setShowColdSkeleton(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowColdSkeleton(true), 150);
+    return () => window.clearTimeout(timer);
+  }, [isLoading, data]);
 
   // 汇总 24h 周时段节律与「黄金心流窗」（连续 2 小时最高专注）
   const rhythm = useMemo(() => {
@@ -123,16 +251,13 @@ export function OverviewWeek({
     };
   }, [data?.heatmap]);
 
-  // 合并全周所有分类里的 Top 5 应用（按时长排序）供 Row 1 右卡环比展示
-  const topWeekApps = useMemo<Array<WeekCategoryApp & { stage: ScreenStage }>>(() => {
-    const list: Array<WeekCategoryApp & { stage: ScreenStage }> = [];
-    for (const grp of data?.treemap ?? []) {
-      for (const app of grp.apps) {
-        list.push({ ...app, stage: grp.stage });
-      }
+  // 优先使用后端截断前全量累计的周榜（含精确跨分期合并与环比，B8 / P3-01）；旧快照回退前端聚合
+  const topWeekApps = useMemo(() => {
+    if (data?.topApps && data.topApps.length > 0) {
+      return data.topApps.slice(0, 5);
     }
-    return list.sort((a, b) => b.durationMs - a.durationMs).slice(0, 5);
-  }, [data?.treemap]);
+    return aggregateTopWeekApps(data?.treemap, 5);
+  }, [data?.topApps, data?.treemap]);
 
   // 工作日 vs 周末均值 + 峰值日 + 周三环达标天数
   const weekHighlights = useMemo(() => {
@@ -183,9 +308,14 @@ export function OverviewWeek({
   }, [data?.networkNodes, data?.networkEdges]);
 
   if (isLoading && !data) {
+    if (!showColdSkeleton) return null;
     return (
-      <div className="st-card st-empty">
-        <span className="st-empty__sub">…</span>
+      <div className="st-skel-stack" aria-busy="true">
+        <div className="st-day-hero-grid">
+          <div className="st-card st-skel-card" style={{ height: 196 }} />
+          <div className="st-card st-skel-card" style={{ height: 196 }} />
+        </div>
+        <div className="st-card st-skel-card" style={{ height: 280 }} />
       </div>
     );
   }
@@ -221,17 +351,17 @@ export function OverviewWeek({
         {/* 左 2×2 KPI */}
         <div className="st-kpi-grid">
           <article className="st-kpi-tile">
-            <span className="st-kpi-tile__label">{isZh ? '本周总时长' : t('screenTime.overview.activeTime')}</span>
+            <span className="st-kpi-tile__label">{isZh ? '近 7 日使用' : 'Last 7 Days'}</span>
             <span className="st-kpi-tile__val cn-numeric">
               <AnimatedValue value={formatDurationLong(data.totals.activeMs, i18n.language)} variant="pop" />
             </span>
             <span className={`st-delta-chip cn-numeric${weekDelta < 0 ? ' is-down' : ''}`}>
-              <AnimatedValue value={`${formatSignedDeltaMs(weekDelta)} ${t('screenTime.overview.vsLastWeek')}`} />
+              {formatSignedDeltaMs(weekDelta)} {t('screenTime.overview.vsLastWeek')}
             </span>
           </article>
 
           <article className="st-kpi-tile">
-            <span className="st-kpi-tile__label">{isZh ? '周专注闭环' : 'Focus Goal Rings'}</span>
+            <span className="st-kpi-tile__label">{isZh ? '达标天数' : 'Goals Met'}</span>
             <span className="st-kpi-tile__val cn-numeric" style={{ color: 'var(--st-flow)' }}>
               <AnimatedValue value={`${weekHighlights.closedRings} / 7`} variant="pop" />
             </span>
@@ -242,11 +372,11 @@ export function OverviewWeek({
           </article>
 
           <article className="st-kpi-tile">
-            <span className="st-kpi-tile__label">{isZh ? '工作日 / 周末均时' : 'Weekday / Weekend'}</span>
+            <span className="st-kpi-tile__label">{isZh ? '工作日 / 周末日均' : 'Weekday / Weekend'}</span>
             <span className="st-kpi-tile__val cn-numeric" style={{ fontSize: 17 }}>
-              <AnimatedValue value={formatDuration(weekHighlights.weekdayAvg)} />{' '}
+              {formatDuration(weekHighlights.weekdayAvg)}{' '}
               <span style={{ color: 'var(--st-ink-3)', fontWeight: 500 }}>/</span>{' '}
-              <AnimatedValue value={formatDuration(weekHighlights.weekendAvg)} />
+              {formatDuration(weekHighlights.weekendAvg)}
             </span>
             <span className="st-kpi-tile__sub cn-numeric">
               {t('screenTime.overview.monthActiveDays')} {data.activeDays}/7
@@ -263,9 +393,9 @@ export function OverviewWeek({
               }
             }}
           >
-            <span className="st-kpi-tile__label">{isZh ? '本周峰值日' : 'Peak Day'}</span>
+            <span className="st-kpi-tile__label">{isZh ? '最高单日' : 'Peak Day'}</span>
             <span className="st-kpi-tile__val cn-numeric">
-              <AnimatedValue value={weekHighlights.peakDay ? formatDuration(weekHighlights.peakDay.totals.activeMs) : '—'} />
+              {weekHighlights.peakDay ? formatDuration(weekHighlights.peakDay.totals.activeMs) : '—'}
             </span>
             <span className="st-kpi-tile__sub cn-numeric">
               {weekHighlights.peakDay
@@ -278,11 +408,11 @@ export function OverviewWeek({
         {/* 中 Hero：7 日 4 色堆叠柱趋势 + 上周日均参考虚线 */}
         <article className="st-card">
           <div className="st-card__head">
-            <h3 className="st-card__title">{isZh ? '周活动趋势' : '7-Day Trend'}</h3>
+            <h3 className="st-card__title">{isZh ? '近 7 日趋势' : 'Rolling 7-Day Trend'}</h3>
             <span className="st-card__meta cn-numeric">
               {trendHoverObj
                 ? `${trendHoverObj.dayKey.slice(5)} · ${formatDuration(trendHoverObj.totals.activeMs)} (${Math.round(trendHoverObj.focusPct)}%)`
-                : `${data.startDay.slice(5)} – ${data.endDay.slice(5)}`}
+                : `${isZh ? '滚动 7 天 · ' : 'Rolling 7d · '}${data.startDay.slice(5)} – ${data.endDay.slice(5)}`}
             </span>
           </div>
 
@@ -292,7 +422,7 @@ export function OverviewWeek({
           >
             {data.prevActiveMs > 0 && (
               <div className="st-rhythm-avg" style={{ bottom: `${prevDailyAvgPct}%` }}>
-                <span>{isZh ? '上周均' : 'prev avg'}</span>
+                <span>{isZh ? '前 7 日均' : 'prev 7d avg'}</span>
               </div>
             )}
             <div className="st-week-trend-cols">
@@ -348,7 +478,7 @@ export function OverviewWeek({
         {/* 右卡：周 4 分期圆环结构 + 本周 Top 应用环比 */}
         <article className="st-card">
           <div className="st-card__head">
-            <h3 className="st-card__title">{isZh ? '周时间结构与环比' : 'Structure & WoW'}</h3>
+            <h3 className="st-card__title">{isZh ? '时间构成' : 'Breakdown'}</h3>
             <span className="st-card__meta cn-numeric">{Math.round(data.focusPct)}%</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -372,7 +502,7 @@ export function OverviewWeek({
               const iconSrc = assetUrl(app.iconRelPath);
               return (
                 <button
-                  key={`${app.stage}-${app.appId}`}
+                  key={app.appId}
                   type="button"
                   className="st-week-app-wow"
                   onClick={() => onSelectApp?.(app.appId)}
@@ -502,20 +632,20 @@ export function OverviewWeek({
                       {hoveredHeat.dayLabel} {hoveredHeat.dayKey.slice(5)} · {String(hoveredHeat.hour).padStart(2, '0')}:00
                     </strong>
                     <span style={{ color: '#4f76f6' }}>
-                      {t('screenTime.stages.flow')} {formatDuration(hoveredHeat.focusMs)}
+                      {t('screenTime.stagesShort.flow')} {formatDuration(hoveredHeat.focusMs)}
                     </span>
                     <span style={{ color: '#f66d44' }}>
-                      {t('screenTime.stages.distract')} {formatDuration(hoveredHeat.distractMs)}
-                    </span>
-                    <span style={{ marginLeft: 'auto', color: 'var(--st-ink-3)' }}>
-                      {isZh ? '点击查看该日' : 'Open day'}
+                      {t('screenTime.stagesShort.distract')} {formatDuration(hoveredHeat.distractMs)}
                     </span>
                   </>
-                ) : (
+                ) : rhythm.goldenStart !== null ? (
                   <span style={{ color: 'var(--st-ink-3)' }}>
-                    {isZh ? '蓝格 = 深度专注 · 珊瑚格 = 分心娱乐 · 悬停细看，点击直达该日' : 'Blue = focused · Coral = distracted · Hover or click any slot'}
+                    {isZh ? '最常专注时段' : 'Peak focus'}{' '}
+                    <strong style={{ color: 'var(--st-ink-2)' }}>
+                      {String(rhythm.goldenStart).padStart(2, '0')}:00–{String(rhythm.goldenStart + 2).padStart(2, '0')}:00
+                    </strong>
                   </span>
-                )}
+                ) : null}
               </div>
             </article>
 
@@ -629,7 +759,7 @@ export function OverviewWeek({
             <SankeyFlowSvg
               links={data.sankeyLinks}
               nodes={data.networkNodes}
-              totalMs={data.totals.activeMs}
+              totalMs={data.sankeyTotalMs && data.sankeyTotalMs > 0 ? data.sankeyTotalMs : data.totals.activeMs}
               stageLabel={(s) => t(`screenTime.stages.${s}`)}
               onSelectApp={onSelectApp}
             />
@@ -637,73 +767,82 @@ export function OverviewWeek({
         </section>
       </div>
 
-      {/* Row 4: 周 24h 时段节律（黄金心流窗高亮） × 本周分心链路复盘 */}
-      <section className="st-day-bottom">
-        <article className="st-card">
-          <div className="st-card__head">
-            <h3 className="st-card__title">{isZh ? '周时段节律' : 'Weekly Hourly Rhythm'}</h3>
-            {rhythm.goldenStart !== null && (
-              <span
-                className="st-stage-chip cn-numeric"
-                style={{ background: 'var(--st-flow-soft)', color: 'var(--st-flow)' }}
-              >
-                <Sparkles size={11} />
-                <span>
-                  {isZh ? '黄金心流窗' : 'Golden Window'}{' '}
-                  {String(rhythm.goldenStart).padStart(2, '0')}:00–
-                  {String(rhythm.goldenStart + 2).padStart(2, '0')}:00
-                </span>
+      {/* Row 4: 周分时分布（全宽） */}
+      <article className="st-card">
+        <div className="st-card__head">
+          <h3 className="st-card__title">{t('screenTime.overview.hourlyDist')}</h3>
+          {rhythm.goldenStart !== null && (
+            <span
+              className="st-stage-chip cn-numeric"
+              style={{ background: 'var(--st-flow-soft)', color: 'var(--st-flow)' }}
+            >
+              <Sparkles size={11} />
+              <span>
+                {isZh ? '高效时段' : 'Peak Window'}{' '}
+                {String(rhythm.goldenStart).padStart(2, '0')}:00–
+                {String(rhythm.goldenStart + 2).padStart(2, '0')}:00
               </span>
-            )}
+            </span>
+          )}
+        </div>
+        <div className="st-rhythm-stage" style={{ height: 112 }}>
+          <div className="st-rhythm-bars">
+            {rhythm.hours.map((h) => {
+              const isGolden =
+                rhythm.goldenStart !== null &&
+                (h.hour === rhythm.goldenStart || h.hour === rhythm.goldenStart + 1);
+              const fPct = (h.focusMs / rhythm.maxHourMs) * 100;
+              const oPct = (h.otherMs / rhythm.maxHourMs) * 100;
+              const dPct = (h.distractMs / rhythm.maxHourMs) * 100;
+              return (
+                <div
+                  key={h.hour}
+                  className={`st-rhythm-col${isGolden ? ' is-golden' : ''}`}
+                  data-tip={`${String(h.hour).padStart(2, '0')}:00 · ${formatDuration(h.activeMs)}`}
+                >
+                  {h.activeMs === 0 ? (
+                    <div className="st-rhythm-empty-tick" />
+                  ) : (
+                    <div className="st-rhythm-stack">
+                      {dPct > 0 && (
+                        <span className="st-rhythm-seg" style={{ height: `${Math.max(2, dPct)}%`, background: 'var(--st-distract)' }} />
+                      )}
+                      {oPct > 0 && (
+                        <span className="st-rhythm-seg" style={{ height: `${Math.max(2, oPct)}%`, background: 'var(--st-browse)' }} />
+                      )}
+                      {fPct > 0 && (
+                        <span className="st-rhythm-seg" style={{ height: `${Math.max(2, fPct)}%`, background: 'var(--st-flow)' }} />
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
-          <div className="st-rhythm-stage" style={{ height: 112 }}>
-            <div className="st-rhythm-bars">
-              {rhythm.hours.map((h) => {
-                const isGolden =
-                  rhythm.goldenStart !== null &&
-                  (h.hour === rhythm.goldenStart || h.hour === rhythm.goldenStart + 1);
-                const fPct = (h.focusMs / rhythm.maxHourMs) * 100;
-                const oPct = (h.otherMs / rhythm.maxHourMs) * 100;
-                const dPct = (h.distractMs / rhythm.maxHourMs) * 100;
-                return (
-                  <div
-                    key={h.hour}
-                    className={`st-rhythm-col${isGolden ? ' is-golden' : ''}`}
-                    data-tip={`${String(h.hour).padStart(2, '0')}:00 · ${formatDuration(h.activeMs)}`}
-                  >
-                    {h.activeMs === 0 ? (
-                      <div className="st-rhythm-empty-tick" />
-                    ) : (
-                      <div className="st-rhythm-stack">
-                        {dPct > 0 && (
-                          <span className="st-rhythm-seg" style={{ height: `${Math.max(2, dPct)}%`, background: 'var(--st-distract)' }} />
-                        )}
-                        {oPct > 0 && (
-                          <span className="st-rhythm-seg" style={{ height: `${Math.max(2, oPct)}%`, background: 'var(--st-browse)' }} />
-                        )}
-                        {fPct > 0 && (
-                          <span className="st-rhythm-seg" style={{ height: `${Math.max(2, fPct)}%`, background: 'var(--st-flow)' }} />
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-          <div className="st-gantt-hours cn-numeric">
-            {[0, 6, 12, 18, 23].map((h) => (
-              <span key={h}>{String(h).padStart(2, '0')}:00</span>
-            ))}
-          </div>
-        </article>
+        </div>
+        <div className="st-gantt-hours cn-numeric">
+          {[0, 6, 12, 18, 23].map((h) => (
+            <span key={h}>{String(h).padStart(2, '0')}:00</span>
+          ))}
+        </div>
+      </article>
+
+      {/* Row 5: 左交互式本周应用胶囊环 × 右本周常见中断 */}
+      <section className="st-day-ring-row">
+        <AppCapsuleRingCard
+          title={isZh ? '应用分布' : 'App Breakdown'}
+          periodCaption={isZh ? '近 7 日总计' : 'Last 7 days'}
+          apps={toyboxApps}
+          totalMs={data.totals.activeMs}
+          onSelectApp={onSelectApp}
+        />
 
         <article className="st-card">
           <div className="st-card__head">
-            <h3 className="st-card__title">{isZh ? '本周分心链路复盘' : 'Weekly Drift Paths'}</h3>
+            <h3 className="st-card__title">{t('screenTime.overview.driftDiagnosis')}</h3>
             <span className="st-card__meta cn-numeric">
               {isZh
-                ? `总切屏 ${data.switchCount.toLocaleString()} 次`
+                ? `切换 ${data.switchCount.toLocaleString()} 次`
                 : `${data.switchCount.toLocaleString()} switches`}
             </span>
           </div>
@@ -738,6 +877,15 @@ export function OverviewWeek({
           )}
         </article>
       </section>
+
+      {/* 底栏：100% 全宽沉浸式应用积木池 */}
+      <AppToyboxFooter
+        apps={toyboxApps}
+        totalMs={data.totals.activeMs}
+        periodLabel={isZh ? '近 7 日' : 'Last 7 days'}
+        resetKey={`week-${data.startDay}-${data.endDay}`}
+        onSelectApp={onSelectApp}
+      />
     </>
   );
 }
@@ -942,34 +1090,38 @@ function AppNetworkSvg({
     if (e.isDrift) driftTargets.add(e.targetId);
   }
 
-  const cx = 175;
-  const cy = 124;
+  const cx = 185;
+  const cy = 132;
   const pos = new Map<number, { x: number; y: number; r: number; isDrift: boolean }>();
   const maxDur = Math.max(1, ...nodes.map((n) => n.durationMs));
 
   const hub = nodes[0]!;
-  pos.set(hub.appId, { x: cx, y: cy, r: 24, isDrift: false });
+  pos.set(hub.appId, { x: cx, y: cy, r: 23, isDrift: false });
 
   const others = nodes.slice(1);
   const driftNodes = others.filter((n) => driftTargets.has(n.appId));
   const workNodes = others.filter((n) => !driftTargets.has(n.appId));
 
-  // 分心应用排在右侧扇形弧 [-60° .. +45°]
+  // 中断应用排在右侧扇形弧，确保节点与文字均留在 viewBox 安全区内
   driftNodes.forEach((n, i) => {
     const t = driftNodes.length === 1 ? 0.5 : i / (driftNodes.length - 1);
-    const angle = -Math.PI * 0.36 + t * Math.PI * 0.62;
-    const rad = i % 2 === 0 ? 104 : 82;
+    const angle = -Math.PI * 0.34 + t * Math.PI * 0.6;
+    const rad = i % 2 === 0 ? 100 : 78;
     const r = 13 + (n.durationMs / maxDur) * 6;
-    pos.set(n.appId, { x: cx + Math.cos(angle) * rad, y: cy + Math.sin(angle) * rad, r, isDrift: true });
+    const x = Math.max(36, Math.min(344, cx + Math.cos(angle) * rad));
+    const y = Math.max(30, Math.min(238, cy + Math.sin(angle) * rad));
+    pos.set(n.appId, { x, y, r, isDrift: true });
   });
 
-  // 工作流应用分布在左侧与下方扇形弧 [+68° .. +275°]
+  // 正常切换应用分布在左侧与下方扇形弧
   workNodes.forEach((n, i) => {
     const t = workNodes.length === 1 ? 0.5 : i / (workNodes.length - 1);
     const angle = Math.PI * 0.38 + t * Math.PI * 1.18;
-    const rad = i % 2 === 0 ? 96 : 72;
-    const r = 13 + (n.durationMs / maxDur) * 7;
-    pos.set(n.appId, { x: cx + Math.cos(angle) * rad, y: cy + Math.sin(angle) * rad, r, isDrift: false });
+    const rad = i % 2 === 0 ? 94 : 70;
+    const r = 13 + (n.durationMs / maxDur) * 6;
+    const x = Math.max(36, Math.min(344, cx + Math.cos(angle) * rad));
+    const y = Math.max(30, Math.min(238, cy + Math.sin(angle) * rad));
+    pos.set(n.appId, { x, y, r, isDrift: false });
   });
 
   const maxEdge = Math.max(1, ...edges.map((e) => e.count));
@@ -984,10 +1136,10 @@ function AppNetworkSvg({
   const hoverNode = hoverNodeId !== null ? nodes.find((n) => n.appId === hoverNodeId) ?? null : null;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <svg
-        viewBox="0 0 380 250"
-        style={{ width: '100%', height: 244, overflow: 'visible' }}
+        viewBox="0 0 380 280"
+        style={{ width: '100%', height: 'auto', maxHeight: 280, display: 'block' }}
         role="img"
         onMouseLeave={() => setHoverNodeId(null)}
       >
@@ -1095,25 +1247,29 @@ function AppNetworkSvg({
                 fontSize="9.5"
                 className="st-sensitive"
               >
-                {n.displayName.length > 10 ? `${n.displayName.slice(0, 9)}…` : n.displayName}
+                {truncateSvgLabel(n.displayName, 11)}
               </text>
             </g>
           );
         })}
       </svg>
-      <div className="st-rhythm-readout cn-numeric" style={{ minHeight: 18 }}>
+      <div className="st-rhythm-readout cn-numeric" style={{ minHeight: 20 }}>
         {hoverNode ? (
           <>
             <strong className="st-sensitive">{hoverNode.displayName}</strong>
             <span>{formatDuration(hoverNode.durationMs)}</span>
-            <span style={{ marginLeft: 'auto', color: 'var(--st-ink-3)' }}>
-              {isZh ? '点击查看应用详情' : 'Click for app detail'}
-            </span>
           </>
         ) : (
-          <span style={{ color: 'var(--st-ink-3)' }}>
-            {isZh ? '蓝弧 = 工作流切换 · 珊瑚弧 = 分心拉出（悬停节点聚焦）' : 'Blue = workflow · Coral = drift pull (hover to spotlight)'}
-          </span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 14, color: 'var(--st-ink-3)' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span className="st-legend-dot" style={{ background: '#4f76f6' }} />
+              {isZh ? '正常切换' : 'Workflow'}
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span className="st-legend-dot" style={{ background: '#ef6c4d' }} />
+              {isZh ? '中断跳转' : 'Interruption'}
+            </span>
+          </div>
         )}
       </div>
     </div>
@@ -1136,7 +1292,7 @@ function SankeyFlowSvg({
   const { i18n } = useTranslation();
   const isZh = i18n.language.startsWith('zh');
   const [hoverStage, setHoverStage] = useState<ScreenStage | null>(null);
-  const [hoverAppId, setHoverAppId] = useState<number | null>(null);
+  const [hoverLinkIdx, setHoverLinkIdx] = useState<number | null>(null);
 
   const iconByAppId = useMemo(() => {
     const m = new Map<number, string | null>();
@@ -1152,54 +1308,65 @@ function SankeyFlowSvg({
     );
   }
 
-  const W = 540;
-  const H = 250;
-  const padY = 12;
-  const usableH = H - padY * 2;
-  const stages: ScreenStage[] = ['flow', 'create', 'browse', 'distract'];
-
-  const stageSums = new Map<ScreenStage, number>();
-  for (const l of links) {
-    stageSums.set(l.stage, (stageSums.get(l.stage) ?? 0) + l.durationMs);
+  const { topLinks, drawnTotalMs, baseTotalMs, coveragePct, isFullCoverage, activeStages, stageSums } =
+    buildSankeyModel(links, totalMs, 7);
+  if (topLinks.length === 0 || drawnTotalMs <= 0) {
+    return (
+      <div style={{ height: 248, display: 'grid', placeItems: 'center', color: 'var(--st-ink-3)', fontSize: 12 }}>
+        —
+      </div>
+    );
   }
-  const activeStages = stages.filter((s) => (stageSums.get(s) ?? 0) > 0);
-  const linkTotal = Math.max(1, links.reduce((acc, l) => acc + l.durationMs, 0));
+  const linkTotal = Math.max(1, drawnTotalMs);
 
-  const stageGap = 8;
-  const stageUsable = usableH - Math.max(0, activeStages.length - 1) * stageGap;
-  let curY = padY;
-  const stageRects = new Map<ScreenStage, { y: number; h: number; cursor: number }>();
-  for (const s of activeStages) {
-    const h = Math.max(18, ((stageSums.get(s) ?? 0) / linkTotal) * stageUsable);
-    stageRects.set(s, { y: curY, h, cursor: curY });
-    curY += h + stageGap;
-  }
-
-  const topLinks = links.slice(0, 7);
+  // 动态计算画布高度并使用 water-filling 归一化，确保任何小占比条目都不超出底部安全区
+  const W = 560;
+  const padY = 18;
+  const stageGap = 10;
   const rightGap = 8;
-  const rightUsable = usableH - Math.max(0, topLinks.length - 1) * rightGap;
-  const topSum = Math.max(1, topLinks.reduce((acc, l) => acc + l.durationMs, 0));
-  let rY = padY;
-  const rightNodes = topLinks.map((l) => {
-    const h = Math.max(20, (l.durationMs / topSum) * rightUsable);
-    const node = { link: l, y: rY, h };
-    rY += h + rightGap;
-    return node;
+  const minStageH = 26;
+  const minRightH = 26;
+  const minUsableForStages = activeStages.length * (minStageH + 10);
+  const minUsableForRight = topLinks.length * (minRightH + rightGap);
+  const usableH = Math.max(244, minUsableForStages, minUsableForRight);
+  const H = usableH + padY * 2;
+
+  const stageBands = allocateColumnHeights(
+    activeStages.map((s) => stageSums.get(s) ?? 0),
+    usableH,
+    minStageH,
+    stageGap,
+  );
+  const stageRects = new Map<ScreenStage, { y: number; h: number; cursor: number }>();
+  activeStages.forEach((s, idx) => {
+    const b = stageBands[idx]!;
+    stageRects.set(s, { y: padY + b.y, h: b.h, cursor: padY + b.y });
   });
 
-  const hoverAppStage =
-    hoverAppId !== null ? topLinks.find((l) => l.appId === hoverAppId)?.stage ?? null : null;
+  const rightBands = allocateColumnHeights(
+    topLinks.map((l) => l.durationMs),
+    usableH,
+    minRightH,
+    rightGap,
+  );
+  const rightNodes = topLinks.map((l, idx) => {
+    const b = rightBands[idx]!;
+    return { link: l, y: padY + b.y, h: b.h };
+  });
+
+  const hoveredLink = hoverLinkIdx !== null ? topLinks[hoverLinkIdx] ?? null : null;
+  const hoverAppStage = hoveredLink?.stage ?? null;
   let leftCursor = padY;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        style={{ width: '100%', height: 244 }}
+        style={{ width: '100%', height: 'auto', display: 'block' }}
         role="img"
         onMouseLeave={() => {
           setHoverStage(null);
-          setHoverAppId(null);
+          setHoverLinkIdx(null);
         }}
       >
         <defs>
@@ -1217,13 +1384,19 @@ function SankeyFlowSvg({
           ))}
         </defs>
 
-        {/* 左列总柱 */}
+        {/* 左列总柱（与中/右绘制集合严格守恒，超出部分在底部说明占近 7 日覆盖率，B8 / P3-01） */}
         <rect x="6" y={padY} width="6" height={usableH} rx="3" fill="#b8ada4" fillOpacity="0.55" />
         <text x="18" y={padY + usableH / 2 - 4} fontSize="10" fontWeight="600" fill="var(--st-ink-2)">
-          {isZh ? '本周总计' : 'All Time'}
+          {!isFullCoverage
+            ? isZh
+              ? `前 ${topLinks.length} 项`
+              : `Top ${topLinks.length}`
+            : isZh
+              ? '近 7 日总计'
+              : '7d Total'}
         </text>
         <text x="18" y={padY + usableH / 2 + 10} fontSize="11" fontWeight="700" fill="var(--st-ink)" className="cn-numeric">
-          {formatDuration(totalMs)}
+          {formatDuration(drawnTotalMs)}
         </text>
 
         {/* 左 → 中 丝带渐变流 */}
@@ -1236,7 +1409,7 @@ function SankeyFlowSvg({
           const y1 = leftCursor + lh;
           leftCursor = y1;
           const x0 = 14;
-          const x1 = 192;
+          const x1 = 186;
           const cxm = (x0 + x1) / 2;
           const d = `M ${x0} ${y0} C ${cxm} ${y0}, ${cxm} ${sr.y}, ${x1} ${sr.y} L ${x1} ${sr.y + sr.h} C ${cxm} ${sr.y + sr.h}, ${cxm} ${y1}, ${x0} ${y1} Z`;
           const lit =
@@ -1249,14 +1422,14 @@ function SankeyFlowSvg({
               key={`l-${s}`}
               onMouseEnter={() => {
                 setHoverStage(s);
-                setHoverAppId(null);
+                setHoverLinkIdx(null);
               }}
               style={{ cursor: 'pointer', transition: 'opacity 140ms ease' }}
-              opacity={lit ? 1 : 0.18}
+              opacity={lit ? 1 : 0.28}
             >
               <path d={d} fill={`url(#st-sk-l-${s})`} />
               <rect x={x1} y={sr.y} width="6" height={sr.h} rx="3" fill={barCol} />
-              <text x={x1 + 12} y={sr.y + sr.h / 2 - 1} fontSize="10.5" fontWeight="600" fill="var(--st-ink)">
+              <text x={x1 + 12} y={sr.y + sr.h / 2 - 2} fontSize="10.5" fontWeight="600" fill="var(--st-ink)">
                 {stageLabel(s)}
               </text>
               <text
@@ -1280,14 +1453,14 @@ function SankeyFlowSvg({
           const sh = Math.max(4, ratioInStage * sr.h);
           const sy0 = Math.min(sr.y + sr.h - sh, sr.cursor);
           sr.cursor += sh;
-          const x0 = 282;
-          const x1 = 388;
+          const x0 = 278;
+          const x1 = 382;
           const cxm = (x0 + x1) / 2;
           const d = `M ${x0} ${sy0} C ${cxm} ${sy0}, ${cxm} ${rn.y}, ${x1} ${rn.y} L ${x1} ${rn.y + rn.h} C ${cxm} ${rn.y + rn.h}, ${cxm} ${sy0 + sh}, ${x0} ${sy0 + sh} Z`;
           const lit =
-            (hoverStage === null && hoverAppId === null) ||
+            (hoverStage === null && hoverLinkIdx === null) ||
             hoverStage === rn.link.stage ||
-            hoverAppId === rn.link.appId;
+            hoverLinkIdx === idx;
           const pct = Math.round((rn.link.durationMs / linkTotal) * 100);
           const iconSrc = assetUrl(iconByAppId.get(rn.link.appId));
           const appCol = fallbackColorForName(rn.link.appName);
@@ -1295,14 +1468,14 @@ function SankeyFlowSvg({
 
           return (
             <g
-              key={`r-${idx}`}
+              key={`r-${rn.link.stage}-${rn.link.appId}-${idx}`}
               onMouseEnter={() => {
-                setHoverAppId(rn.link.appId);
+                setHoverLinkIdx(idx);
                 setHoverStage(null);
               }}
               onClick={() => onSelectApp?.(rn.link.appId)}
               style={{ cursor: 'pointer', transition: 'opacity 140ms ease' }}
-              opacity={lit ? 1 : 0.16}
+              opacity={lit ? 1 : 0.28}
             >
               <path d={d} fill={`url(#st-sk-r-${idx})`} />
               <rect x={x1} y={rn.y} width="5" height={rn.h} rx="2.5" fill={appCol} />
@@ -1313,13 +1486,13 @@ function SankeyFlowSvg({
               )}
               <text
                 x={x1 + 29}
-                y={midY - 1}
+                y={midY - 2}
                 fontSize="10.5"
                 fontWeight="600"
                 fill="var(--st-ink)"
                 className="st-sensitive"
               >
-                {rn.link.appName.slice(0, 12)}
+                {truncateSvgLabel(rn.link.appName, 16)}
               </text>
               <text
                 x={x1 + 29}
@@ -1334,10 +1507,38 @@ function SankeyFlowSvg({
           );
         })}
       </svg>
-      <div className="st-rhythm-readout" style={{ minHeight: 18 }}>
-        <span style={{ color: 'var(--st-ink-3)' }}>
-          {isZh ? '悬停分类或应用流带聚焦上下游路径，点击应用直达详情' : 'Hover any band to spotlight its path; click an app for details'}
-        </span>
+
+      {/* 原地读数栏（替代 AI 教程文案） */}
+      <div className="st-rhythm-readout cn-numeric" style={{ minHeight: 20 }}>
+        {hoveredLink ? (
+          <>
+            <span className="st-legend-dot" style={{ background: DAYFLOW_STAGE_PALETTE[hoveredLink.stage].bar }} />
+            <strong className="st-sensitive">{hoveredLink.appName}</strong>
+            <span style={{ color: 'var(--st-ink-3)' }}>{stageLabel(hoveredLink.stage)}</span>
+            <span style={{ marginLeft: 'auto', color: 'var(--st-ink-2)' }}>
+              {formatDuration(hoveredLink.durationMs)} · {Math.round((hoveredLink.durationMs / linkTotal) * 100)}%
+            </span>
+          </>
+        ) : hoverStage ? (
+          <>
+            <span className="st-legend-dot" style={{ background: DAYFLOW_STAGE_PALETTE[hoverStage].bar }} />
+            <strong>{stageLabel(hoverStage)}</strong>
+            <span style={{ marginLeft: 'auto', color: 'var(--st-ink-2)' }}>
+              {formatDuration(stageSums.get(hoverStage) ?? 0)} ·{' '}
+              {Math.round(((stageSums.get(hoverStage) ?? 0) / linkTotal) * 100)}%
+            </span>
+          </>
+        ) : (
+          <span style={{ color: 'var(--st-ink-3)' }}>
+            {!isFullCoverage
+              ? isZh
+                ? `前 ${topLinks.length} 项合计 ${formatDuration(drawnTotalMs)}（占近 7 日 ${coveragePct}% · 全周期 ${formatDuration(baseTotalMs)}）`
+                : `Top ${topLinks.length}: ${formatDuration(drawnTotalMs)} (${coveragePct}% of ${formatDuration(baseTotalMs)} 7d total)`
+              : isZh
+                ? `共 ${topLinks.length} 个常用应用 · 100% 覆盖`
+                : `${topLinks.length} top apps · 100% coverage`}
+          </span>
+        )}
       </div>
     </div>
   );

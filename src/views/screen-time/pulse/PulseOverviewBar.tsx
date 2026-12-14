@@ -1,7 +1,7 @@
 // 顶部总览导航条（Overview Minimap）：展示整个加载跨度内的活动覆盖与 CPU 脉搏，
 // 支持拖拽视口框平移、拖拽左右边缘手柄缩放，以及点击空白处快速定位。
 
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { PulseOverviewBin } from '@/lib/types';
@@ -32,6 +32,11 @@ export function PulseOverviewBar({
   const { i18n } = useTranslation();
   const isZh = i18n.language.startsWith('zh');
   const railRef = useRef<HTMLDivElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+  }, []);
 
   const domainSpan = Math.max(1, domainEndMs - domainStartMs);
   const leftPct = Math.max(0, Math.min(100, ((viewStartMs - domainStartMs) / domainSpan) * 100));
@@ -108,12 +113,24 @@ export function PulseOverviewBar({
       }
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
     };
+    const onUp = () => {
+      cleanup();
+    };
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const handleRailClick = (e: React.PointerEvent<HTMLDivElement>) => {

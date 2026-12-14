@@ -1,11 +1,15 @@
 import type { ScreenStage } from '@/lib/types';
 
-export function todayDayKey(): string {
-  const d = new Date();
+export function dayKeyOf(tsMs: number): string {
+  const d = new Date(tsMs);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+export function todayDayKey(): string {
+  return dayKeyOf(Date.now());
 }
 
 export function shiftDayKey(dayKey: string, deltaDays: number): string {
@@ -15,6 +19,85 @@ export function shiftDayKey(dayKey: string, deltaDays: number): string {
   const nm = String(dt.getMonth() + 1).padStart(2, '0');
   const nd = String(dt.getDate()).padStart(2, '0');
   return `${ny}-${nm}-${nd}`;
+}
+
+/** 真实本地日历日边界 `[00:00:00.000, 次日 00:00:00.000)`，自动适配 23h/25h 夏令时日（P2-10）。 */
+export function localDayBoundsMs(dayKey: string): { start: number; end: number } {
+  const [y, m, d] = dayKey.split('-').map(Number);
+  const year = y || 2026;
+  const monthIdx = (m || 1) - 1;
+  const day = d || 1;
+  const start = new Date(year, monthIdx, day, 0, 0, 0, 0).getTime();
+  const end = new Date(year, monthIdx, day + 1, 0, 0, 0, 0).getTime();
+  return { start, end };
+}
+
+/** 与后端一致的 O(N log N) 并集分期汇总（活跃优先级 `flow > create > browse > distract`，绝不重复累加，P1-07 / P2-10）。 */
+export function computeStageTotalsUnion(
+  sessions: readonly { startMs: number; endMs: number; stage: string }[],
+  winStartMs: number,
+  winEndMs: number,
+): { flowMs: number; createMs: number; browseMs: number; distractMs: number; activeMs: number } {
+  const stageIdx = (st: string): number => {
+    switch (st) {
+      case 'flow':
+        return 0;
+      case 'create':
+        return 1;
+      case 'browse':
+        return 2;
+      case 'distract':
+        return 3;
+      default:
+        return -1;
+    }
+  };
+  const events: Array<[number, number, number]> = [];
+  for (const s of sessions) {
+    const idx = stageIdx(s.stage);
+    if (idx < 0) continue;
+    const a = Math.max(winStartMs, s.startMs);
+    const b = Math.min(winEndMs, s.endMs);
+    if (b <= a) continue;
+    events.push([a, 1, idx], [b, -1, idx]);
+  }
+  if (events.length === 0) {
+    return { flowMs: 0, createMs: 0, browseMs: 0, distractMs: 0, activeMs: 0 };
+  }
+  events.sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2]);
+  const counts = [0, 0, 0, 0];
+  const totals = [0, 0, 0, 0];
+  let prevTs: number | null = null;
+  let i = 0;
+  while (i < events.length) {
+    const ts = events[i]![0];
+    if (prevTs !== null && ts > prevTs) {
+      const dt = ts - prevTs;
+      for (let k = 0; k < 4; k += 1) {
+        if (counts[k]! > 0) {
+          totals[k] = totals[k]! + dt;
+          break;
+        }
+      }
+    }
+    while (i < events.length && events[i]![0] === ts) {
+      const ev = events[i]!;
+      counts[ev[2]] = counts[ev[2]]! + ev[1];
+      i += 1;
+    }
+    prevTs = ts;
+  }
+  const flowMs = totals[0]!;
+  const createMs = totals[1]!;
+  const browseMs = totals[2]!;
+  const distractMs = totals[3]!;
+  return {
+    flowMs,
+    createMs,
+    browseMs,
+    distractMs,
+    activeMs: flowMs + createMs + browseMs + distractMs,
+  };
 }
 
 export function formatDuration(ms: number): string {
@@ -54,6 +137,13 @@ export function formatDurationLong(ms: number, lang: string): string {
 export function formatClock(tsMs: number): string {
   const d = new Date(tsMs);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+export function formatClockWithSecs(tsMs: number): string {
+  const d = new Date(tsMs);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(
+    d.getSeconds(),
+  ).padStart(2, '0')}`;
 }
 
 export function formatRelativeAgo(tsMs: number, isZh: boolean, nowMs = Date.now()): string {

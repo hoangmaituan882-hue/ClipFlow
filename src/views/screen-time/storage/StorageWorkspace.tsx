@@ -4,6 +4,7 @@
 // 3. 双栏区：左「每一个字节」（线性占比条 + 最大余数法 100.0% + 缓存就地清空）× 右「设备与位置（支持自定义图片保存位置与迁移）」+「一周里的记录时段（7×24 打卡矩阵）」
 // 4. 整宽底栏：「按应用」占用账本（图标 + 占比条 + 帧数 + 30 日微柱 + 点击推入应用详情）
 
+import * as RadixDialog from '@radix-ui/react-dialog';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronDown,
@@ -27,8 +28,8 @@ import type {
   ScreenRecordMaintenanceRun,
   StorageAppDayStat,
 } from '@/lib/types';
-import { AnimatedValue, Collapsible, Select, Switch } from '@/ui/controls';
-import { confirmDialog, notify } from '@/ui/overlays';
+import { AnimatedValue, Button, Collapsible, Select, Switch } from '@/ui/controls';
+import { notify } from '@/ui/overlays';
 
 import { fallbackColorForName, stageColorVar, todayDayKey } from '../format';
 import { ScreenTimeSegmented } from '../ScreenTimeSegmented';
@@ -129,6 +130,10 @@ export function StorageWorkspace({
 
   // 自定义图片位置与缓存清理状态
   const [movingDir, setMovingDir] = useState(false);
+  const [dirMovePrompt, setDirMovePrompt] = useState<{
+    mode: 'set' | 'reset';
+    pickedDir: string | null;
+  } | null>(null);
   const [clearedMap, setClearedMap] = useState<Partial<Record<CacheKind, number>>>({});
   const [clearingKind, setClearingKind] = useState<CacheKind | null>(null);
 
@@ -152,13 +157,17 @@ export function StorageWorkspace({
     setInitialPolicy((prev) => prev ?? next);
   }, [overview]);
 
-  const effectivePolicy: MaintenancePolicyInput = policy ?? {
-    compressAfterDays: 30,
-    compressTargetKb: 240,
-    expireAfterDays: 0,
-    keepStarred: true,
-    autoMaintenance: false,
-  };
+  const effectivePolicy = useMemo<MaintenancePolicyInput>(
+    () =>
+      policy ?? {
+        compressAfterDays: 30,
+        compressTargetKb: 240,
+        expireAfterDays: 0,
+        keepStarred: true,
+        autoMaintenance: false,
+      },
+    [policy],
+  );
 
   const { data: preview } = useQuery({
     queryKey: ['sr-maint-preview', effectivePolicy],
@@ -216,32 +225,32 @@ export function StorageWorkspace({
     }
   };
 
-  const handlePickCaptureDir = async () => {
-    const picked = await system.pickDirectory();
-    if (!picked) return;
-    const hasFrames = (overview?.frames.count ?? 0) > 0;
-    let migrate = false;
-    if (hasFrames) {
-      const ans = await confirmDialog({
-        title: isZh ? '是否同时迁移已有截图？' : 'Migrate existing screenshots?',
-        body: isZh
-          ? `新的图片保存位置为 ${picked}。点击「迁移已有截图」会把当前 ${fmtCount(overview?.frames.count ?? 0)} 帧（${fmtSize(overview?.frames.bytes ?? 0)}）同步搬运到新位置；点击「取消」则仅后续新截图保存到新位置。`
-          : `New screenshot folder: ${picked}. Confirm to migrate existing ${overview?.frames.count ?? 0} frames, or cancel to apply for new frames only.`,
-        confirmLabel: isZh ? '迁移已有截图' : 'Migrate existing',
-      });
-      migrate = Boolean(ans);
-    }
+  const executeCaptureDirChange = async (
+    mode: 'set' | 'reset',
+    pickedDir: string | null,
+    migrate: boolean,
+  ) => {
     setMovingDir(true);
     try {
-      const res = await screenRecord.setCaptureDir(picked, migrate);
+      const res = await screenRecord.setCaptureDir(mode === 'set' ? pickedDir : null, migrate);
       refreshAll();
-      notify.success(
-        isZh
-          ? migrate
-            ? `已切换图片位置并迁移 ${res.migratedCount} 帧`
-            : `已设置图片保存位置：${res.framesDir}`
-          : `Screenshot folder updated: ${res.framesDir}`,
-      );
+      if (mode === 'set') {
+        notify.success(
+          isZh
+            ? migrate
+              ? `已切换图片位置并迁移 ${res.migratedCount} 帧`
+              : `已设置图片保存位置：${res.framesDir}`
+            : `Screenshot folder updated: ${res.framesDir}`,
+        );
+      } else {
+        notify.success(
+          isZh
+            ? migrate
+              ? `已恢复默认位置并迁回 ${res.migratedCount} 帧`
+              : '已恢复默认图片保存位置'
+            : 'Default screenshot folder restored',
+        );
+      }
     } catch (err) {
       notify.error(err);
     } finally {
@@ -249,36 +258,25 @@ export function StorageWorkspace({
     }
   };
 
+  const handlePickCaptureDir = async () => {
+    const picked = await system.pickDirectory();
+    if (!picked) return;
+    const hasFrames = (overview?.frames.count ?? 0) > 0;
+    if (hasFrames) {
+      // 提供三选一弹框（迁移并切换 / 仅新图切换 / 取消），确保取消零变更（P3-02）
+      setDirMovePrompt({ mode: 'set', pickedDir: picked });
+      return;
+    }
+    await executeCaptureDirChange('set', picked, false);
+  };
+
   const handleResetCaptureDir = async () => {
     const hasFrames = (overview?.frames.count ?? 0) > 0;
-    let migrate = false;
     if (hasFrames) {
-      migrate = Boolean(
-        await confirmDialog({
-          title: isZh ? '恢复默认保存位置' : 'Restore default folder',
-          body: isZh
-            ? '是否将自定义目录里的历史截图一并迁回默认目录？选择「取消」将保留旧图在原位置、仅新截图存回默认目录。'
-            : 'Move existing screenshots back to the default folder as well?',
-          confirmLabel: isZh ? '迁回默认目录' : 'Move back',
-        }),
-      );
+      setDirMovePrompt({ mode: 'reset', pickedDir: null });
+      return;
     }
-    setMovingDir(true);
-    try {
-      const res = await screenRecord.setCaptureDir(null, migrate);
-      refreshAll();
-      notify.success(
-        isZh
-          ? migrate
-            ? `已恢复默认位置并迁回 ${res.migratedCount} 帧`
-            : '已恢复默认图片保存位置'
-          : 'Default screenshot folder restored',
-      );
-    } catch (err) {
-      notify.error(err);
-    } finally {
-      setMovingDir(false);
-    }
+    await executeCaptureDirChange('reset', null, false);
   };
 
   const handleClearCache = async (kind: CacheKind) => {
@@ -425,6 +423,24 @@ export function StorageWorkspace({
     [isZh],
   );
 
+  // 标尺范围总量外提至单次 useMemo，避免在逐日 .filter() 回调内重复重建 buildRulerColumns（P3-02）
+  const rangeTotals = useMemo<Record<RulerRange, number>>(() => {
+    if (!overview) return { all: 0, '30': 0, '90': 0 };
+    const cutoff30 = buildRulerColumns(overview.days, today, '30', effectivePolicy)[0]?.day;
+    const cutoff90 = buildRulerColumns(overview.days, today, '90', effectivePolicy)[0]?.day;
+    let sum30 = 0;
+    let sum90 = 0;
+    for (const d of overview.days) {
+      if (cutoff30 && d.day >= cutoff30) sum30 += d.bytes;
+      if (cutoff90 && d.day >= cutoff90) sum90 += d.bytes;
+    }
+    return {
+      all: overview.frames.bytes,
+      '30': sum30,
+      '90': sum90,
+    };
+  }, [overview, today, effectivePolicy]);
+
   if (isLoading && !overview) {
     return (
       <div className="st-card st-empty">
@@ -452,16 +468,6 @@ export function StorageWorkspace({
   const hoverCol = hoverColIdx !== null ? rulerCols[hoverColIdx] ?? null : null;
   const hoverApps = hoverCol ? (appsByDay.get(hoverCol.day) ?? []).slice(0, 3) : [];
   const hasFuturePads = rulerCols.some((c) => c.future);
-
-  const rangeTotals: Record<RulerRange, number> = {
-    all: overview.frames.bytes,
-    '30': overview.days
-      .filter((d) => d.day >= buildRulerColumns(overview.days, today, '30', effectivePolicy)[0]?.day!)
-      .reduce((s, d) => s + d.bytes, 0),
-    '90': overview.days
-      .filter((d) => d.day >= buildRulerColumns(overview.days, today, '90', effectivePolicy)[0]?.day!)
-      .reduce((s, d) => s + d.bytes, 0),
-  };
 
   const framesSplit = splitDisplayPath(overview.framesDir);
   const dataSplit = splitDisplayPath(overview.dataDir);
@@ -729,13 +735,17 @@ export function StorageWorkspace({
                     : 'No compress'}
               </strong>
               <em>
-                {effectivePolicy.compressAfterDays > 0 && recordedDays <= effectivePolicy.compressAfterDays
+                {effectivePolicy.compressAfterDays === 0
                   ? isZh
-                    ? '压缩线在最早的记录之前'
-                    : 'Before earliest record'
-                  : isZh
-                    ? `压缩至约 ${effectivePolicy.compressTargetKb} KB`
-                    : `Target ~${effectivePolicy.compressTargetKb} KB`}
+                    ? '保持原图不压缩'
+                    : 'Keep originals uncompressed'
+                  : recordedDays <= effectivePolicy.compressAfterDays
+                    ? isZh
+                      ? '压缩线在最早的记录之前'
+                      : 'Before earliest record'
+                    : isZh
+                      ? `压缩至约 ${effectivePolicy.compressTargetKb} KB`
+                      : `Target ~${effectivePolicy.compressTargetKb} KB`}
               </em>
             </span>
             <span>
@@ -1529,6 +1539,66 @@ export function StorageWorkspace({
           </div>
         )}
       </section>
+
+      {/* 三态目录切换确认弹框：明确区分「迁移并切换」「仅新图切换」「取消（零变更）」（P3-02） */}
+      <RadixDialog.Root open={dirMovePrompt !== null} onOpenChange={(next) => !next && setDirMovePrompt(null)}>
+        <RadixDialog.Portal>
+          <RadixDialog.Overlay className="cn-dialog-overlay" />
+          <RadixDialog.Content className="cn-dialog" aria-describedby={undefined} style={{ maxWidth: 440 }}>
+            <RadixDialog.Title style={{ margin: '0 0 8px', fontSize: 15, fontWeight: 600 }}>
+              {dirMovePrompt?.mode === 'reset'
+                ? isZh
+                  ? '恢复默认保存位置'
+                  : 'Restore default folder'
+                : isZh
+                  ? '切换截图保存位置'
+                  : 'Change screenshot folder'}
+            </RadixDialog.Title>
+            <p style={{ margin: '0 0 16px', fontSize: 12.5, lineHeight: 1.55, color: 'var(--st-ink-2)' }}>
+              {dirMovePrompt?.mode === 'reset'
+                ? isZh
+                  ? `当前共有 ${fmtCount(overview.frames.count)} 帧（${fmtSize(overview.frames.bytes)}）。请选择是否将自定义目录中的旧截图一并迁回默认目录；点击「取消」不会做任何改动。`
+                  : `You have ${overview.frames.count} frames (${fmtSize(overview.frames.bytes)}). Choose whether to move existing frames back to the default folder, or cancel to keep everything unchanged.`
+                : isZh
+                  ? `目标位置：${dirMovePrompt?.pickedDir ?? ''}。当前共有 ${fmtCount(overview.frames.count)} 帧（${fmtSize(overview.frames.bytes)}），可选择同步迁移旧图或仅对新图生效；点击「取消」不会做任何改动。`
+                  : `Target folder: ${dirMovePrompt?.pickedDir ?? ''}. Choose whether to migrate existing ${overview.frames.count} frames or apply to new frames only. Cancel makes no changes.`}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              <Button variant="ghost" size="sm" onClick={() => setDirMovePrompt(null)}>
+                {isZh ? '取消' : 'Cancel'}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const cur = dirMovePrompt;
+                  setDirMovePrompt(null);
+                  if (cur) void executeCaptureDirChange(cur.mode, cur.pickedDir, false);
+                }}
+              >
+                {isZh ? '仅新截图生效' : 'New frames only'}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  const cur = dirMovePrompt;
+                  setDirMovePrompt(null);
+                  if (cur) void executeCaptureDirChange(cur.mode, cur.pickedDir, true);
+                }}
+              >
+                {dirMovePrompt?.mode === 'reset'
+                  ? isZh
+                    ? '迁回默认目录'
+                    : 'Move back'
+                  : isZh
+                    ? '迁移已有截图'
+                    : 'Migrate existing'}
+              </Button>
+            </div>
+          </RadixDialog.Content>
+        </RadixDialog.Portal>
+      </RadixDialog.Root>
     </div>
   );
 }

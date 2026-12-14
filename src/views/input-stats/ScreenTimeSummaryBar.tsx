@@ -144,7 +144,16 @@ export const ScreenTimeSummaryBar = memo(function ScreenTimeSummaryBar({
 
       <div className="is-st-strip__right">
         <div className="is-st-bar-head">
-          <span className="is-st-bar-title">{t('inputStats.screenTimeBreakdown')}</span>
+          <span
+            className="is-st-bar-title"
+            title={
+              isZh
+                ? '按各应用键鼠敲击次数计算（独立于屏幕时间时长统计与排除表）'
+                : 'Share by keystrokes (independent of Screen Time duration and exclusions)'
+            }
+          >
+            {isZh ? '按键占比分布（非屏幕时长）' : 'Keystroke Share (Not Screen Time)'}
+          </span>
           <span className="is-st-bar-sub cn-numeric">
             {report.apps.length > 0
               ? t('inputStats.screenTimeAppCount', { count: report.apps.length })

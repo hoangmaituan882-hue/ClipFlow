@@ -5,14 +5,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BookOpen,
   Bot,
-  ChevronDown,
-  ChevronRight,
   Clock,
   Copy,
   FolderOpen,
   History,
   Image as ImageIcon,
-  Loader2,
   MessageSquarePlus,
   PanelLeft,
   Send,
@@ -31,13 +28,22 @@ import { clipboard, screenRecord, system } from '@/lib/ipc';
 import { assetUrl } from '@/lib/platform';
 import { useSettings } from '@/lib/settings';
 import type {
+  ManualBackfillDraft,
+  ScreenStage,
   SrAiEvidence,
   SrAiMessage,
   SrAiSegmentRef,
   SrFrameItem,
 } from '@/lib/types';
+import { Button, Select } from '@/ui/controls';
+import { MemoryRecallStage, type MemoryRecallItem } from '@/ui/MemoryRecallStage';
 import { notify } from '@/ui/overlays';
+import { ThoughtMatrix, type ThoughtStep } from '@/ui/ThoughtMatrix';
 
+import {
+  formatManualCategoryLabel,
+  looksLikeBackfillIntent,
+} from '../aiOcrModel';
 import { fmtHm } from '../moments/dynamicsModel';
 import { useScreenTime } from '../useScreenTimeState';
 
@@ -198,11 +204,15 @@ function ToolTraceLines({
 function EvidenceTray({
   evidence,
   isZh,
+  animateRecall = false,
+  runKey,
   onOpenLightbox,
   onJumpSegment,
 }: {
   evidence: SrAiEvidence;
   isZh: boolean;
+  animateRecall?: boolean;
+  runKey?: string;
   onOpenLightbox?: (frames: SrFrameItem[], index: number) => void;
   onJumpSegment?: (seg: SrAiSegmentRef) => void;
 }) {
@@ -212,58 +222,95 @@ function EvidenceTray({
   const heroQuote = heroFrame?.ocrText
     ? heroFrame.ocrText.replace(/\s+/g, ' ').trim().slice(0, 140)
     : heroFrame?.subwindowName || '';
+  const useStage = animateRecall && evidence.frames.length > 0;
+  const stageItems: MemoryRecallItem[] = useStage
+    ? evidence.frames.map((f) => ({
+        id: String(f.id),
+        thumbUrl: assetUrl(f.relPath),
+        title: f.appName,
+        subtitle: f.subwindowName || f.domain || undefined,
+        timeLabel: fmtHm(f.tsMs),
+        starred: Boolean(f.starred),
+      }))
+    : [];
+  const stageAmbient: MemoryRecallItem[] = useStage
+    ? (evidence.ambientFrames ?? []).map((f) => ({
+        id: String(f.id),
+        thumbUrl: assetUrl(f.relPath),
+        title: f.appName,
+        timeLabel: fmtHm(f.tsMs),
+      }))
+    : [];
 
   return (
     <div className="st-ai-evidence">
-      {heroFrame && (
-        <button
-          type="button"
-          className="st-ai-moment-card"
-          onClick={() => onOpenLightbox?.(evidence.frames, 0)}
-        >
-          <span className="st-ai-moment-card__shot">
-            <img
-              src={assetUrl(heroFrame.relPath)}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              className="st-sensitive"
-            />
-            <span className="st-ai-moment-card__badge cn-numeric">
-              {heroFrame.appName} · {fmtHm(heroFrame.tsMs)}
-            </span>
-          </span>
-          <span className="st-ai-moment-card__quote">
-            <span className="st-ai-moment-card__qtext st-sensitive">
-              {heroQuote ? `“${heroQuote}”` : heroFrame.appName}
-            </span>
-            <span className="st-ai-moment-card__meta cn-numeric">
-              <Sparkles size={10} style={{ color: '#ff6b00' }} />
-              <span>
-                {isZh ? `画面摘录 · ${fmtHm(heroFrame.tsMs)}` : `On screen · ${fmtHm(heroFrame.tsMs)}`}
+      {useStage ? (
+        <MemoryRecallStage
+          runKey={runKey ?? `ai-ev-${evidence.frames[0]?.id ?? 0}`}
+          loading={false}
+          items={stageItems}
+          ambientItems={stageAmbient}
+          totalMatchedCount={evidence.frames.length}
+          totalCorpusCount={evidence.totalFrames}
+          size="sm"
+          surface="auto"
+          maxHero={4}
+          sensitive
+          onSelectItem={(_, idx) => onOpenLightbox?.(evidence.frames, idx)}
+        />
+      ) : (
+        <>
+          {heroFrame && (
+            <button
+              type="button"
+              className="st-ai-moment-card"
+              onClick={() => onOpenLightbox?.(evidence.frames, 0)}
+            >
+              <span className="st-ai-moment-card__shot">
+                <img
+                  src={assetUrl(heroFrame.relPath)}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  className="st-sensitive"
+                />
+                <span className="st-ai-moment-card__badge cn-numeric">
+                  {heroFrame.appName} · {fmtHm(heroFrame.tsMs)}
+                </span>
               </span>
-            </span>
-          </span>
-        </button>
-      )}
+              <span className="st-ai-moment-card__quote">
+                <span className="st-ai-moment-card__qtext st-sensitive">
+                  {heroQuote ? `“${heroQuote}”` : heroFrame.appName}
+                </span>
+                <span className="st-ai-moment-card__meta cn-numeric">
+                  <Sparkles size={10} style={{ color: '#ff6b00' }} />
+                  <span>
+                    {isZh ? `画面摘录 · ${fmtHm(heroFrame.tsMs)}` : `On screen · ${fmtHm(heroFrame.tsMs)}`}
+                  </span>
+                </span>
+              </span>
+            </button>
+          )}
 
-      {restFrames.length > 0 && (
-        <div className="st-ai-ev-frames">
-          <div className="st-ai-ev-thumbs">
-            {restFrames.map((f, idx) => (
-              <button
-                key={f.id}
-                type="button"
-                className="st-ai-ev-thumb"
-                title={`${fmtHm(f.tsMs)} · ${f.appName} — ${f.subwindowName}`}
-                onClick={() => onOpenLightbox?.(evidence.frames, idx + 1)}
-              >
-                <img src={assetUrl(f.relPath)} alt="" loading="lazy" decoding="async" className="st-sensitive" />
-                <span className="cn-numeric">{fmtHm(f.tsMs)}</span>
-              </button>
-            ))}
-          </div>
-        </div>
+          {restFrames.length > 0 && (
+            <div className="st-ai-ev-frames">
+              <div className="st-ai-ev-thumbs">
+                {restFrames.map((f, idx) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className="st-ai-ev-thumb"
+                    title={`${fmtHm(f.tsMs)} · ${f.appName} — ${f.subwindowName}`}
+                    onClick={() => onOpenLightbox?.(evidence.frames, idx + 1)}
+                  >
+                    <img src={assetUrl(f.relPath)} alt="" loading="lazy" decoding="async" className="st-sensitive" />
+                    <span className="cn-numeric">{fmtHm(f.tsMs)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       {evidence.segments.length > 0 && (
@@ -287,6 +334,159 @@ function EvidenceTray({
   );
 }
 
+function buildMemoryThoughtSteps(evidence: SrAiEvidence, isZh: boolean): ThoughtStep[] {
+  const steps: ThoughtStep[] = [];
+  if (evidence.segments.length > 0) {
+    steps.push({
+      id: 'ev-segs',
+      title: isZh
+        ? `检索 ${evidence.segments.length} 段活动动态`
+        : `Checked ${evidence.segments.length} activity segments`,
+      detail: evidence.segments
+        .slice(0, 2)
+        .map((s) => s.title)
+        .filter(Boolean)
+        .join(' · '),
+      weight: 42 + evidence.segments.length * 10,
+    });
+  }
+  if (evidence.frames.length > 0) {
+    const appNames = Array.from(new Set(evidence.frames.map((f) => f.appName))).slice(0, 3);
+    steps.push({
+      id: 'ev-frames',
+      title: isZh
+        ? `核对 ${evidence.frames.length} 帧关联画面`
+        : `Inspected ${evidence.frames.length} matching frames`,
+      detail: appNames.join(' · '),
+      weight: 38 + evidence.frames.length * 6,
+    });
+  }
+  return steps;
+}
+
+/** 判断助手流式事件是否仍属于当前活跃会话与当前发送代次，阻断切换会话后的迟到事件写脏状态（P2-13）。 */
+export function shouldApplyAssistantStreamEvent(
+  eventSeq: number,
+  currentSeq: number,
+  targetConvId: string,
+  activeConvId: string | null,
+): boolean {
+  return eventSeq === currentSeq && activeConvId === targetConvId;
+}
+
+/** 助手会话发送/切换/删除代次协调器（生产与单测共用，统一管理删除中锁定、流归属、灯箱/动态新提问失效与 await 复核，B7 / P2-13）。 */
+export function createAssistantSendCoordinator() {
+  let streamSeq = 0;
+  let preparingSend = false;
+  let activeConvId: string | null = null;
+  let streamingConvId: string | null = null;
+  const deletingConvIds = new Set<string>();
+
+  return {
+    getActiveConvId(): string | null {
+      return activeConvId;
+    },
+    getStreamingConvId(): string | null {
+      return streamingConvId;
+    },
+    setActiveConvId(id: string | null): void {
+      activeConvId = id;
+    },
+    isPreparingSend(): boolean {
+      return preparingSend;
+    },
+    isDeleting(id: string | null): boolean {
+      return id !== null && deletingConvIds.has(id);
+    },
+    canBeginSend(targetConvId: string | null = activeConvId): boolean {
+      return !preparingSend && streamingConvId === null && !this.isDeleting(targetConvId);
+    },
+    beginSend(): { token: number; targetConvId: string | null } | null {
+      if (!this.canBeginSend(activeConvId)) return null;
+      preparingSend = true;
+      streamSeq += 1;
+      return { token: streamSeq, targetConvId: activeConvId };
+    },
+    finishPrepare(token: number, convId: string): boolean {
+      if (token !== streamSeq || deletingConvIds.has(convId)) return false;
+      activeConvId = convId;
+      preparingSend = false;
+      streamingConvId = convId;
+      return true;
+    },
+    abortPrepare(token: number): boolean {
+      if (token !== streamSeq) return false;
+      preparingSend = false;
+      return true;
+    },
+    finishStream(token: number, convId: string): boolean {
+      if (token === streamSeq && streamingConvId === convId) {
+        streamingConvId = null;
+        return true;
+      }
+      return false;
+    },
+    /** 统一处理新对话、切换会话、灯箱/动态新提问与卸载清理：递增代次并取消当前流。 */
+    switchContext(nextConvId: string | null): { cancelConvId: string | null } {
+      const cancelConvId = streamingConvId;
+      streamSeq += 1;
+      preparingSend = false;
+      streamingConvId = null;
+      activeConvId = nextConvId;
+      return { cancelConvId };
+    },
+    stopActiveStream(): { cancelConvId: string | null } {
+      const cancelConvId = streamingConvId;
+      streamSeq += 1;
+      preparingSend = false;
+      streamingConvId = null;
+      return { cancelConvId };
+    },
+    /** 删除 IPC 发起前即登记删除中集合，阻断该会话新发送并取消其活跃流。 */
+    beginDelete(id: string): { cancelConvId: string | null } {
+      deletingConvIds.add(id);
+      const cancelConvId = streamingConvId === id ? id : null;
+      if (cancelConvId !== null || (preparingSend && activeConvId === id)) {
+        streamSeq += 1;
+        preparingSend = false;
+        if (streamingConvId === id) {
+          streamingConvId = null;
+        }
+      }
+      return { cancelConvId };
+    },
+    /** 删除 IPC 成功后按最新活跃会话与流归属清理，绝不误伤期间切走的新会话 B。 */
+    completeDelete(id: string): { clearedActive: boolean; cancelConvId: string | null } {
+      deletingConvIds.delete(id);
+      const clearedActive = activeConvId === id;
+      const cancelConvId = streamingConvId === id ? id : null;
+      if (clearedActive) {
+        activeConvId = null;
+      }
+      if (cancelConvId !== null) {
+        streamingConvId = null;
+      }
+      if (clearedActive || cancelConvId !== null) {
+        streamSeq += 1;
+        preparingSend = false;
+      }
+      return { clearedActive, cancelConvId };
+    },
+    failDelete(id: string): void {
+      deletingConvIds.delete(id);
+    },
+    isTokenCurrent(token: number): boolean {
+      return token === streamSeq;
+    },
+    shouldApplyEvent(token: number, targetConvId: string): boolean {
+      return (
+        !deletingConvIds.has(targetConvId) &&
+        shouldApplyAssistantStreamEvent(token, streamSeq, targetConvId, activeConvId)
+      );
+    },
+  };
+}
+
 export function AiAssistantWorkspace({
   onOpenLightbox,
   onJumpSegment,
@@ -306,17 +506,49 @@ export function AiAssistantWorkspace({
   const [attachedFrame, setAttachedFrame] = useState<SrFrameItem | null>(null);
   const [homeMode, setHomeMode] = useState<'inside' | 'agent'>('inside');
   const [skillsOpen, setSkillsOpen] = useState(false);
+  const [backfillCard, setBackfillCard] = useState<{
+    prompt: string;
+    dayKey: string;
+    entries: ManualBackfillDraft[];
+    parserMode: string;
+    warning: string | null;
+    saving: boolean;
+    savedIds: number[] | null;
+  } | null>(null);
+  const [backfillParsing, setBackfillParsing] = useState(false);
   const [streaming, setStreaming] = useState<{
     convId: string;
     model: string;
     text: string;
     reasoning: string;
     evidence: SrAiEvidence;
+    startedAt: number;
+    thoughtMs: number | null;
   } | null>(null);
-  const [expandedReasoning, setExpandedReasoning] = useState<Set<number>>(() => new Set());
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const sendCoordRef = useRef(createAssistantSendCoordinator());
+  const switchConversationContext = useCallback((nextConvId: string | null) => {
+    const { cancelConvId } = sendCoordRef.current.switchContext(nextConvId);
+    if (cancelConvId) {
+      void screenRecord.aiCancel(cancelConvId);
+      setStreaming(null);
+    }
+    setActiveConvId(nextConvId);
+  }, []);
+  useEffect(
+    () => () => {
+      const { cancelConvId } = sendCoordRef.current.switchContext(null);
+      if (cancelConvId) {
+        void screenRecord.aiCancel(cancelConvId);
+      }
+    },
+    [],
+  );
+  // 流式完成后记住思考耗时，使刷新落盘后的末条助手消息无缝保留「已思考 Ns」胶囊读数
+  const committedThoughtMsRef = useRef<Map<string, number>>(new Map());
+  const [msgThoughtMs, setMsgThoughtMs] = useState<Record<number, number>>({});
 
   // 计算当前是否已配置对话模型
   const chatModelLabel = useMemo(() => {
@@ -339,7 +571,9 @@ export function AiAssistantWorkspace({
     return first && first.models[0] ? `${first.name} · ${first.models[0]}` : null;
   }, [settings]);
 
-  const aiReady = chatModelLabel !== null;
+  const aiAssistantAllowed =
+    Boolean(settings?.screenRecord?.allowAiAssistant) && !settings?.general?.offlineMode;
+  const aiReady = chatModelLabel !== null && aiAssistantAllowed;
 
   const { data: conversations = [] } = useQuery({
     queryKey: ['sr-ai-convs'],
@@ -351,29 +585,35 @@ export function AiAssistantWorkspace({
     queryFn: () => system.mcpStatus(),
   });
 
-  // 接管来自「动态」页的「问 AI」上下文跳转
+  // 接管来自「动态」页的「问 AI」上下文跳转（统一经 switchConversationContext 失效旧代次并取消旧流，B7 / P2-13）
   useEffect(() => {
     if (!st.pendingAskSegment) return;
     const seg = st.pendingAskSegment;
     st.setPendingAskSegment(null);
+    switchConversationContext(null);
     setAttachedFrame(null);
     setAttachedSegment(seg);
     setScopeKind('day');
-    setActiveConvId(null);
     requestAnimationFrame(() => inputRef.current?.focus());
-  }, [st]);
+  }, [st, switchConversationContext]);
 
-  // 接管来自 LUCI 瞬间浏览器（FrameLightbox）的「✦ 问此瞬间」上下文跳转
+  // 接管来自 LUCI 瞬间浏览器（FrameLightbox）的「✦ 问此瞬间」上下文跳转（统一经 switchConversationContext 失效旧代次并取消旧流，B7 / P2-13）
   useEffect(() => {
     if (!st.pendingAskFrame) return;
     const f = st.pendingAskFrame;
     st.setPendingAskFrame(null);
+    switchConversationContext(null);
     setAttachedSegment(null);
     setAttachedFrame(f);
     setScopeKind('day');
-    setActiveConvId(null);
     requestAnimationFrame(() => inputRef.current?.focus());
-  }, [st]);
+  }, [st, switchConversationContext]);
+
+  const { data: healthSnap } = useQuery({
+    queryKey: ['sr-ai-health'],
+    queryFn: () => screenRecord.aiHealthSnapshot(),
+    staleTime: 30_000,
+  });
 
   const { data: messages = [] } = useQuery({
     queryKey: ['sr-ai-msgs', activeConvId],
@@ -384,6 +624,17 @@ export function AiAssistantWorkspace({
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length, streaming?.text]);
+
+  useEffect(() => {
+    if (streaming || !activeConvId || messages.length === 0) return;
+    const pendingMs = committedThoughtMsRef.current.get(activeConvId);
+    if (pendingMs === undefined) return;
+    const last = messages[messages.length - 1];
+    if (last && last.role === 'assistant' && last.id > 0) {
+      committedThoughtMsRef.current.delete(activeConvId);
+      setMsgThoughtMs((prev) => (prev[last.id] !== undefined ? prev : { ...prev, [last.id]: pendingMs }));
+    }
+  }, [messages, streaming, activeConvId]);
 
   const quickPrompts = useMemo(
     () =>
@@ -400,14 +651,19 @@ export function AiAssistantWorkspace({
               prompt: '根据今天的屏幕记录，帮我写一份简洁的 Markdown 站会日报（今日亮点、完成项、进行中与阻塞）。',
             },
             {
-              title: '分析分心诱因',
-              desc: '找出最常打断心流的软件与时段',
-              prompt: '分析一下我今天哪些时段最容易分心，最常被什么窗口或网站拉出专注状态，给 2 条具体建议。',
+              title: '常见中断分析',
+              desc: '看看今天最常被什么软件和时段打断',
+              prompt: '分析一下我今天哪些时段最容易中断，最常被什么窗口或网站打断，给 2 条具体建议。',
             },
             {
               title: '回顾刚看过的资料',
               desc: '整理浏览过的网页、文档与关键信息',
               prompt: '帮我梳理我今天浏览或阅读过的关键文档、网页与报错要点。',
+            },
+            {
+              title: '补充空白时段',
+              desc: '一句话记录睡觉、玩手机或线下开会（来源备注手动）',
+              prompt: '__prefill_backfill__',
             },
           ]
         : [
@@ -427,20 +683,16 @@ export function AiAssistantWorkspace({
               prompt: 'Analyze when I got distracted today and which apps or sites broke my focus most often.',
             },
             {
-              title: 'Recall docs & links',
-              desc: 'List key pages, files, and notes seen on screen',
-              prompt: 'List the key pages, files, and technical notes I looked at today.',
+              title: 'Fill blank time',
+              desc: 'Describe sleep, phone, or offline meetings in plain words',
+              prompt: '__prefill_backfill__',
             },
           ],
     [isZh],
   );
 
   const handleNewChat = () => {
-    if (streaming) {
-      void screenRecord.aiCancel(streaming.convId);
-      setStreaming(null);
-    }
-    setActiveConvId(null);
+    switchConversationContext(null);
     setAttachedSegment(null);
     setAttachedFrame(null);
     setInput('');
@@ -448,25 +700,76 @@ export function AiAssistantWorkspace({
   };
 
   const handleDeleteConv = async (id: string) => {
+    const coord = sendCoordRef.current;
+    // B7：删除 IPC 发起前即登记删除中锁定，阻断该会话新发送并立刻取消其流
+    const { cancelConvId } = coord.beginDelete(id);
+    if (cancelConvId) {
+      void screenRecord.aiCancel(cancelConvId);
+      setStreaming((prev) => (prev?.convId === cancelConvId ? null : prev));
+    }
     try {
       await screenRecord.aiDeleteConversation(id);
-      if (activeConvId === id) setActiveConvId(null);
+      // B7：按最新活跃会话与流归属收口，绝不误清期间切走的其他会话
+      const res = coord.completeDelete(id);
+      if (res.cancelConvId) {
+        void screenRecord.aiCancel(res.cancelConvId);
+        setStreaming((prev) => (prev?.convId === res.cancelConvId ? null : prev));
+      }
+      if (res.clearedActive) {
+        setActiveConvId(null);
+      }
       await qc.invalidateQueries({ queryKey: ['sr-ai-convs'] });
     } catch (err) {
+      coord.failDelete(id);
       notify.error(err);
     }
   };
 
   const handleSend = useCallback(
-    async (overridePrompt?: string) => {
+    async (overridePrompt?: string, forceChat = false) => {
       const text = (overridePrompt ?? input).trim();
-      if (!text || streaming) return;
+      const coord = sendCoordRef.current;
+      if (!text || streaming || backfillParsing || !coord.canBeginSend()) return;
+
+      // 当输入自然语言描述空白/离线活动（如「12:30到14:00睡觉，14:00到14:30玩手机」）时，优先解析为可编辑确认卡
+      if (!forceChat && !attachedFrame && !attachedSegment && looksLikeBackfillIntent(text)) {
+        setBackfillParsing(true);
+        setInput('');
+        setSkillsOpen(false);
+        try {
+          const res = await screenRecord.parseManualBackfill({
+            dayKey: st.dayKey,
+            prompt: text,
+          });
+          setBackfillCard({
+            prompt: text,
+            dayKey: res.dayKey,
+            entries: res.entries,
+            parserMode: res.parserMode,
+            warning: res.warning,
+            saving: false,
+            savedIds: null,
+          });
+        } catch (err) {
+          notify.error(err);
+          setInput(text);
+        } finally {
+          setBackfillParsing(false);
+        }
+        return;
+      }
+
       if (!aiReady) {
         onOpenAiSettings?.();
         return;
       }
 
-      let targetConvId = activeConvId;
+      // B7：在首次异步操作（创建会话）前即锁定提交并分配发送代次，每次 await 后均复核令牌，过期即退出
+      const started = coord.beginSend();
+      if (!started) return;
+      const { token: myStreamSeq } = started;
+
+      let targetConvId = started.targetConvId;
       if (!targetConvId) {
         try {
           const created = await screenRecord.aiCreateConversation({
@@ -474,23 +777,31 @@ export function AiAssistantWorkspace({
             scopeKind,
             scopeDayKey: attachedSegment?.dayKey ?? st.dayKey,
           });
-          targetConvId = created.id;
-          setActiveConvId(created.id);
+          if (!coord.isTokenCurrent(myStreamSeq)) {
+            return;
+          }
           await qc.invalidateQueries({ queryKey: ['sr-ai-convs'] });
+          if (!coord.isTokenCurrent(myStreamSeq)) {
+            return;
+          }
+          targetConvId = created.id;
         } catch (err) {
-          notify.error(err);
+          if (coord.abortPrepare(myStreamSeq)) {
+            notify.error(err);
+          }
           return;
         }
       }
 
+      if (!coord.finishPrepare(myStreamSeq, targetConvId)) {
+        return;
+      }
+      setActiveConvId(targetConvId);
+
       const segIdToSend = attachedSegment?.id ?? null;
       const frameCtx = attachedFrame;
       const dayForSend = attachedSegment?.dayKey ?? st.dayKey;
-      const contentForSend = frameCtx
-        ? `[参考画面 ${fmtHm(frameCtx.tsMs)} · ${frameCtx.appName}${frameCtx.subwindowName ? ` · ${frameCtx.subwindowName}` : ''}]\n${
-            frameCtx.ocrText.trim() ? `画面 OCR 节选：${frameCtx.ocrText.trim().slice(0, 600)}\n\n` : ''
-          }${text}`
-        : text;
+      // 附件仅传截帧 ID 给后端，由后端严格复核 privacy_mode = 'capture' 后再组装上下文，绝不在前端拼接明文绕过检查（B2）
       setInput('');
       setAttachedSegment(null);
       setAttachedFrame(null);
@@ -510,50 +821,94 @@ export function AiAssistantWorkspace({
       };
       qc.setQueryData<SrAiMessage[]>(['sr-ai-msgs', targetConvId], (prev = []) => [...prev, optimisticUser]);
 
+      const sendStartedAt = Date.now();
+      let recordedThoughtMs: number | null = null;
       setStreaming({
         convId: targetConvId,
         model: chatModelLabel ?? '',
         text: '',
         reasoning: '',
         evidence: frameCtx ? { frames: [frameCtx], segments: [] } : { frames: [], segments: [] },
+        startedAt: sendStartedAt,
+        thoughtMs: null,
       });
 
       try {
         await screenRecord.aiSend(
           {
             convId: targetConvId,
-            content: contentForSend,
+            content: text,
             scopeKind,
             scopeDayKey: dayForSend,
             attachedSegmentId: segIdToSend,
+            attachedFrameId: frameCtx?.id ?? null,
           },
           (ev) => {
+            const isCurrent = coord.shouldApplyEvent(myStreamSeq, targetConvId);
+            if (!isCurrent) {
+              // 后台旧会话若正常落库，仅刷新其对应消息缓存，绝不污染当前活跃会话状态（P2-13）
+              if (ev.type === 'done') {
+                void qc.invalidateQueries({ queryKey: ['sr-ai-msgs', targetConvId] });
+                void qc.invalidateQueries({ queryKey: ['sr-ai-convs'] });
+              }
+              return;
+            }
             if (ev.type === 'start') {
-              setStreaming((prev) => (prev ? { ...prev, model: ev.model } : prev));
+              setStreaming((prev) =>
+                prev && prev.convId === targetConvId ? { ...prev, model: ev.model } : prev,
+              );
             } else if (ev.type === 'evidence') {
-              setStreaming((prev) => (prev ? { ...prev, evidence: ev.evidence } : prev));
+              setStreaming((prev) =>
+                prev && prev.convId === targetConvId ? { ...prev, evidence: ev.evidence } : prev,
+              );
             } else if (ev.type === 'reasoning') {
-              setStreaming((prev) => (prev ? { ...prev, reasoning: prev.reasoning + ev.text } : prev));
+              setStreaming((prev) =>
+                prev && prev.convId === targetConvId
+                  ? { ...prev, reasoning: prev.reasoning + ev.text }
+                  : prev,
+              );
             } else if (ev.type === 'delta') {
-              setStreaming((prev) => (prev ? { ...prev, text: prev.text + ev.text } : prev));
+              if (recordedThoughtMs === null) {
+                recordedThoughtMs = Math.max(800, Date.now() - sendStartedAt);
+              }
+              const capturedMs = recordedThoughtMs;
+              setStreaming((prev) =>
+                prev && prev.convId === targetConvId
+                  ? {
+                      ...prev,
+                      text: prev.text + ev.text,
+                      thoughtMs: prev.thoughtMs ?? capturedMs,
+                    }
+                  : prev,
+              );
             } else if (ev.type === 'done') {
-              setStreaming(null);
+              const finalMs = recordedThoughtMs ?? Math.max(800, Date.now() - sendStartedAt);
+              committedThoughtMsRef.current.set(targetConvId, finalMs);
+              coord.finishStream(myStreamSeq, targetConvId);
+              setStreaming((prev) => (prev?.convId === targetConvId ? null : prev));
               void qc.invalidateQueries({ queryKey: ['sr-ai-msgs', targetConvId] });
               void qc.invalidateQueries({ queryKey: ['sr-ai-convs'] });
             } else if (ev.type === 'error') {
-              setStreaming(null);
+              coord.finishStream(myStreamSeq, targetConvId);
+              setStreaming((prev) => (prev?.convId === targetConvId ? null : prev));
               notify.error(ev.message);
               void qc.invalidateQueries({ queryKey: ['sr-ai-msgs', targetConvId] });
             }
           },
         );
       } catch (err) {
-        setStreaming(null);
-        notify.error(err);
+        if (coord.shouldApplyEvent(myStreamSeq, targetConvId)) {
+          coord.finishStream(myStreamSeq, targetConvId);
+          setStreaming((prev) => (prev?.convId === targetConvId ? null : prev));
+          notify.error(err);
+        }
+      } finally {
+        if (coord.finishStream(myStreamSeq, targetConvId)) {
+          setStreaming((prev) => (prev?.convId === targetConvId ? null : prev));
+        }
       }
     },
     [
-      activeConvId,
       aiReady,
       attachedFrame,
       attachedSegment,
@@ -564,25 +919,51 @@ export function AiAssistantWorkspace({
       scopeKind,
       st.dayKey,
       streaming,
+      backfillParsing,
     ],
   );
 
+  const handleConfirmInlineBackfill = async () => {
+    if (!backfillCard || backfillCard.saving || backfillCard.entries.length === 0) return;
+    setBackfillCard((prev) => (prev ? { ...prev, saving: true } : prev));
+    try {
+      const res = await screenRecord.applyManualBackfill(backfillCard.entries, 'fill_gaps_only');
+      setBackfillCard((prev) => (prev ? { ...prev, saving: false, savedIds: res.createdIds } : prev));
+      void qc.invalidateQueries({ queryKey: ['sr-day', backfillCard.dayKey] });
+      void qc.invalidateQueries({ queryKey: ['sr-sidebar', backfillCard.dayKey] });
+      notify.success(
+        isZh
+          ? `已补充 ${res.insertedCount} 条记录（来源备注：手动）`
+          : `Saved ${res.insertedCount} manual entr${res.insertedCount === 1 ? 'y' : 'ies'}`,
+      );
+    } catch (err) {
+      setBackfillCard((prev) => (prev ? { ...prev, saving: false } : prev));
+      notify.error(err);
+    }
+  };
+
+  const handleUndoInlineBackfill = async () => {
+    if (!backfillCard?.savedIds?.length) return;
+    try {
+      await screenRecord.deleteManualSessions(backfillCard.savedIds);
+      void qc.invalidateQueries({ queryKey: ['sr-day', backfillCard.dayKey] });
+      void qc.invalidateQueries({ queryKey: ['sr-sidebar', backfillCard.dayKey] });
+      setBackfillCard(null);
+      notify.info(isZh ? '已撤销本次手动补充' : 'Undid manual backfill');
+    } catch (err) {
+      notify.error(err);
+    }
+  };
+
   const handleStop = () => {
-    if (!streaming) return;
-    void screenRecord.aiCancel(streaming.convId);
+    const { cancelConvId } = sendCoordRef.current.stopActiveStream();
+    const stopId = cancelConvId ?? streaming?.convId ?? null;
+    if (!stopId) return;
+    void screenRecord.aiCancel(stopId);
     setStreaming(null);
   };
 
-  const toggleReasoning = (msgId: number) => {
-    setExpandedReasoning((prev) => {
-      const next = new Set(prev);
-      if (next.has(msgId)) next.delete(msgId);
-      else next.add(msgId);
-      return next;
-    });
-  };
-
-  const hasThread = messages.length > 0 || streaming !== null;
+  const hasThread = messages.length > 0 || streaming !== null || backfillCard !== null || backfillParsing;
 
   return (
     <div className={`st-ai-shell${railOpen ? '' : ' is-rail-closed'}`}>
@@ -615,8 +996,7 @@ export function AiAssistantWorkspace({
                 key={cv.id}
                 className={`st-ai-conv-item${activeConvId === cv.id ? ' is-on' : ''}`}
                 onClick={() => {
-                  if (streaming) handleStop();
-                  setActiveConvId(cv.id);
+                  switchConversationContext(cv.id);
                   if (cv.scopeKind === 'day' || cv.scopeKind === 'week' || cv.scopeKind === 'all') {
                     setScopeKind(cv.scopeKind);
                   }
@@ -669,8 +1049,20 @@ export function AiAssistantWorkspace({
             type="button"
             className="st-ai-model-pill"
             onClick={() => onOpenAiSettings?.()}
-            title={isZh ? '前往 AI 设置切换对话模型' : 'Configure chat model'}
+            title={healthSnap?.chat.message || (isZh ? '前往 AI 设置切换对话模型' : 'Configure chat model')}
           >
+            <span
+              className={`st-ais-dot ${
+                healthSnap?.chat.state === 'ready'
+                  ? 'is-ready'
+                  : healthSnap?.chat.state === 'error'
+                    ? 'is-error'
+                    : healthSnap?.chat.state === 'offline'
+                      ? 'is-offline'
+                      : 'is-idle'
+              }`}
+              aria-hidden="true"
+            />
             <Bot size={13} />
             <span className="cn-truncate">{chatModelLabel || (isZh ? '未配置模型 · 去设置' : 'Configure model')}</span>
             <Settings2 size={12} style={{ opacity: 0.65 }} />
@@ -740,7 +1132,18 @@ export function AiAssistantWorkspace({
                       key={qp.title}
                       type="button"
                       className="st-ai-starter"
-                      onClick={() => void handleSend(qp.prompt)}
+                      onClick={() => {
+                        if (qp.prompt === '__prefill_backfill__') {
+                          setInput(
+                            isZh
+                              ? '今天 12:30 到 14:00 我在睡觉，14:00 到 14:30 在玩手机'
+                              : '12:30 to 14:00 sleeping, 14:00 to 14:30 on phone',
+                          );
+                          requestAnimationFrame(() => inputRef.current?.focus());
+                        } else {
+                          void handleSend(qp.prompt);
+                        }
+                      }}
                     >
                       <strong>{qp.title}</strong>
                       <span>{qp.desc}</span>
@@ -858,7 +1261,9 @@ export function AiAssistantWorkspace({
                   );
                 }
 
-                const isReasonOpen = expandedReasoning.has(msg.id);
+                const msgSteps = buildMemoryThoughtSteps(msg.evidence, isZh);
+                const hasThought = Boolean(msg.reasoning) || msgSteps.length > 0;
+                const savedDurationMs = msgThoughtMs[msg.id] ?? null;
                 return (
                   <div key={msg.id} className="st-ai-msg is-assistant">
                     <div className="st-ai-avatar">
@@ -871,18 +1276,15 @@ export function AiAssistantWorkspace({
                         onOpenLightbox={onOpenLightbox}
                       />
 
-                      {msg.reasoning && (
-                        <div className="st-ai-reason">
-                          <button
-                            type="button"
-                            className="st-ai-reason__btn"
-                            onClick={() => toggleReasoning(msg.id)}
-                          >
-                            {isReasonOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                            <span>{isZh ? '思考过程' : 'Reasoning'}</span>
-                          </button>
-                          {isReasonOpen && <pre className="st-ai-reason__body">{msg.reasoning}</pre>}
-                        </div>
+                      {hasThought && (
+                        <ThoughtMatrix
+                          active={false}
+                          reasoning={msg.reasoning}
+                          steps={msgSteps}
+                          durationMs={savedDurationMs}
+                          seed={`st-ai-msg-${msg.id}`}
+                          doneVerb={msg.reasoning ? undefined : isZh ? '已检索记忆' : 'Memory trace'}
+                        />
                       )}
 
                       <SimpleMarkdown text={msg.content} />
@@ -915,47 +1317,284 @@ export function AiAssistantWorkspace({
               })}
 
               {/* 正在流式输出的回复 */}
-              {streaming && (
-                <div className="st-ai-msg is-assistant">
-                  <div className="st-ai-avatar is-live">
-                    <Loader2 size={13} className="st-dy-spin" />
+              {streaming && (() => {
+                const liveSteps = buildMemoryThoughtSteps(streaming.evidence, isZh);
+                const isThinkingLive = !streaming.text;
+                const liveHint =
+                  streaming.reasoning
+                    ? undefined
+                    : streaming.evidence.frames.length > 0 || streaming.evidence.segments.length > 0
+                      ? isZh
+                        ? `已命中 ${streaming.evidence.frames.length} 帧画面与 ${streaming.evidence.segments.length} 段动态，正在整理回答…`
+                        : `Found ${streaming.evidence.frames.length} frames & ${streaming.evidence.segments.length} segments, drafting…`
+                      : isZh
+                        ? '正在检索本机屏幕记忆与活动轨迹…'
+                        : 'Retrieving local screen memory and timeline…';
+                return (
+                  <div className="st-ai-msg is-assistant">
+                    <div className="st-ai-avatar is-live">
+                      <Sparkles size={13} />
+                    </div>
+                    <div className="st-ai-asst-col">
+                      <ToolTraceLines
+                        evidence={streaming.evidence}
+                        isZh={isZh}
+                        onOpenLightbox={onOpenLightbox}
+                      />
+                      <ThoughtMatrix
+                        active={isThinkingLive}
+                        reasoning={streaming.reasoning}
+                        steps={liveSteps}
+                        startedAt={streaming.startedAt}
+                        durationMs={streaming.thoughtMs}
+                        statusText={liveHint}
+                        seed={`st-ai-live-${streaming.startedAt}`}
+                      />
+                      {streaming.text && <SimpleMarkdown text={streaming.text} />}
+                      <EvidenceTray
+                        evidence={streaming.evidence}
+                        isZh={isZh}
+                        animateRecall
+                        runKey={`st-ai-ev-${streaming.startedAt}`}
+                        onOpenLightbox={onOpenLightbox}
+                        onJumpSegment={onJumpSegment}
+                      />
+                    </div>
                   </div>
-                  <div className="st-ai-asst-col">
-                    <ToolTraceLines
-                      evidence={streaming.evidence}
-                      isZh={isZh}
-                      onOpenLightbox={onOpenLightbox}
-                    />
-                    {streaming.reasoning && (
-                      <div className="st-ai-reason">
-                        <div className="st-ai-reason__btn">
-                          <Loader2 size={11} className="st-dy-spin" />
-                          <span>{isZh ? '正在思考…' : 'Thinking…'}</span>
-                        </div>
-                        <pre className="st-ai-reason__body">{streaming.reasoning}</pre>
-                      </div>
-                    )}
-                    {streaming.text ? (
-                      <SimpleMarkdown text={streaming.text} />
-                    ) : (
-                      <p className="st-ai-thinking-hint">
-                        {isZh ? '正在检索本机屏幕记忆并组织回答…' : 'Retrieving screen memory and drafting answer…'}
-                      </p>
-                    )}
-                    <EvidenceTray
-                      evidence={streaming.evidence}
-                      isZh={isZh}
-                      onOpenLightbox={onOpenLightbox}
-                      onJumpSegment={onJumpSegment}
-                    />
-                  </div>
-                </div>
-              )}
+                );
+              })()}
 
               <div ref={bottomRef} />
             </div>
           )}
         </div>
+
+        {/* 自然语言补录内嵌确认卡（人类确认后才原子入库，来源固定备注为手动） */}
+        {(backfillParsing || backfillCard) && (
+          <div className="st-ai-bf-wrap">
+            {backfillParsing ? (
+              <div className="st-ai-bf-card">
+                <ThoughtMatrix
+                  active
+                  size="sm"
+                  liveVerb={isZh ? '解析时段' : 'Parsing'}
+                  statusText={isZh ? '正在结合当日空白区间解析你的活动说明…' : 'Parsing activity time ranges…'}
+                  seed="ai-bf-parse"
+                />
+              </div>
+            ) : (
+              backfillCard && (
+                <div className="st-ai-bf-card">
+                  <div className="st-ai-bf-head">
+                    <div>
+                      <strong>
+                        {backfillCard.savedIds
+                          ? isZh
+                            ? `已补充 ${backfillCard.savedIds.length} 条记录到时间线`
+                            : `Added ${backfillCard.savedIds.length} manual record(s)`
+                          : isZh
+                            ? '确认补充空白时段'
+                            : 'Confirm Blank-Time Backfill'}
+                      </strong>
+                      <span className="st-ai-bf-sub">「{backfillCard.prompt}」</span>
+                    </div>
+                    <span className="st-manual-src-pill">{isZh ? '来源：手动' : 'Manual'}</span>
+                  </div>
+
+                  {backfillCard.warning && (
+                    <div className="st-bf-hint">{backfillCard.warning}</div>
+                  )}
+
+                  <div className="st-ai-bf-list">
+                    {backfillCard.entries.map((entry, idx) => {
+                      const fmtTimeInput = (ms: number) => {
+                        const dt = new Date(ms);
+                        return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+                      };
+                      const toDayMs = (hhmm: string) => {
+                        const [y, m, d] = backfillCard.dayKey.split('-').map(Number);
+                        const [hh, mm] = hhmm.split(':').map(Number);
+                        return new Date(y || 2026, (m || 1) - 1, d || 1, hh || 0, mm || 0).getTime();
+                      };
+                      return (
+                        <div key={idx} className="st-ai-bf-item">
+                          {backfillCard.savedIds ? (
+                            <>
+                              <span className="cn-numeric st-ai-bf-time">
+                                {fmtHm(entry.startMs)}–{fmtHm(entry.endMs)}
+                              </span>
+                              <span className="st-ai-bf-summary">
+                                <strong>{entry.note}</strong>
+                                <em>{formatManualCategoryLabel(entry.manualTag, entry.stage, isZh)}</em>
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <input
+                                className="st-input cn-numeric"
+                                type="time"
+                                style={{ width: 84, height: 28, fontSize: 12 }}
+                                value={fmtTimeInput(entry.startMs)}
+                                onChange={(e) =>
+                                  setBackfillCard((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          entries: prev.entries.map((it, i) =>
+                                            i === idx ? { ...it, startMs: toDayMs(e.target.value) } : it,
+                                          ),
+                                        }
+                                      : prev,
+                                  )
+                                }
+                              />
+                              <span style={{ opacity: 0.45 }}>–</span>
+                              <input
+                                className="st-input cn-numeric"
+                                type="time"
+                                style={{ width: 84, height: 28, fontSize: 12 }}
+                                value={fmtTimeInput(entry.endMs)}
+                                onChange={(e) =>
+                                  setBackfillCard((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          entries: prev.entries.map((it, i) =>
+                                            i === idx ? { ...it, endMs: toDayMs(e.target.value) } : it,
+                                          ),
+                                        }
+                                      : prev,
+                                  )
+                                }
+                              />
+                              <input
+                                className="st-input"
+                                style={{ flex: 1, height: 28, fontSize: 12.5, minWidth: 96 }}
+                                value={entry.note}
+                                onChange={(e) =>
+                                  setBackfillCard((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          entries: prev.entries.map((it, i) =>
+                                            i === idx ? { ...it, note: e.target.value } : it,
+                                          ),
+                                        }
+                                      : prev,
+                                  )
+                                }
+                              />
+                              <Select
+                                size="sm"
+                                style={{ minWidth: 98 }}
+                                ariaLabel={isZh ? '归类' : 'Category'}
+                                value={entry.stage}
+                                onChange={(v) =>
+                                  setBackfillCard((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          entries: prev.entries.map((it, i) =>
+                                            i === idx ? { ...it, stage: v as ScreenStage } : it,
+                                          ),
+                                        }
+                                      : prev,
+                                  )
+                                }
+                                options={[
+                                  { value: 'away', label: isZh ? '休息离开' : 'Away' },
+                                  { value: 'flow', label: isZh ? '深度' : 'Focus' },
+                                  { value: 'create', label: isZh ? '工作' : 'Work' },
+                                  { value: 'browse', label: isZh ? '浏览' : 'Browse' },
+                                  { value: 'distract', label: isZh ? '娱乐' : 'Leisure' },
+                                ]}
+                              />
+                              <input
+                                className="st-input"
+                                style={{ width: 92, height: 28, fontSize: 12 }}
+                                value={entry.manualTag ?? ''}
+                                placeholder={isZh ? '标签' : 'Tag'}
+                                onChange={(e) =>
+                                  setBackfillCard((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          entries: prev.entries.map((it, i) =>
+                                            i === idx ? { ...it, manualTag: e.target.value || null } : it,
+                                          ),
+                                        }
+                                      : prev,
+                                  )
+                                }
+                              />
+                              {backfillCard.entries.length > 1 && (
+                                <button
+                                  type="button"
+                                  className="st-icon-btn"
+                                  style={{ width: 24, height: 24 }}
+                                  aria-label={isZh ? '移除此条' : 'Remove row'}
+                                  onClick={() =>
+                                    setBackfillCard((prev) =>
+                                      prev
+                                        ? { ...prev, entries: prev.entries.filter((_, i) => i !== idx) }
+                                        : prev,
+                                    )
+                                  }
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="st-ai-bf-foot">
+                    {backfillCard.savedIds ? (
+                      <>
+                        <Button variant="secondary" size="sm" onClick={() => void handleUndoInlineBackfill()}>
+                          {isZh ? '撤销' : 'Undo'}
+                        </Button>
+                        <Button variant="primary" size="sm" onClick={() => setBackfillCard(null)}>
+                          {isZh ? '完成' : 'Done'}
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="st-dy-link-btn"
+                          onClick={() => {
+                            const p = backfillCard.prompt;
+                            setBackfillCard(null);
+                            void handleSend(p, true);
+                          }}
+                        >
+                          {isZh ? '改为普通问答' : 'Ask as chat instead'}
+                        </button>
+                        <div style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>
+                          <Button variant="secondary" size="sm" onClick={() => setBackfillCard(null)}>
+                            {isZh ? '取消' : 'Cancel'}
+                          </Button>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            loading={backfillCard.saving}
+                            onClick={() => void handleConfirmInlineBackfill()}
+                          >
+                            {isZh ? '确认写入时间线' : 'Save to Timeline'}
+                          </Button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )
+            )}
+          </div>
+        )}
 
         {/* 底部输入框 */}
         <div className="st-ai-composer-wrap">
@@ -1046,7 +1685,7 @@ export function AiAssistantWorkspace({
                   aria-haspopup="menu"
                   className={`st-ai-scope-chip${skillsOpen ? ' is-on' : ''}`}
                   onClick={() => setSkillsOpen((v) => !v)}
-                  title={isZh ? 'LUCI 快捷记忆技能' : 'Quick memory skills'}
+                  title={isZh ? '快捷指令' : 'Quick prompts'}
                 >
                   <Slash size={11} />
                   <span>{isZh ? '技能' : 'Skills'}</span>
@@ -1069,6 +1708,26 @@ export function AiAssistantWorkspace({
                       className="st-ai-skill-item"
                       onClick={() => {
                         setSkillsOpen(false);
+                        setInput(
+                          isZh
+                            ? '今天 12:30 到 14:00 我在睡觉，14:00 到 14:30 在玩手机'
+                            : '12:30 to 14:00 sleeping, 14:00 to 14:30 on phone',
+                        );
+                        requestAnimationFrame(() => inputRef.current?.focus());
+                      }}
+                    >
+                      <Clock size={13} style={{ color: 'var(--cn-accent)' }} />
+                      <div>
+                        <strong>{isZh ? '用一句话补充空白时段' : 'Fill blank time in plain words'}</strong>
+                        <span>{isZh ? '例如：中午在睡觉、刚才玩手机，确认后记为手动' : 'Describe offline time like sleep or phone'}</span>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="st-ai-skill-item"
+                      onClick={() => {
+                        setSkillsOpen(false);
                         void screenRecord
                           .lifeGenerate(st.dayKey)
                           .then(() => {
@@ -1085,7 +1744,9 @@ export function AiAssistantWorkspace({
                         <span>{isZh ? '自动归纳为本机纯文本 daily/*.md' : 'Write plain Markdown daily/*.md'}</span>
                       </div>
                     </button>
-                    {quickPrompts.map((qp) => (
+                    {quickPrompts
+                      .filter((qp) => qp.prompt !== '__prefill_backfill__')
+                      .map((qp) => (
                       <button
                         key={qp.title}
                         type="button"

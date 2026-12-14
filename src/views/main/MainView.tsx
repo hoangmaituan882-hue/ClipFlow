@@ -49,22 +49,22 @@ const NAV: { id: Page; icon: LucideIcon }[] = [
 ];
 
 export default function MainView() {
+  const [page, setPage] = useState<Page>('library');
   return (
     <NotesShelfProvider defaultSidebarOpen={true}>
-      <ScreenTimeProvider defaultSidebarOpen={true}>
-        <MainViewInner />
+      <ScreenTimeProvider defaultSidebarOpen={true} active={page === 'screenTime'}>
+        <MainViewInner page={page} setPage={setPage} />
       </ScreenTimeProvider>
     </NotesShelfProvider>
   );
 }
 
-function MainViewInner() {
+function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   useLiveInvalidation();
   const shelf = useNotesShelf();
   const screenTime = useScreenTime();
-  const [page, setPage] = useState<Page>('library');
   const [showMainNavInNotes, setShowMainNavInNotes] = useState(false);
   const [showMainNavInScreenTime, setShowMainNavInScreenTime] = useState(false);
   const [leaving, setLeaving] = useState<{ page: Page; dir: 1 | -1 } | null>(null);
@@ -101,7 +101,7 @@ function MainViewInner() {
       leaveTimerRef.current = null;
       setLeaving(null);
     }, outMs + 24);
-  }, [screenTime, shelf]);
+  }, [screenTime, setPage, shelf]);
 
   useEffect(() => {
     return () => {

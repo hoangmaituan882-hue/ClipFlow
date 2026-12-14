@@ -1,5 +1,5 @@
 import { Download, Film, Pause, Play, RefreshCw, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { screenRecord } from '@/lib/ipc';
@@ -14,6 +14,43 @@ type ReplayState = 'idle' | 'building' | 'ready';
 
 const RANGE_OPTIONS = [1, 2, 3, 7] as const;
 const SPEED_OPTIONS = [4, 8, 16] as const;
+export const REPLAY_SAMPLE_CAP = 800;
+export const GIF_EXPORT_SAMPLE_CAP = 180;
+
+/** 返回回放与 GIF 导出的透明采样摘要（P2-07）。 */
+export function describeReplaySampling(opts: {
+  loadedCount: number;
+  trimmedCount: number;
+  knownDayCount?: number;
+  rangeDays: number;
+}): { replaySampled: boolean; gifSampled: boolean; gifTargetCount: number } {
+  const replaySampled =
+    opts.loadedCount >= REPLAY_SAMPLE_CAP ||
+    (opts.rangeDays === 1 && typeof opts.knownDayCount === 'number' && opts.knownDayCount > opts.loadedCount);
+  const gifSampled = opts.trimmedCount > GIF_EXPORT_SAMPLE_CAP;
+  return {
+    replaySampled,
+    gifSampled,
+    gifTargetCount: Math.min(opts.trimmedCount, GIF_EXPORT_SAMPLE_CAP),
+  };
+}
+
+/** 生产回放请求代次控制器：切换日期/应用/范围或卸载时失效旧代次，彻底阻断慢请求迟到写串范围（B4 / P2-07）。 */
+export function createReplayBuildController() {
+  let seq = 0;
+  return {
+    begin(): number {
+      seq += 1;
+      return seq;
+    },
+    invalidate(): void {
+      seq += 1;
+    },
+    isCurrent(token: number): boolean {
+      return token === seq;
+    },
+  };
+}
 
 export function ReplayCard({
   endDayKey,
@@ -42,12 +79,19 @@ export function ReplayCard({
   const [playing, setPlaying] = useState(false);
   const [fps, setFps] = useState<number>(8);
   const [exporting, setExporting] = useState(false);
+  const buildCtrlRef = useRef(createReplayBuildController());
 
-  // 切换日期、应用或范围时按苹果工具逻辑回到未制作态（按需制作，避免自动占内存）
+  // 切换日期、应用、范围或卸载时递增制作代次，彻底丢弃迟到响应防串范围（B4 / P2-07）
   useEffect(() => {
+    const ctrl = buildCtrlRef.current;
+    ctrl.invalidate();
     setState('idle');
+    setShowSpinner(false);
     setPlaying(false);
     setFrames([]);
+    return () => {
+      ctrl.invalidate();
+    };
   }, [endDayKey, appId, rangeDays]);
 
   // 回放定时器
@@ -61,23 +105,31 @@ export function ReplayCard({
   }, [playing, state, frames.length, fps, trimStart, trimEnd]);
 
   const handleBuild = async () => {
+    const ctrl = buildCtrlRef.current;
+    const mySeq = ctrl.begin();
     setState('building');
     setShowSpinner(false);
     // 150ms 延迟显现加载圈（遵循 HIG，防止快图闪圈）
-    const spinTimer = window.setTimeout(() => setShowSpinner(true), 150);
+    const spinTimer = window.setTimeout(() => {
+      if (ctrl.isCurrent(mySeq)) setShowSpinner(true);
+    }, 150);
     try {
       const list = await screenRecord.replayFrames(endDayKey, rangeDays, appId);
+      if (!ctrl.isCurrent(mySeq)) return;
       setFrames(list);
       setTrimStart(0);
       setTrimEnd(Math.max(0, list.length - 1));
       setCursor(0);
       setState('ready');
     } catch (err) {
+      if (!ctrl.isCurrent(mySeq)) return;
       notify.error(err);
       setState('idle');
     } finally {
       window.clearTimeout(spinTimer);
-      setShowSpinner(false);
+      if (ctrl.isCurrent(mySeq)) {
+        setShowSpinner(false);
+      }
     }
   };
 
@@ -87,6 +139,16 @@ export function ReplayCard({
   );
   const activeFrame = frames[cursor] ?? trimmedFrames[0] ?? null;
   const estSecs = trimmedFrames.length > 0 ? Math.max(1, Math.round(trimmedFrames.length / fps)) : 0;
+  const sampling = useMemo(
+    () =>
+      describeReplaySampling({
+        loadedCount: frames.length,
+        trimmedCount: trimmedFrames.length,
+        knownDayCount: frameCount,
+        rangeDays,
+      }),
+    [frames.length, trimmedFrames.length, frameCount, rangeDays],
+  );
 
   const handleExport = async () => {
     if (trimmedFrames.length === 0) return;
@@ -96,7 +158,15 @@ export function ReplayCard({
         trimmedFrames.map((f) => f.relPath),
         fps,
       );
-      notify.success(isZh ? `已导出延时回放：${path}` : `Exported GIF: ${path}`);
+      notify.success(
+        sampling.gifSampled
+          ? isZh
+            ? `已均匀采样 ${sampling.gifTargetCount} 帧导出延时 GIF：${path}`
+            : `Exported GIF (sampled ${sampling.gifTargetCount} of ${trimmedFrames.length} frames): ${path}`
+          : isZh
+            ? `已导出延时回放：${path}`
+            : `Exported GIF: ${path}`,
+      );
     } catch (err) {
       notify.error(err);
     } finally {
@@ -331,6 +401,16 @@ export function ReplayCard({
 
             <span className="cn-numeric" style={{ fontSize: 11.5, color: 'var(--st-ink-3)' }}>
               {trimmedFrames.length} {isZh ? '帧' : 'frames'} · ~{estSecs}s
+              {sampling.replaySampled
+                ? isZh
+                  ? ` · 回放已均匀采样（上限 ${REPLAY_SAMPLE_CAP} 帧）`
+                  : ` · Replay sampled (cap ${REPLAY_SAMPLE_CAP})`
+                : ''}
+              {sampling.gifSampled
+                ? isZh
+                  ? ` · GIF 将均匀采样至 ${GIF_EXPORT_SAMPLE_CAP} 帧`
+                  : ` · GIF samples to ${GIF_EXPORT_SAMPLE_CAP} frames`
+                : ''}
             </span>
 
             <button type="button" className="st-pill-btn" onClick={() => void handleBuild()}>

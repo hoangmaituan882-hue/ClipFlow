@@ -32,6 +32,7 @@ import {
   formatRelativeAgo,
   stageColorVar,
   stageSoftVar,
+  todayDayKey,
 } from '../format';
 import { ScreenTimeSegmented } from '../ScreenTimeSegmented';
 import { fmtCount, fmtSize } from '../storage/storageModel';
@@ -43,6 +44,12 @@ type ListSortKey = 'name' | 'frames' | 'bytes' | 'recent';
 type SortDir = 'asc' | 'desc';
 
 const STAGE_FILTERS: StageFilter[] = ['all', 'flow', 'create', 'browse', 'distract'];
+
+/** 应用墙按所选日返回准确日期文案（历史日不再误标「今日」，B10 / P3-03）。 */
+export function formatAppsSelectedDayLabel(dayKey: string, todayKey: string, isZh: boolean): string {
+  if (dayKey === todayKey) return isZh ? '今日' : 'Today';
+  return isZh ? `当日 (${dayKey.slice(5)})` : dayKey.slice(5);
+}
 
 export function AppsWallTab({
   onSelectApp,
@@ -134,13 +141,17 @@ export function AppsWallTab({
     }
   };
 
+  const todayKey = todayDayKey();
+  const isViewingToday = st.dayKey === todayKey;
+  const selectedDayShort = formatAppsSelectedDayLabel(st.dayKey, todayKey, isZh);
+
   const gridSortOptions = useMemo<{ value: GridSortMode; label: string }[]>(
     () => [
-      { value: 'today', label: isZh ? '按今日' : 'Today' },
+      { value: 'today', label: isViewingToday ? (isZh ? '按今日' : 'Today') : isZh ? '按当日' : 'Selected day' },
       { value: 'month', label: isZh ? '按30日' : '30d' },
       { value: 'frames', label: isZh ? '按帧数' : 'Frames' },
     ],
-    [isZh],
+    [isZh, isViewingToday],
   );
 
   const summary = useMemo(() => {
@@ -206,9 +217,13 @@ export function AppsWallTab({
         <div className="st-apps-head__left">
           <h2 className="st-apps-title">{t('screenTime.tabs.apps')}</h2>
           <span className="st-apps-meta cn-numeric">
-            {isZh
-              ? `${fmtCount(summary.appCount)} 个应用 · ${fmtCount(summary.totalFrames)} 帧 · ${fmtSize(summary.totalBytes)} · 今天 ${fmtCount(summary.activeToday)} 个有记录`
-              : `${fmtCount(summary.appCount)} apps · ${fmtCount(summary.totalFrames)} frames · ${fmtSize(summary.totalBytes)} · ${fmtCount(summary.activeToday)} active today`}
+            {st.dayKey === todayDayKey()
+              ? isZh
+                ? `${fmtCount(summary.appCount)} 个应用 · ${fmtCount(summary.totalFrames)} 帧 · ${fmtSize(summary.totalBytes)} · 今天 ${fmtCount(summary.activeToday)} 个有记录`
+                : `${fmtCount(summary.appCount)} apps · ${fmtCount(summary.totalFrames)} frames · ${fmtSize(summary.totalBytes)} · ${fmtCount(summary.activeToday)} active today`
+              : isZh
+                ? `${fmtCount(summary.appCount)} 个应用 · ${fmtCount(summary.totalFrames)} 帧 · ${fmtSize(summary.totalBytes)} · ${st.dayKey} 当日 ${fmtCount(summary.activeToday)} 个有记录`
+                : `${fmtCount(summary.appCount)} apps · ${fmtCount(summary.totalFrames)} frames · ${fmtSize(summary.totalBytes)} · ${fmtCount(summary.activeToday)} active on ${st.dayKey}`}
           </span>
         </div>
 
@@ -339,7 +354,7 @@ export function AppsWallTab({
               const sparkLen = item.sparkline30d.length;
               const lastTip =
                 item.lastSeenMs > 0
-                  ? `${formatClock(item.lastSeenMs)} · ${isZh ? '今日' : 'Today'} ${formatDuration(item.todayMs)}`
+                  ? `${formatClock(item.lastSeenMs)} · ${selectedDayShort} ${formatDuration(item.todayMs)}`
                   : item.app.exeKey;
 
               return (
@@ -525,7 +540,9 @@ export function AppsWallTab({
                     }}
                   >
                     <div>
-                      <div style={{ color: 'var(--st-ink-3)', fontSize: 10.5 }}>{t('time.today')}</div>
+                      <div style={{ color: 'var(--st-ink-3)', fontSize: 10.5 }}>
+                        {isViewingToday ? t('time.today') : selectedDayShort}
+                      </div>
                       <strong className="cn-numeric">{formatDuration(item.todayMs)}</strong>
                     </div>
                     <div>

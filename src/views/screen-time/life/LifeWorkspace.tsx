@@ -31,13 +31,17 @@ import { useTranslation } from 'react-i18next';
 import { screenRecord } from '@/lib/ipc';
 import { useSettings, useSettingsStore } from '@/lib/settings';
 import type { LifeDayRow, LifeFileContent } from '@/lib/types';
-import { notify } from '@/ui/overlays';
+import { confirmDialog, notify } from '@/ui/overlays';
 
 import { formatClock, formatDuration, formatRelativeAgo, todayDayKey } from '../format';
 import { fmtSize } from '../storage/storageModel';
 import { useScreenTime } from '../useScreenTimeState';
 
 type LifeSubTab = 'timeline' | 'projects' | 'privacy';
+
+/** 跨页签卸载保活的未保存手记草稿表：切出 Life 页再切回时自动恢复，避免静默丢稿（Important 5）。 */
+const unsavedLifeDrafts = new Map<string, string>();
+let lastOpenLifeState: { file: LifeFileContent; dayKey: string | null } | null = null;
 
 function formatDayShort(dayKey: string, lang: string): string {
   const [y, m, d] = dayKey.split('-').map(Number);
@@ -117,13 +121,20 @@ export function LifeWorkspace() {
   const [subTab, setSubTab] = useState<LifeSubTab>('timeline');
   const [folderOpen, setFolderOpen] = useState(false);
   const [generatingDay, setGeneratingDay] = useState<string | null>(null);
-  const [activeFile, setActiveFile] = useState<LifeFileContent | null>(null);
-  const [activeDayKey, setActiveDayKey] = useState<string | null>(null);
-  const [editMode, setEditMode] = useState(false);
-  const [draft, setDraft] = useState('');
+  const [activeFile, setActiveFile] = useState<LifeFileContent | null>(() => lastOpenLifeState?.file ?? null);
+  const [activeDayKey, setActiveDayKey] = useState<string | null>(() => lastOpenLifeState?.dayKey ?? null);
+  const [editMode, setEditMode] = useState(() =>
+    Boolean(lastOpenLifeState && unsavedLifeDrafts.has(lastOpenLifeState.file.relPath)),
+  );
+  const [draft, setDraft] = useState(() => {
+    if (!lastOpenLifeState) return '';
+    return unsavedLifeDrafts.get(lastOpenLifeState.file.relPath) ?? lastOpenLifeState.file.content;
+  });
   const [saving, setSaving] = useState(false);
 
   const folderWrapRef = useRef<HTMLDivElement | null>(null);
+  const draftRevRef = useRef(0);
+  const drawerBusy = saving || generatingDay !== null;
 
   const { data: overview, isLoading } = useQuery({
     queryKey: ['sr-life-overview'],
@@ -139,39 +150,118 @@ export function LifeWorkspace() {
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setFolderOpen(false);
+      if (e.defaultPrevented) return;
+      if (e.key === 'Escape') {
+        if (document.querySelector('[role="dialog"]')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setFolderOpen(false);
+      }
     };
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [folderOpen]);
 
+  const isDirty = Boolean(activeFile && draft !== activeFile.content);
+
+  // 实时同步未保存草稿与当前打开文件，离开 Life 页再回来时自动恢复草稿（Important 5）
+  useEffect(() => {
+    if (activeFile) {
+      lastOpenLifeState = { file: activeFile, dayKey: activeDayKey };
+      if (draft !== activeFile.content) {
+        unsavedLifeDrafts.set(activeFile.relPath, draft);
+      } else {
+        unsavedLifeDrafts.delete(activeFile.relPath);
+      }
+    } else {
+      lastOpenLifeState = null;
+    }
+  }, [activeDayKey, activeFile, draft]);
+
+  const confirmDiscardDraft = async (): Promise<boolean> => {
+    if (!isDirty) return true;
+    const ok = await confirmDialog({
+      title: isZh ? '放弃未保存的手记修改？' : 'Discard unsaved journal changes?',
+      body: isZh
+        ? '当前编辑的手记草稿尚未保存，切换或关闭后将丢失这些改动。'
+        : 'Your current journal edits have not been saved and will be lost.',
+      confirmLabel: isZh ? '放弃改动' : 'Discard',
+      danger: true,
+    });
+    if (ok && activeFile) {
+      unsavedLifeDrafts.delete(activeFile.relPath);
+    }
+    return ok;
+  };
+
+  // Esc 捕获阶段优先关闭右侧手记抽屉（并触发未保存草稿保护），避免直接关掉整个屏幕时间窗口（I11 / I13）
+  const confirmDiscardRef = useRef(confirmDiscardDraft);
+  confirmDiscardRef.current = confirmDiscardDraft;
+  useEffect(() => {
+    if (!activeFile || folderOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void confirmDiscardRef.current().then((ok) => {
+        if (!ok) return;
+        setActiveFile(null);
+        setActiveDayKey(null);
+      });
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [activeFile, folderOpen]);
+
   const openFile = async (relPath: string, dayKeyHint?: string | null) => {
+    if (drawerBusy) return;
+    // 即使重新点击当前已打开的同一个文件，也要保护未保存草稿不被覆盖（I11）
+    if (!(await confirmDiscardDraft())) return;
+    const revBefore = draftRevRef.current;
     try {
       const f = await screenRecord.lifeRead(relPath);
+      if (draftRevRef.current !== revBefore) return;
+      const savedDraft = unsavedLifeDrafts.get(f.relPath);
       setActiveFile(f);
       setActiveDayKey(dayKeyHint ?? null);
-      setDraft(f.content);
-      setEditMode(!f.content.trim());
+      setDraft(savedDraft ?? f.content);
+      setEditMode(savedDraft !== undefined || !f.content.trim());
       setFolderOpen(false);
     } catch (err) {
       notify.error(err);
     }
   };
 
-  const handleGenerateDay = async (dayKey: string) => {
-    if (generatingDay) return;
+  const handleGenerateDay = async (dayKey: string, hasExisting = false) => {
+    if (drawerBusy) return;
+    if (!(await confirmDiscardDraft())) return;
+    const existingRow = overview?.days.find((d) => d.dayKey === dayKey);
+    if (hasExisting || existingRow?.hasMdFile) {
+      const ok = await confirmDialog({
+        title: isZh ? `重新生成 ${dayKey} 手记？` : `Regenerate ${dayKey} journal?`,
+        body: isZh
+          ? '重新生成将覆盖现有 Markdown 文件（系统会先在本地保留一份 .md.bak 备份）。'
+          : 'This will overwrite the existing Markdown file (a local .md.bak backup will be saved first).',
+        confirmLabel: isZh ? '确认重新生成' : 'Regenerate',
+      });
+      if (!ok) return;
+    }
     setGeneratingDay(dayKey);
+    const revBefore = draftRevRef.current;
     try {
       const f = await screenRecord.lifeGenerate(dayKey);
       await qc.invalidateQueries({ queryKey: ['sr-life-overview'] });
-      setActiveFile(f);
-      setActiveDayKey(dayKey);
-      setDraft(f.content);
-      setEditMode(false);
+      if (draftRevRef.current === revBefore) {
+        setActiveFile(f);
+        setActiveDayKey(dayKey);
+        setDraft(f.content);
+        setEditMode(false);
+      }
       notify.success(
         isZh
           ? `已生成 ${dayKey} 手记并写入本地 Markdown`
@@ -185,13 +275,18 @@ export function LifeWorkspace() {
   };
 
   const handleSaveFile = async () => {
-    if (!activeFile || saving) return;
+    if (!activeFile || drawerBusy) return;
     setSaving(true);
+    const revBefore = draftRevRef.current;
+    const contentToSave = draft;
     try {
-      const saved = await screenRecord.lifeWrite(activeFile.relPath, draft);
+      const saved = await screenRecord.lifeWrite(activeFile.relPath, contentToSave);
+      unsavedLifeDrafts.delete(saved.relPath);
       setActiveFile(saved);
-      setDraft(saved.content);
-      setEditMode(false);
+      if (draftRevRef.current === revBefore) {
+        setDraft(saved.content);
+        setEditMode(false);
+      }
       await qc.invalidateQueries({ queryKey: ['sr-life-overview'] });
       if (activeFile.relPath === 'Memory.md') {
         await qc.invalidateQueries({ queryKey: ['sr-memory-md'] });
@@ -772,8 +867,11 @@ export function LifeWorkspace() {
                 style={{ width: 26, height: 26 }}
                 aria-label="Close"
                 onClick={() => {
-                  setActiveFile(null);
-                  setActiveDayKey(null);
+                  void confirmDiscardDraft().then((ok) => {
+                    if (!ok) return;
+                    setActiveFile(null);
+                    setActiveDayKey(null);
+                  });
                 }}
               >
                 <X size={14} />
@@ -786,12 +884,16 @@ export function LifeWorkspace() {
               <textarea
                 className="st-life-editor"
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                disabled={drawerBusy}
+                onChange={(e) => {
+                  draftRevRef.current += 1;
+                  setDraft(e.target.value);
+                }}
                 spellCheck={false}
               />
             ) : (
               <Fragment>
-                <LifeMarkdownPreview content={activeFile.content} />
+                <LifeMarkdownPreview content={draft} />
               </Fragment>
             )}
           </div>

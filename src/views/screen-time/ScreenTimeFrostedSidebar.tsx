@@ -30,7 +30,7 @@ import { BrandMark } from '@/ui/BrandMark';
 import { AnimatedValue, Collapsible } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
 
-import { formatDuration } from './format';
+import { formatDuration, todayDayKey } from './format';
 import { fmtSize } from './storage/storageModel';
 import { type ScreenTimeTab, useScreenTime } from './useScreenTimeState';
 
@@ -60,24 +60,27 @@ export function ScreenTimeFrostedSidebar({
   const st = useScreenTime();
   const settings = useSettings();
   const updateSettings = useSettingsStore((s) => s.update);
-  const captureEnabled = settings?.screenRecord?.captureEnabled ?? false;
+  const captureEnabled = Boolean(settings?.screenRecord?.enabled && settings?.screenRecord?.captureEnabled);
+  const isRecordingLive = captureEnabled && !st.capturePaused;
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
 
   const toggleVisualCapture = async () => {
     if (!settings) return;
-    const next = !captureEnabled;
+    const next = !isRecordingLive;
     try {
       await updateSettings((draft) => {
+        if (next) draft.screenRecord.enabled = true;
         draft.screenRecord.captureEnabled = next;
       });
+      await screenRecord.setPaused(!next);
       notify.success(
         next
           ? isZh
-            ? '已开启视觉回溯抓帧（仅存本机）'
-            : 'Visual recall capture enabled (local only)'
+            ? '已开始自动截图（仅存本机）'
+            : 'Screen capture started (local only)'
           : isZh
-            ? '已关闭视觉回溯抓帧'
-            : 'Visual recall capture disabled',
+            ? '已停止自动截图'
+            : 'Screen capture stopped',
       );
     } catch (err) {
       notify.error(err);
@@ -174,7 +177,11 @@ export function ScreenTimeFrostedSidebar({
       {/* Trace 风格常驻 TODAY 占比条 */}
       <div className="st-today-bar-card">
         <div className="st-today-bar__head">
-          <span className="st-today-bar__label">{t('screenTime.sidebar.todayBar')}</span>
+          <span className="st-today-bar__label">
+            {st.dayKey === todayDayKey()
+              ? t('screenTime.sidebar.todayBar')
+              : st.dayKey.slice(5)}
+          </span>
           <span className="st-today-bar__total cn-numeric">
             <AnimatedValue value={formatDuration(activeMs)} align="end" />
           </span>
@@ -359,8 +366,7 @@ export function ScreenTimeFrostedSidebar({
           className="st-nav-item"
           data-active={st.tab === 'settings'}
           onClick={() => {
-            st.setSelectedProjectId(null);
-            st.setTab('settings');
+            void screenRecord.openSettingsWindow('recording');
           }}
         >
           <Settings2 size={15} strokeWidth={1.5} />
@@ -368,14 +374,18 @@ export function ScreenTimeFrostedSidebar({
         </button>
       </div>
 
-      {/* 底部环境录制坞 */}
+      {/* 底部录制状态坞 */}
       <div className="st-dock">
-        <span className={`st-dock__dot${st.capturePaused ? ' is-paused' : ''}`} />
+        <span className={`st-dock__dot${!isRecordingLive ? ' is-paused' : ''}`} />
         <div className="st-dock__info">
           <span className="st-dock__status">
-            {st.capturePaused
-              ? t('screenTime.sidebar.recordingPaused')
-              : t('screenTime.sidebar.recordingActive')}
+            {isRecordingLive
+              ? isZh
+                ? '正在录制'
+                : 'Recording'
+              : isZh
+                ? '已暂停'
+                : 'Paused'}
           </span>
           <span className="st-dock__app st-sensitive">
             {st.liveTick?.currentApp || summary?.currentApp || t('screenTime.toolbar.thisDevice')}
@@ -384,20 +394,20 @@ export function ScreenTimeFrostedSidebar({
         <button
           type="button"
           className="st-icon-btn"
-          data-active={captureEnabled}
+          data-active={isRecordingLive}
           data-tip={
-            captureEnabled
+            isRecordingLive
               ? isZh
-                ? '视觉回溯抓帧：已开启'
-                : 'Visual capture: On'
+                ? '自动截图：进行中（点击停止）'
+                : 'Screen capture: On'
               : isZh
-                ? '视觉回溯抓帧：已关闭'
-                : 'Visual capture: Off'
+                ? '自动截图：已停止（点击开始）'
+                : 'Screen capture: Off'
           }
-          aria-label="Toggle visual frame capture"
+          aria-label={isZh ? '开启或停止自动截图' : 'Toggle screen capture'}
           onClick={() => void toggleVisualCapture()}
         >
-          {captureEnabled ? <Camera size={14} strokeWidth={1.7} /> : <CameraOff size={14} strokeWidth={1.7} />}
+          {isRecordingLive ? <Camera size={14} strokeWidth={1.7} /> : <CameraOff size={14} strokeWidth={1.7} />}
         </button>
         <button
           type="button"
@@ -409,19 +419,21 @@ export function ScreenTimeFrostedSidebar({
         >
           {st.privacyBlur ? <EyeOff size={14} strokeWidth={1.7} /> : <Eye size={14} strokeWidth={1.7} />}
         </button>
-        <button
-          type="button"
-          className="st-icon-btn"
-          data-tip={
-            st.capturePaused ? t('screenTime.toolbar.resumeCapture') : t('screenTime.toolbar.pauseCapture')
-          }
-          aria-label={
-            st.capturePaused ? t('screenTime.toolbar.resumeCapture') : t('screenTime.toolbar.pauseCapture')
-          }
-          onClick={st.toggleCapturePaused}
-        >
-          {st.capturePaused ? <Play size={13} strokeWidth={1.8} /> : <Pause size={13} strokeWidth={1.8} />}
-        </button>
+        {captureEnabled && (
+          <button
+            type="button"
+            className="st-icon-btn"
+            data-tip={
+              st.capturePaused ? t('screenTime.toolbar.resumeCapture') : t('screenTime.toolbar.pauseCapture')
+            }
+            aria-label={
+              st.capturePaused ? t('screenTime.toolbar.resumeCapture') : t('screenTime.toolbar.pauseCapture')
+            }
+            onClick={st.toggleCapturePaused}
+          >
+            {st.capturePaused ? <Play size={13} strokeWidth={1.8} /> : <Pause size={13} strokeWidth={1.8} />}
+          </button>
+        )}
       </div>
     </div>
   );

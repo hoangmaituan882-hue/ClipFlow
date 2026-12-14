@@ -1,19 +1,37 @@
 // ⌘K / Ctrl+K 全局瞬间搜画面（FTS5 中英文秒搜）+ ✦ 对话式问记忆。
 
 import { useQueryClient } from '@tanstack/react-query';
-import { Calendar, Search, Sparkles, Star, X } from 'lucide-react';
+import { Bot, Calendar, Copy, MapPin, Search, Sparkles, Star, StickyNote, X } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
-import { screenRecord } from '@/lib/ipc';
+import { useFluidPresence } from '@/lib/fluidSpring';
+import { capture, notes, screenRecord } from '@/lib/ipc';
 import { useRecedeBackdrop } from '@/lib/motion';
 import { assetUrl } from '@/lib/platform';
 import type { AskMemoryReply, SrFrameItem } from '@/lib/types';
+import {
+  MemoryRecallStage,
+  type MemoryRecallAction,
+  type MemoryRecallItem,
+  type MemoryRecallStatusBanner,
+} from '@/ui/MemoryRecallStage';
 import { notify } from '@/ui/overlays';
 
 import { formatClock } from '../format';
 import { useScreenTime } from '../useScreenTimeState';
+
+function frameToRecallItem(f: SrFrameItem): MemoryRecallItem {
+  return {
+    id: String(f.id),
+    thumbUrl: assetUrl(f.relPath),
+    title: f.appName,
+    subtitle: f.subwindowName || f.domain || undefined,
+    timeLabel: formatClock(f.tsMs),
+    starred: Boolean(f.starred),
+  };
+}
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -59,12 +77,15 @@ export function SearchRecallModal({
   open,
   initialQuery = '',
   initialMode = 'search',
+  instant = false,
   onClose,
   onSelectFrame,
 }: {
   open: boolean;
   initialQuery?: string;
   initialMode?: 'search' | 'ask';
+  /** 键盘快捷键（Ctrl+K / Enter）唤起时零动画直出，匹配 Raycast 级即时响应 */
+  instant?: boolean;
   onClose: () => void;
   onSelectFrame: (frames: SrFrameItem[], index: number) => void;
 }) {
@@ -80,6 +101,8 @@ export function SearchRecallModal({
   const [hits, setHits] = useState<SrFrameItem[]>([]);
   const [askReply, setAskReply] = useState<AskMemoryReply | null>(null);
   const [busy, setBusy] = useState(false);
+  const [askRunSeq, setAskRunSeq] = useState(0);
+  const [askBanner, setAskBanner] = useState<MemoryRecallStatusBanner | null>(null);
 
   // ReMynd / LUCI 风格「试试」近期热词胶囊（来源于真实项目、已命中应用/域名）
   const tryChips = useMemo(() => {
@@ -99,7 +122,9 @@ export function SearchRecallModal({
     return Array.from(set).slice(0, 5);
   }, [hits, isZh, st.sidebarSummary?.projects]);
 
-  useRecedeBackdrop(open);
+  // 仅鼠标点击打开时启用背景轻退，快捷键唤起直出零阻滞
+  useRecedeBackdrop(open && !instant);
+  const presence = useFluidPresence(open, instant ? 0 : 140, instant);
 
   const prevFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -123,18 +148,20 @@ export function SearchRecallModal({
   useEffect(() => {
     if (!open || mode !== 'search') return;
     let alive = true;
-    const timer = window.setTimeout(async () => {
-      setBusy(true);
-      try {
-        const res = await screenRecord.searchFrames(query, {
-          dayKey: dayOnly ? st.dayKey : null,
-          starredOnly,
-          limit: 36,
-        });
-        if (alive) setHits(res);
-      } finally {
-        if (alive) setBusy(false);
-      }
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        setBusy(true);
+        try {
+          const res = await screenRecord.searchFrames(query, {
+            dayKey: dayOnly ? st.dayKey : null,
+            starredOnly,
+            limit: 36,
+          });
+          if (alive) setHits(res);
+        } finally {
+          if (alive) setBusy(false);
+        }
+      })();
     }, 120);
     return () => {
       alive = false;
@@ -151,11 +178,12 @@ export function SearchRecallModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  if (!open || typeof document === 'undefined') return null;
-
   const handleAsk = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!query.trim()) return;
+    setAskRunSeq((n) => n + 1);
+    setAskBanner(null);
+    setAskReply(null);
     setBusy(true);
     try {
       const reply = await screenRecord.askMemory(query.trim(), st.dayKey);
@@ -165,14 +193,163 @@ export function SearchRecallModal({
     }
   };
 
+  const askMatchedItems = useMemo(
+    () => (askReply?.matchedFrames ?? []).map(frameToRecallItem),
+    [askReply?.matchedFrames],
+  );
+  const askAmbientItems = useMemo(() => {
+    const src = askReply?.ambientFrames?.length ? askReply.ambientFrames : hits;
+    return src.map(frameToRecallItem);
+  }, [askReply?.ambientFrames, hits]);
+
+  const askActions = useMemo<MemoryRecallAction[]>(() => {
+    const matched = askReply?.matchedFrames ?? [];
+    if (matched.length === 0) return [];
+    const primary = matched[0]!;
+    const heroSlice = matched.slice(0, 4);
+    return [
+      {
+        id: 'locate',
+        label: isZh ? '定位到时间线' : 'Locate',
+        icon: MapPin,
+        primary: true,
+        onClick: () => {
+          st.locateFrameInTimeline(primary);
+          onClose();
+        },
+      },
+      {
+        id: 'copy-ocr',
+        label: isZh ? '复制文字' : 'Copy OCR',
+        icon: Copy,
+        onClick: () => {
+          const text = heroSlice
+            .map((f) => `[${formatClock(f.tsMs)} ${f.appName}]\n${(f.ocrText || f.subwindowName || '').trim()}`)
+            .filter(Boolean)
+            .join('\n\n');
+          if (!text.trim()) {
+            notify.info(isZh ? '命中画面暂无可复制文字' : 'No OCR text in matched frames');
+            return;
+          }
+          void capture
+            .writeText(text)
+            .then(() => {
+              setAskBanner({
+                message: isZh ? `已复制 ${heroSlice.length} 帧识别文字` : `Copied OCR from ${heroSlice.length} frames`,
+                meta: isZh ? '可直接粘贴使用' : 'Ready to paste',
+              });
+            })
+            .catch(notify.error);
+        },
+      },
+      {
+        id: 'star-all',
+        label: isZh ? '批量收藏' : 'Star all',
+        icon: Star,
+        onClick: () => {
+          const toStar = heroSlice.filter((f) => !f.starred);
+          if (toStar.length === 0) {
+            setAskBanner({
+              message: isZh ? '这几帧已在收藏夹中' : 'Frames are already starred',
+              meta: isZh ? '默认豁免自动清理' : 'Exempt from cleanup',
+            });
+            return;
+          }
+          void Promise.all(toStar.map((f) => screenRecord.toggleFrameStar(f.id, true)))
+            .then(() => {
+              const idSet = new Set(toStar.map((f) => f.id));
+              setAskReply((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      matchedFrames: prev.matchedFrames.map((f) =>
+                        idSet.has(f.id) ? { ...f, starred: true } : f,
+                      ),
+                    }
+                  : prev,
+              );
+              void qc.invalidateQueries({ queryKey: ['sr-favorites'] });
+              void qc.invalidateQueries({ queryKey: ['sr-day-frames'] });
+              setAskBanner({
+                message: isZh ? `已收藏 ${toStar.length} 帧画面` : `Starred ${toStar.length} frames`,
+                meta: isZh ? '豁免历史压缩与自动清理' : 'Exempt from compression & expiry',
+                undoLabel: isZh ? '撤销' : 'Undo',
+                onUndo: () => {
+                  void Promise.all(toStar.map((f) => screenRecord.toggleFrameStar(f.id, false)))
+                    .then(() => {
+                      setAskReply((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              matchedFrames: prev.matchedFrames.map((f) =>
+                                idSet.has(f.id) ? { ...f, starred: false } : f,
+                              ),
+                            }
+                          : prev,
+                      );
+                      void qc.invalidateQueries({ queryKey: ['sr-favorites'] });
+                      void qc.invalidateQueries({ queryKey: ['sr-day-frames'] });
+                      setAskBanner(null);
+                    })
+                    .catch(notify.error);
+                },
+              });
+            })
+            .catch(notify.error);
+        },
+      },
+      {
+        id: 'save-note',
+        label: isZh ? '记为便签' : 'Save Note',
+        icon: StickyNote,
+        onClick: () => {
+          const body = heroSlice
+            .map(
+              (f) =>
+                `- ${formatClock(f.tsMs)} **${f.appName}** ${f.subwindowName ? `· ${f.subwindowName}` : ''}\n  ${(f.ocrText || '').replace(/\s+/g, ' ').trim().slice(0, 140)}`,
+            )
+            .join('\n');
+          void notes
+            .quickCreate({
+              title: query.trim().slice(0, 32) || (isZh ? '屏幕记忆摘录' : 'Screen Recall'),
+              body,
+              openWindow: false,
+            })
+            .then(() => {
+              setAskBanner({
+                message: isZh ? '已保存至 ClipFlow 便签' : 'Saved to ClipFlow Notes',
+                meta: isZh ? `含 ${heroSlice.length} 帧摘要` : `${heroSlice.length} frame excerpts`,
+              });
+            })
+            .catch(notify.error);
+        },
+      },
+      {
+        id: 'ask-ai',
+        label: isZh ? '在 AI 助手深聊' : 'Continue in AI',
+        icon: Bot,
+        onClick: () => {
+          st.askAboutFrame(primary);
+          onClose();
+        },
+      },
+    ];
+  }, [askReply?.matchedFrames, isZh, onClose, qc, query, st]);
+
+  if (!presence.mounted || typeof document === 'undefined') return null;
+
   return createPortal(
     <div
-      className="st-modal-backdrop"
+      className="st-modal-backdrop st-modal-backdrop--fluid"
+      data-state={presence.state}
+      data-instant={instant ? 'true' : undefined}
       data-privacy-blur={st.privacyBlur ? 'true' : 'false'}
       onClick={onClose}
     >
       <div
-        className="st-modal"
+        className="st-modal st-modal--fluid"
+        data-state={presence.state}
+        data-instant={instant ? 'true' : undefined}
         role="dialog"
         aria-modal="true"
         aria-label={mode === 'ask' ? (isZh ? '问记忆' : 'Ask Memory') : isZh ? '搜索屏幕记忆' : 'Search Screen Memory'}
@@ -236,7 +413,7 @@ export function SearchRecallModal({
                 className={`st-pill-btn${dayOnly ? ' st-pill-btn--primary' : ''}`}
                 style={{ height: 26, fontSize: 11.5 }}
                 onClick={() => setDayOnly((v) => !v)}
-                title={isZh ? `仅搜当前日期 (${st.dayKey})` : `Only ${st.dayKey}`}
+                data-tip={isZh ? `仅搜当前日期 (${st.dayKey})` : `Only ${st.dayKey}`}
               >
                 <Calendar size={11.5} />
                 <span>{dayOnly ? st.dayKey.slice(5) : isZh ? '全部日期' : 'All days'}</span>
@@ -251,7 +428,7 @@ export function SearchRecallModal({
                   ...(starredOnly ? { background: '#d99014', borderColor: '#d99014', color: '#fff' } : {}),
                 }}
                 onClick={() => setStarredOnly((v) => !v)}
-                title={isZh ? '只显示标星收藏的画面' : 'Show starred frames only'}
+                data-tip={isZh ? '只显示标星收藏的画面' : 'Show starred frames only'}
               >
                 <Star size={11.5} fill={starredOnly ? 'currentColor' : 'none'} />
                 <span>{isZh ? '仅收藏' : 'Starred'}</span>
@@ -365,7 +542,7 @@ export function SearchRecallModal({
                       className={`st-frame-star${f.starred ? ' is-on' : ''}`}
                       aria-pressed={Boolean(f.starred)}
                       aria-label={f.starred ? (isZh ? '取消收藏' : 'Unstar') : isZh ? '收藏' : 'Star'}
-                      title={f.starred ? (isZh ? '取消收藏' : 'Unstar') : isZh ? '标星收藏' : 'Star frame'}
+                      data-tip={f.starred ? (isZh ? '取消收藏' : 'Unstar') : isZh ? '标星收藏' : 'Star frame'}
                       onClick={(e) => {
                         e.stopPropagation();
                         const next = !f.starred;
@@ -392,58 +569,56 @@ export function SearchRecallModal({
             )
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {askReply ? (
+              {busy || askReply ? (
                 <>
-                  <div
-                    style={{
-                      padding: 14,
-                      borderRadius: 12,
-                      background: 'var(--st-card-subtle)',
-                      whiteSpace: 'pre-wrap',
-                      lineHeight: 1.65,
-                      fontSize: 13,
+                  <MemoryRecallStage
+                    runKey={`recall-modal-${askRunSeq}`}
+                    loading={busy}
+                    items={askMatchedItems}
+                    ambientItems={askAmbientItems}
+                    totalMatchedCount={askReply?.matchedFrames.length ?? 0}
+                    totalCorpusCount={askReply?.totalFrames}
+                    size="md"
+                    surface="auto"
+                    maxHero={4}
+                    sensitive
+                    openOriginalLabel={isZh ? '在时间线查看' : 'Open Timeline'}
+                    onOpenOriginal={
+                      askReply?.matchedFrames[0]
+                        ? () => {
+                            st.locateFrameInTimeline(askReply.matchedFrames[0]!);
+                            onClose();
+                          }
+                        : undefined
+                    }
+                    onSelectItem={(_, idx) => {
+                      if (askReply?.matchedFrames.length) {
+                        onSelectFrame(askReply.matchedFrames, idx);
+                      }
                     }}
-                  >
-                    {askReply.answerMd}
-                  </div>
-                  {askReply.matchedFrames.length > 0 && (
+                    actions={askActions}
+                    statusBanner={askBanner}
+                  />
+                  {!busy && askReply && askReply.matchedSessions.length > 0 && (
                     <div
                       style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))',
-                        gap: 8,
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        background: 'var(--st-card-subtle)',
+                        whiteSpace: 'pre-wrap',
+                        lineHeight: 1.6,
+                        fontSize: 12.5,
+                        color: 'var(--st-ink-2)',
                       }}
                     >
-                      {askReply.matchedFrames.map((f, idx) => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => onSelectFrame(askReply.matchedFrames, idx)}
-                          style={{
-                            borderRadius: 8,
-                            overflow: 'hidden',
-                            background: 'var(--st-card-subtle)',
-                            boxShadow: 'var(--st-shadow-card)',
-                            padding: 0,
-                          }}
-                        >
-                          <img
-                            src={assetUrl(f.relPath)}
-                            alt=""
-                            loading="lazy"
-                            decoding="async"
-                            className="st-sensitive"
-                            style={{ width: '100%', aspectRatio: '16 / 10', objectFit: 'cover', display: 'block' }}
-                          />
-                        </button>
-                      ))}
+                      {askReply.answerMd}
                     </div>
                   )}
                 </>
               ) : (
                 <div className="st-empty" style={{ padding: '26px 12px' }}>
                   <span style={{ fontSize: 12.5, color: 'var(--st-ink-3)' }}>
-                    {busy ? '…' : isZh ? '按 Enter 检索本地 7 天视觉画面与窗口轨迹' : 'Press Enter to query your local 7-day history'}
+                    {isZh ? '按 Enter 从本机屏幕记忆中视觉召回相关画面' : 'Press Enter to visually recall matching screen frames'}
                   </span>
                 </div>
               )}
