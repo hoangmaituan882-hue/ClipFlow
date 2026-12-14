@@ -1,6 +1,7 @@
 // 灵动岛「屏幕时间」8 场景实时面板：
 // flow / create / browse / distract (Drifty 三态纠偏) / video_learn / call / privacy / rest (含归来补录)。
 
+import type { TFunction } from 'i18next';
 import {
   BookOpen,
   Coffee,
@@ -22,6 +23,8 @@ import { useTranslation } from 'react-i18next';
 import { screenRecord } from '@/lib/ipc';
 import type { IslandScreenTimePayload } from '@/lib/types';
 
+import { ISLAND_COLORS } from './islandData';
+
 function fmtSpan(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   if (s < 60) return `${s}s`;
@@ -32,25 +35,27 @@ function fmtSpan(ms: number): string {
   return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
 }
 
-function sceneMeta(scene: string, isZh: boolean): { label: string; color: string; bg: string } {
+function sceneMeta(scene: string, isZh: boolean, t: TFunction): { label: string; color: string; bg: string } {
   switch (scene) {
+    case 'paused':
+      return { label: t('island.paused'), color: '#a1a1aa', bg: 'rgba(142, 142, 147, 0.22)' };
     case 'create':
       return { label: isZh ? '创作推进' : 'Creating', color: '#38bdf8', bg: 'rgba(10, 132, 255, 0.22)' };
     case 'browse':
-      return { label: isZh ? '网页浏览' : 'Browsing', color: '#5ac8fa', bg: 'rgba(50, 173, 230, 0.20)' };
+      return { label: t('island.screenBrowsing'), color: '#5ac8fa', bg: 'rgba(50, 173, 230, 0.20)' };
     case 'distract':
-      return { label: isZh ? '分心轻提' : 'Drifting', color: '#ff7a61', bg: 'rgba(255, 107, 74, 0.22)' };
+      return { label: t('island.screenBrowsing'), color: '#ff7a61', bg: 'rgba(255, 107, 74, 0.22)' };
     case 'video_learn':
-      return { label: isZh ? '视频学习豁免' : 'Learning Exempt', color: '#30d158', bg: 'rgba(48, 209, 88, 0.20)' };
+      return { label: t('island.screenLearning'), color: '#30d158', bg: 'rgba(48, 209, 88, 0.20)' };
     case 'call':
-      return { label: isZh ? '会议 / 通话中' : 'In Call', color: '#30d158', bg: 'rgba(48, 209, 88, 0.22)' };
+      return { label: t('island.screenCall'), color: '#30d158', bg: 'rgba(48, 209, 88, 0.22)' };
     case 'privacy':
-      return { label: isZh ? '隐私零记录' : 'Privacy Guard', color: '#a1a1aa', bg: 'rgba(142, 142, 147, 0.22)' };
+      return { label: t('island.screenPrivacy'), color: '#a1a1aa', bg: 'rgba(142, 142, 147, 0.22)' };
     case 'rest':
-      return { label: isZh ? '休息片刻' : 'Rest Break', color: '#ffd60a', bg: 'rgba(255, 214, 10, 0.20)' };
+      return { label: t('island.screenRest'), color: ISLAND_COLORS.mint, bg: `${ISLAND_COLORS.mint}2e` };
     case 'flow':
     default:
-      return { label: isZh ? '深度心流' : 'Deep Flow', color: '#818cf8', bg: 'rgba(94, 92, 230, 0.22)' };
+      return { label: isZh ? '专注中' : 'Focusing', color: ISLAND_COLORS.orange, bg: `${ISLAND_COLORS.orange}2e` };
   }
 }
 
@@ -63,16 +68,16 @@ export const IslandScreenTimePanel = memo(function IslandScreenTimePanel({
   now: number;
   onActionDone?: () => void;
 }) {
-  const { i18n } = useTranslation();
+  const { i18n, t } = useTranslation();
   const isZh = i18n.language.startsWith('zh');
 
-  const scene = data?.scene ?? 'flow';
-  const meta = sceneMeta(scene, isZh);
+  const scene = data?.capturePaused ? 'paused' : data?.privacyShield ? 'privacy' : data?.scene ?? 'flow';
+  const meta = sceneMeta(scene, isZh, t);
+  const hidden = scene === 'privacy' || scene === 'paused' || data?.privacyBlur;
   const focusPct = Math.max(0, Math.min(100, Math.round(data?.todayFocusPct ?? 0)));
   const activeMs = data?.todayActiveMs ?? 0;
   const contMs = data?.continuousMs ?? 0;
   const budgetLeftPct = Math.max(0, Math.min(100, Math.round((data?.distractBudgetLeft ?? 1) * 100)));
-  const distractBudgetPct = 100 - budgetLeftPct;
 
   const ruleKind = data?.domain ? 'domain' : 'title';
   const rulePattern = (data?.domain || data?.subwindowName || data?.exeKey || '').slice(0, 64);
@@ -178,15 +183,14 @@ export const IslandScreenTimePanel = memo(function IslandScreenTimePanel({
               className="cn-truncate"
               style={{ fontSize: 13, fontWeight: 600, color: '#fff' }}
             >
-              {data?.appName || (isZh ? '屏幕时间' : 'Screen Time')}
+              {hidden ? t('island.screentime') : data?.appName || t('island.screentime')}
             </strong>
           </div>
-          <div
-            className="cn-truncate"
-            style={{ fontSize: 11, color: 'rgba(255,255,255,0.58)' }}
-          >
-            {data?.domain || data?.subwindowName || (isZh ? `今日活跃 ${fmtSpan(activeMs)}` : `Active ${fmtSpan(activeMs)}`)}
-          </div>
+          {!hidden && (data?.domain || data?.subwindowName) && (
+            <div className="cn-truncate" style={{ fontSize: 11, color: 'rgba(255,255,255,0.58)' }}>
+              {data.domain || data.subwindowName}
+            </div>
+          )}
         </div>
 
         <div style={{ textAlign: 'right', flex: 'none' }}>
@@ -209,10 +213,10 @@ export const IslandScreenTimePanel = memo(function IslandScreenTimePanel({
           <div style={{ height: 5, borderRadius: 999, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
             <div
               style={{
-                width: `${distractBudgetPct}%`,
+                width: `${budgetLeftPct}%`,
                 height: '100%',
                 borderRadius: 999,
-                background: 'linear-gradient(90deg, #ff9f0a, #ff6b4a)',
+                background: meta.color,
               }}
             />
           </div>
@@ -244,14 +248,14 @@ export const IslandScreenTimePanel = memo(function IslandScreenTimePanel({
           <>
             <button
               type="button"
-              style={{ ...pillStyle('#5e5ce6', '#fff'), flex: 1.2, justifyContent: 'center' }}
+              style={{ ...pillStyle(meta.bg, meta.color), flex: 1.2, justifyContent: 'center' }}
               onClick={() => {
                 void screenRecord.focusLastFlow().then(() => onActionDone?.()).catch(() => undefined);
               }}
             >
               <RotateCcw size={11} />
               <span className="cn-truncate">
-                {data?.returnAppName
+                {!data?.privacyBlur && data?.returnAppName
                   ? isZh
                     ? `切回 ${data.returnAppName}`
                     : `Back to ${data.returnAppName}`
@@ -272,7 +276,7 @@ export const IslandScreenTimePanel = memo(function IslandScreenTimePanel({
             </button>
             <button
               type="button"
-              style={{ ...pillStyle('rgba(48,209,88,0.18)', '#30d158'), flex: 0.9, justifyContent: 'center' }}
+              style={{ ...pillStyle('rgba(255,255,255,0.12)', '#fff'), flex: 0.9, justifyContent: 'center' }}
               onClick={() => {
                 if (!rulePattern) return;
                 void screenRecord
@@ -289,14 +293,14 @@ export const IslandScreenTimePanel = memo(function IslandScreenTimePanel({
           <>
             <button
               type="button"
-              style={{ ...pillStyle('rgba(10,132,255,0.22)', '#60a5fa'), flex: 1, justifyContent: 'center' }}
+              style={{ ...pillStyle(meta.bg, meta.color), flex: 1, justifyContent: 'center' }}
               onClick={() => handleQuickRule('create')}
             >
               <span>{isZh ? '归为创作' : 'Mark Creative'}</span>
             </button>
             <button
               type="button"
-              style={{ ...pillStyle('rgba(255,107,74,0.2)', '#ff7a61'), flex: 1, justifyContent: 'center' }}
+              style={{ ...pillStyle('rgba(255,255,255,0.12)', '#fff'), flex: 1, justifyContent: 'center' }}
               onClick={() => handleQuickRule('distract')}
             >
               <span>{isZh ? '设为分心' : 'Mark Drift'}</span>
@@ -313,7 +317,7 @@ export const IslandScreenTimePanel = memo(function IslandScreenTimePanel({
           <>
             <button
               type="button"
-              style={{ ...pillStyle('rgba(255,107,74,0.18)', '#ff7a61'), flex: 1, justifyContent: 'center' }}
+              style={{ ...pillStyle('rgba(255,255,255,0.12)', '#fff'), flex: 1, justifyContent: 'center' }}
               onClick={() => handleQuickRule('distract')}
             >
               <span>{isZh ? '改标分心' : 'Mark as Drift'}</span>
@@ -331,7 +335,7 @@ export const IslandScreenTimePanel = memo(function IslandScreenTimePanel({
           <>
             <button
               type="button"
-              style={{ ...pillStyle('#ffd60a', '#111'), flex: 1, justifyContent: 'center' }}
+              style={{ ...pillStyle(meta.color, '#111'), flex: 1, justifyContent: 'center' }}
               onClick={() => void screenRecord.islandEndRest().then(() => onActionDone?.()).catch(() => undefined)}
             >
               <Play size={11} />
@@ -360,13 +364,13 @@ export const IslandScreenTimePanel = memo(function IslandScreenTimePanel({
             <button
               type="button"
               style={pillStyle(
-                data?.privacyShield ? 'rgba(94,92,230,0.35)' : 'rgba(255,255,255,0.1)',
+                data?.privacyBlur ? meta.bg : 'rgba(255,255,255,0.1)',
                 '#fff',
               )}
               title={isZh ? '防窥模糊' : 'Privacy blur'}
-              onClick={() => void screenRecord.setPrivacyBlur(!(data?.privacyShield ?? false)).catch(() => undefined)}
+              onClick={() => void screenRecord.setPrivacyBlur(!(data?.privacyBlur ?? false)).catch(() => undefined)}
             >
-              {data?.privacyShield ? <EyeOff size={12} /> : <Eye size={12} />}
+              {data?.privacyBlur ? <EyeOff size={12} /> : <Eye size={12} />}
             </button>
             <button
               type="button"

@@ -106,23 +106,37 @@ export function nextRegion(
 }
 
 /** 按需发送区域；保留区域到期时自动重算一次。 */
-export function createRegionSender(send: (rects: RegionRect[]) => void, holdMs = 700) {
+export function createRegionSender(
+  send: (rects: RegionRect[], toolbar: RegionRect[], width: number) => void,
+  holdMs = 700,
+) {
   let state: RegionState = { key: '', current: [], held: [] };
   let latest: RegionRect[] = [];
+  let latestToolbar: RegionRect[] = [];
+  let canvasWidth = 0;
+  let toolbarKey = '';
   let timer: number | null = null;
-  const update = (wanted: RegionRect[]) => {
+  const update = (wanted: RegionRect[], toolbar: RegionRect[], width: number) => {
+    if (canvasWidth !== width) {
+      state = { key: '', current: [], held: [] };
+      canvasWidth = width;
+    }
     latest = wanted;
-    const current = wanted
-      .map((r) => clipToWindow(r, window.innerWidth, window.innerHeight))
+    latestToolbar = toolbar;
+    const clip = (boxes: RegionRect[]) => boxes
+      .map((r) => clipToWindow(r, width, window.innerHeight))
       .filter((r): r is RegionRect => r !== null);
-    const next = nextRegion(state, current, performance.now(), holdMs);
+    const next = nextRegion(state, clip(wanted), performance.now(), holdMs);
     state = next.state;
-    if (next.changed) send(next.rects);
+    const sides = clip(toolbar);
+    const key = regionKey(sides);
+    if (next.changed || toolbarKey !== key) send(next.rects, sides, width);
+    toolbarKey = key;
     if (timer !== null) window.clearTimeout(timer);
     timer =
       next.nextExpiry === null
         ? null
-        : window.setTimeout(() => update(latest), next.nextExpiry - performance.now() + 5);
+        : window.setTimeout(() => update(latest, latestToolbar, canvasWidth), next.nextExpiry - performance.now() + 5);
   };
   return update;
 }

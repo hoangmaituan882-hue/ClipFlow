@@ -150,7 +150,11 @@ export const IslandControlsPanel = memo(function IslandControlsPanel({
   onSyncSystem,
   onInteractingChange,
   onInputFocusChange,
+  toolbar = false,
+  batteryPct,
 }: {
+  toolbar?: boolean;
+  batteryPct?: number | null;
   subView: ControlsSubView;
   onSubViewChange: (next: ControlsSubView) => void;
   volume: number;
@@ -601,7 +605,7 @@ export const IslandControlsPanel = memo(function IslandControlsPanel({
               </div>
 
               {/* 胶囊外形 / 材质（左键切贴边/悬浮，右键切玻璃/曜黑） */}
-              <button
+              {!toolbar && <button
                 type="button"
                 className={`isl-cc__pill${islandStyle === 'attached' ? ' is-active' : ''}`}
                 title={t('island.ccIslandModeTip')}
@@ -618,7 +622,13 @@ export const IslandControlsPanel = memo(function IslandControlsPanel({
                   <strong>{t('island.ccIslandMode')}</strong>
                   <span>{styleSubLabel}</span>
                 </span>
-              </button>
+              </button>}
+              {toolbar && (
+                <button type="button" className="isl-cc__pill" onClick={onToggleGlass} aria-pressed={glass}>
+                  <PanelTop size={15} />
+                  {glass ? t('island.ccGlassShort') : t('island.ccSolidShort')}
+                </button>
+              )}
             </div>
 
             {/* 中部 6 枚圆形快捷动作 */}
@@ -752,6 +762,7 @@ export const IslandControlsPanel = memo(function IslandControlsPanel({
                 <button
                   type="button"
                   className="isl-cc__slabel"
+                  disabled={toolbar && !snap?.brightnessSupported}
                   title={t('island.ccBrightnessToggle')}
                   onClick={() => commitBrightness(shownBright > 10 ? 0 : Math.max(40, prevBrightRef.current))}
                 >
@@ -765,6 +776,7 @@ export const IslandControlsPanel = memo(function IslandControlsPanel({
                   max={100}
                   step={1}
                   value={shownBright}
+                  disabled={toolbar && !snap?.brightnessSupported}
                   aria-label={t('island.ccBrightness')}
                   aria-valuetext={`${shownBright}%`}
                   style={{ '--slider-progress': `${shownBright}%` } as React.CSSProperties}
@@ -779,10 +791,18 @@ export const IslandControlsPanel = memo(function IslandControlsPanel({
                   }}
                   onChange={(e) => commitBrightness(Number(e.target.value))}
                 />
-                <span className="isl-cc__spct cn-numeric">{shownBright}%</span>
+                <span className="isl-cc__spct cn-numeric">{toolbar && !snap?.brightnessSupported ? '—' : `${shownBright}%`}</span>
                 <span className="isl-cc__smore-spacer" aria-hidden="true" />
               </div>
             </div>
+            {toolbar && batteryPct != null && (
+              <button type="button" className="itb-power" onClick={() => void island.openSystemPage('batterysaver').catch(() => undefined)}>
+                <Battery size={17} />
+                <strong>{batteryPct}%</strong>
+                <span className="itb-meter"><i style={{ width: `${batteryPct}%` }} /></span>
+                {t('island.ccBatterySaver')} · {t(batterySaver ? 'island.ccOn' : 'island.ccOff')}
+              </button>
+            )}
           </motion.div>
         )}
 

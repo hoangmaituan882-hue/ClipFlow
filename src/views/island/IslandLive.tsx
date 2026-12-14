@@ -80,6 +80,7 @@ import {
   friendlyAppName,
   ISLAND_COLORS,
   resolveScreenTimeVisual,
+  screenTimeCaption,
   type ActivityKind,
   type FocusState,
   type IslandEvent,
@@ -903,7 +904,11 @@ export const OrbitBubble = memo(function OrbitBubble({
     kind === 'calendar' && upcoming && calCd
       ? `${upcoming.title} · ${calCd.clockLabel}`
       : kind === 'screentime' && screenTime && stVis
-        ? `${screenTime.appName || t('island.screentime')} · ${stVis.compactLabel}`
+        ? `${
+            screenTime.privacyBlur || screenTime.scene === 'privacy' || screenTime.privacyShield
+              ? t('island.screentime')
+              : screenTime.appName || t('island.screentime')
+          } · ${stVis.compactLabel}`
         : kind === 'weather' && weather && weather.temperature !== null
         ? `${weather.displayName} ${formatTemp(weather.temperature, weatherUnit)}`
         : kind === 'focus' && focus
@@ -1285,7 +1290,7 @@ export const BannerContent = memo(function BannerContent({
 
   if (banner.kind === 'drift') {
     const d = banner.data;
-    const mins = Math.max(1, Math.round(d.continuousMs / 60_000));
+    const hidden = d.capturePaused || d.privacyBlur || d.scene === 'privacy' || d.privacyShield;
     const kind = d.domain ? 'domain' : 'title';
     const pattern = (d.domain || d.subwindowName || d.exeKey).slice(0, 64);
     const btnBase: React.CSSProperties = {
@@ -1317,23 +1322,25 @@ export const BannerContent = memo(function BannerContent({
       >
         <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
           <span style={{ fontSize: 10.5, fontWeight: 600, color: '#ff7a61' }}>
-            {isZh ? `已停留 ${mins} 分钟` : `Drifting · ${mins}m`}
+            {screenTimeCaption(d, t)}
           </span>
           <strong className="cn-truncate" style={{ fontSize: 12.5, maxWidth: 148 }}>
-            {d.domain || d.appName}
+            {hidden ? t('island.screentime') : d.domain || d.appName}
           </strong>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 'none' }}>
           <button
             type="button"
-            style={{ ...btnBase, background: '#5e5ce6', color: '#fff' }}
+            style={{ ...btnBase, background: 'rgba(255,107,74,0.2)', color: '#ff7a61' }}
             onClick={() => {
               void screenRecord.focusLastFlow().catch(() => undefined);
               onDismissBanner?.();
             }}
           >
             <RotateCcw size={10} />
-            <span>{d.returnAppName ? d.returnAppName.slice(0, 8) : isZh ? '切回' : 'Back'}</span>
+            <span>
+              {!hidden && d.returnAppName ? d.returnAppName.slice(0, 8) : isZh ? '切回' : 'Back'}
+            </span>
           </button>
           <button
             type="button"
@@ -1348,7 +1355,7 @@ export const BannerContent = memo(function BannerContent({
           </button>
           <button
             type="button"
-            style={{ ...btnBase, background: 'rgba(48,209,88,0.2)', color: '#30d158' }}
+            style={{ ...btnBase, background: 'rgba(255,255,255,0.14)', color: '#fff' }}
             onClick={() => {
               if (pattern) {
                 void screenRecord

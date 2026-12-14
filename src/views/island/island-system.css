@@ -1,0 +1,384 @@
+.isl-monitor,
+.isl-bcard--sys {
+  --monitor-accent: #79dedb;
+  --monitor-secondary: rgb(255 255 255 / 65%);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  line-height: 1;
+  color: #fff;
+}
+
+.isl-monitor {
+  height: 100%;
+  container: monitor / size;
+}
+
+.isl-monitor__body {
+  --control-size: clamp(28px, 20cqh, 42px);
+  height: 100%;
+  padding: clamp(3px, 3.5cqh, 16px) clamp(22px, 5.2cqw, 38px) clamp(8px, 7cqh, 24px);
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) clamp(16px, 12cqh, 30px) var(--control-size);
+  gap: clamp(4px, 4.5cqh, 18px);
+}
+
+.isl-monitor__meters {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 5.5%;
+  align-items: center;
+  min-height: 0;
+}
+
+.isl-monitor__cpu {
+  display: flex;
+  align-items: center;
+  gap: 6%;
+  min-width: 0;
+}
+
+.isl-monitor__dial {
+  flex: none;
+  display: grid;
+  position: relative;
+  width: min(20cqw, 47cqh);
+  aspect-ratio: 1;
+  place-items: center;
+  align-content: center;
+  gap: 0.1em;
+  padding-top: 0.18em;
+  font-size: min(6.8cqw, 16cqh);
+}
+
+.isl-monitor__dial svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  stroke: rgb(255 255 255 / 24%);
+  stroke-width: 1.9;
+  stroke-linecap: round;
+}
+
+.isl-monitor__dial path {
+  transition: stroke 220ms ease;
+}
+
+.isl-monitor__dial path.is-lit {
+  stroke: var(--monitor-accent);
+}
+
+.isl-monitor__dial strong,
+.isl-monitor__memory strong {
+  font-weight: 620;
+  letter-spacing: -0.045em;
+}
+
+.isl-monitor__dial small,
+.isl-monitor__memory small {
+  font-size: 0.55em;
+  font-weight: 550;
+  margin-left: 0.1em;
+  color: var(--monitor-secondary);
+}
+
+.isl-monitor__dial > span,
+.isl-monitor__label,
+.isl-monitor__time,
+.isl-monitor__capacity {
+  color: var(--monitor-secondary);
+  font-size: clamp(10px, min(2.6cqw, 7cqh), 15px);
+  font-weight: 550;
+  letter-spacing: 0.015em;
+}
+
+.isl-monitor__dial > span {
+  font-size: 0.4em;
+  letter-spacing: 0.045em;
+}
+
+.isl-monitor__trend {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: clamp(6px, 5cqh, 12px);
+}
+
+.isl-monitor__time {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: clamp(10px, 2.4cqw, 14px);
+}
+
+.isl-monitor__plot {
+  display: block;
+  position: relative;
+  height: min(25cqh, 15cqw);
+  cursor: crosshair;
+}
+
+.isl-monitor__plot svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: rgb(255 255 255 / 15%);
+}
+
+.isl-monitor__plot polygon {
+  stroke: none;
+  fill: var(--monitor-accent);
+  fill-opacity: 0.11;
+}
+
+.isl-monitor__plot polyline {
+  stroke: var(--monitor-accent);
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.isl-monitor__marker {
+  position: absolute;
+  inset-block: 0;
+  pointer-events: none;
+  width: 1px;
+}
+
+.isl-monitor__marker i {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--monitor-accent);
+}
+
+.isl-monitor__plot:hover .isl-monitor__marker {
+  background: rgb(255 255 255 / 48%);
+}
+
+.isl-monitor__plot:hover .isl-monitor__marker i {
+  background: #fff;
+}
+
+.isl-monitor__memory {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  gap: clamp(4px, 4cqh, 12px) 7px;
+}
+
+.isl-monitor__memory strong {
+  font-size: min(6.8cqw, 16cqh);
+  justify-self: end;
+}
+
+.isl-monitor__segments {
+  grid-column: 1 / -1;
+  height: clamp(7px, 6cqh, 16px);
+  background: rgb(255 255 255 / 19%);
+  mask: repeating-linear-gradient(90deg, #000 0 calc(4% - 1.5px), transparent 0 4%);
+}
+
+.isl-monitor__segments i {
+  display: block;
+  height: 100%;
+  background: var(--monitor-accent);
+  transform-origin: left;
+  transition: transform 360ms ease;
+}
+
+.isl-monitor__capacity {
+  grid-column: 1 / -1;
+}
+
+.isl-monitor__stats,
+.isl-monitor__controls,
+.isl-monitor__volume,
+.isl-monitor__stats > span,
+.isl-monitor__controls button {
+  display: flex;
+  align-items: center;
+}
+
+.isl-monitor__stats {
+  font-size: clamp(10px, min(2.95cqw, 8cqh), 17px);
+  font-weight: 550;
+  color: rgb(255 255 255 / 90%);
+}
+
+.isl-monitor__stats > span {
+  gap: 0.3em;
+}
+
+.isl-monitor__stats > span:nth-child(-n + 2) {
+  width: 27%;
+}
+
+.isl-monitor__stats > span:last-child {
+  margin-left: auto;
+}
+
+.isl-monitor__stats svg {
+  color: var(--monitor-secondary);
+}
+
+.isl-monitor__stats > span:nth-child(-n + 2) svg {
+  color: var(--monitor-accent);
+}
+
+.isl-monitor__controls {
+  gap: clamp(6px, 1.7cqw, 12px);
+  font-size: clamp(11px, 2.65cqw, 14px);
+  font-weight: 550;
+}
+
+.isl-monitor__volume,
+.isl-monitor__controls > button {
+  background: linear-gradient(rgb(255 255 255 / 14%), rgb(255 255 255 / 9%));
+  box-shadow: inset 0 1px rgb(255 255 255 / 9%);
+  height: var(--control-size);
+  border-radius: 999px;
+  gap: 6px;
+}
+
+.isl-monitor__volume {
+  min-width: 0;
+  flex: 1;
+  padding-right: 11px;
+}
+
+.isl-monitor__volume > span {
+  min-width: 4.5ch;
+  text-align: right;
+  color: rgb(255 255 255 / 80%);
+}
+
+.isl-monitor__volume .isl-cc__range {
+  width: 0;
+  touch-action: none;
+}
+
+.isl-monitor__volume.is-muted input {
+  opacity: 0.4;
+}
+
+.isl-monitor__controls button {
+  justify-content: center;
+  border-radius: 999px;
+  min-width: var(--control-size);
+  height: var(--control-size);
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.isl-monitor__controls > button {
+  padding: 0 clamp(10px, 2.6cqw, 16px);
+}
+
+.isl-monitor__controls button:disabled {
+  opacity: 0.43;
+  cursor: default;
+}
+
+.isl-monitor__controls button:enabled:hover {
+  background-color: rgb(255 255 255 / 12%);
+}
+
+.isl-monitor__controls button:enabled:active {
+  transform: scale(0.96);
+}
+
+.isl-monitor__controls button[aria-pressed='true'] {
+  color: var(--monitor-accent);
+  background: rgb(121 222 219 / 16%);
+}
+
+@container monitor (width < 380px) {
+  .isl-monitor__controls > button {
+    padding: 0;
+  }
+
+  .isl-monitor__controls > button span,
+  .isl-monitor__time > span {
+    display: none;
+  }
+
+  .isl-monitor__stats > span:nth-child(-n + 2) {
+    width: 29%;
+  }
+
+  .isl-monitor__stats > span {
+    gap: 2px;
+  }
+}
+
+@container monitor (height < 140px) {
+  .isl-monitor__memory {
+    row-gap: 4px;
+  }
+
+  .isl-monitor__dial > span {
+    font-size: 9px;
+  }
+}
+
+.isl-bcard--sys {
+  width: 100%;
+  container: system-card / size;
+  text-align: left;
+}
+
+.isl-bcard--sys .isl-monitor__dial {
+  width: auto;
+  aspect-ratio: auto;
+  padding: 0;
+  justify-items: start;
+  font-size: clamp(20px, min(18cqw, 28cqh), 36px);
+}
+
+.isl-bcard--sys .isl-monitor__dial > span {
+  grid-row: 1;
+  font-size: 10px;
+}
+
+.isl-bcard--sys .isl-monitor__plot {
+  height: clamp(24px, 31cqh, 64px);
+  pointer-events: none;
+}
+
+.isl-bcard--sys .isl-monitor__memory {
+  display: flex;
+  align-items: center;
+}
+
+.isl-bcard--sys .isl-monitor__memory strong {
+  font-size: clamp(12px, 8cqw, 16px);
+  letter-spacing: 0;
+}
+
+.isl-bcard--sys .isl-monitor__memory small {
+  font-size: 0.85em;
+}
+
+.isl-bcard--sys .isl-monitor__segments {
+  flex: 1;
+  height: 6px;
+  mask-size: 150%;
+}
+
+.isl-bcard--sys .isl-monitor__capacity {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .isl-monitor__dial path,
+  .isl-monitor__segments i,
+  .isl-monitor__controls button,
+  .isl-monitor__volume input::-webkit-slider-thumb {
+    transition: none;
+  }
+}

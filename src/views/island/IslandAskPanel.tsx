@@ -2,14 +2,63 @@
 // 直接复用 ClipFlow 现有的 ai.chat 流式通道、translate.text（默认 B 站翻译）与安全本地数学解析器。
 
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeftRight, Check, ChevronDown, Copy, FileText, Image as ImageIcon, RotateCcw, Sparkles, X } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  Check,
+  ChevronDown,
+  Copy,
+  FileText,
+  History,
+  Image as ImageIcon,
+  MapPin,
+  RotateCcw,
+  Sparkles,
+  Star,
+  StickyNote,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { ai, capture, translate } from '@/lib/ipc';
-import type { ChatEvent, ChatImage } from '@/lib/types';
+import { ai, capture, notes, screenRecord, translate } from '@/lib/ipc';
+import { assetUrl } from '@/lib/platform';
+import { useSettings } from '@/lib/settings';
+import type { AskMemoryReply, ChatEvent, ChatImage, SrFrameItem } from '@/lib/types';
+import {
+  MemoryRecallStage,
+  type MemoryRecallAction,
+  type MemoryRecallItem,
+  type MemoryRecallStatusBanner,
+} from '@/ui/MemoryRecallStage';
+import { ThoughtMatrix } from '@/ui/ThoughtMatrix';
 
 import { evalQuickMath } from './islandData';
+
+function fmtIslandClock(tsMs: number): string {
+  const d = new Date(tsMs);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function toIslandRecallItem(f: SrFrameItem, privacyBlur: boolean, isZh: boolean): MemoryRecallItem {
+  if (privacyBlur) {
+    return {
+      id: String(f.id),
+      thumbUrl: undefined,
+      title: isZh ? '防窥保护中' : 'Privacy Protected',
+      subtitle: undefined,
+      timeLabel: fmtIslandClock(f.tsMs),
+      starred: Boolean(f.starred),
+    };
+  }
+  return {
+    id: String(f.id),
+    thumbUrl: assetUrl(f.relPath),
+    title: f.appName,
+    subtitle: f.subwindowName || f.domain || undefined,
+    timeLabel: fmtIslandClock(f.tsMs),
+    starred: Boolean(f.starred),
+  };
+}
 
 export type AskOverlayMode = 'ask' | 'translate';
 
@@ -148,12 +197,22 @@ export function IslandAskPanel({
   onHeightChange: (h: number) => void;
   onClose: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = i18n.language.startsWith('zh');
 
-  // Ask / Quick Math 状态
+  // Ask / Quick Math / Screen Memory Recall 状态
   const [query, setQuery] = useState('');
+  const [memoryScope, setMemoryScope] = useState(false);
+  const [memoryBusy, setMemoryBusy] = useState(false);
+  const [memoryReply, setMemoryReply] = useState<AskMemoryReply | null>(null);
+  const [memoryRunSeq, setMemoryRunSeq] = useState(0);
+  const [memoryBanner, setMemoryBanner] = useState<MemoryRecallStatusBanner | null>(null);
+  const memorySeqRef = useRef(0);
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
+  const [reasoning, setReasoning] = useState('');
+  const [thoughtStartedAt, setThoughtStartedAt] = useState<number | null>(null);
+  const [thoughtMs, setThoughtMs] = useState<number | null>(null);
   const [modelName, setModelName] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
@@ -181,8 +240,8 @@ export function IslandAskPanel({
   const math = useMemo(() => evalQuickMath(query), [query]);
 
   useEffect(() => {
-    onBusyChange(streaming || trBusy);
-  }, [streaming, trBusy, onBusyChange]);
+    onBusyChange(streaming || trBusy || memoryBusy);
+  }, [streaming, trBusy, memoryBusy, onBusyChange]);
 
   useEffect(() => {
     const id = window.setTimeout(() => {
@@ -220,14 +279,15 @@ export function IslandAskPanel({
     const el = bodyRef.current;
     if (!el) return;
     const measure = () => {
-      const h = Math.max(54, Math.min(368, Math.ceil(el.scrollHeight)));
+      const cap = memoryScope ? 424 : 368;
+      const h = Math.max(54, Math.min(cap, Math.ceil(el.scrollHeight)));
       onHeightChange(h);
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [mode, question, answer, errorMsg, streaming, onHeightChange]);
+  }, [mode, memoryScope, memoryBusy, memoryReply, memoryBanner, question, answer, reasoning, errorMsg, streaming, onHeightChange]);
 
   const cancelChat = useCallback(() => {
     if (chatIdRef.current) {
@@ -250,6 +310,30 @@ export function IslandAskPanel({
   const handleAskSubmit = () => {
     const clean = query.trim();
     if (!clean && !attachedFile) return;
+    if (memoryScope && !attachedFile) {
+      cancelChat();
+      const seq = (memorySeqRef.current += 1);
+      setMemoryRunSeq(seq);
+      setMemoryBanner(null);
+      setMemoryReply(null);
+      setMemoryBusy(true);
+      setQuestion(clean);
+      setAnswer('');
+      setErrorMsg(null);
+      void screenRecord
+        .askMemory(clean, null)
+        .then((reply) => {
+          if (memorySeqRef.current !== seq) return;
+          setMemoryReply(reply);
+          setMemoryBusy(false);
+        })
+        .catch((err: unknown) => {
+          if (memorySeqRef.current !== seq) return;
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+          setMemoryBusy(false);
+        });
+      return;
+    }
     if (math && !attachedFile) {
       void capture.writeText(math.copyText).catch(() => undefined);
       flashCopied('ask');
@@ -271,10 +355,14 @@ export function IslandAskPanel({
     const images: ChatImage[] | undefined =
       attachedFile?.isImage ? [{ kind: 'file', path: attachedFile.path }] : undefined;
 
+    const started = Date.now();
     setQuestion(attachedFile ? `${attachedFile.name} · ${promptText}` : promptText);
     setQuery('');
     onClearAttachment?.();
     setAnswer('');
+    setReasoning('');
+    setThoughtStartedAt(started);
+    setThoughtMs(null);
     setErrorMsg(null);
     setModelName('');
     setStreaming(true);
@@ -284,9 +372,13 @@ export function IslandAskPanel({
         if (chatIdRef.current !== id) return;
         if (ev.type === 'start') {
           setModelName(ev.model);
+        } else if (ev.type === 'reasoning') {
+          setReasoning((prev) => prev + ev.text);
         } else if (ev.type === 'delta') {
+          setThoughtMs((prev) => prev ?? Math.max(800, Date.now() - started));
           setAnswer((prev) => prev + ev.text);
         } else if (ev.type === 'done') {
+          setThoughtMs((prev) => prev ?? Math.max(800, Date.now() - started));
           setStreaming(false);
         } else if (ev.type === 'error') {
           setErrorMsg(ev.message);
@@ -302,13 +394,148 @@ export function IslandAskPanel({
 
   const resetAsk = () => {
     cancelChat();
+    memorySeqRef.current += 1;
+    setMemoryBusy(false);
+    setMemoryReply(null);
+    setMemoryBanner(null);
     setQuestion('');
     setAnswer('');
+    setReasoning('');
+    setThoughtStartedAt(null);
+    setThoughtMs(null);
     setErrorMsg(null);
     setModelName('');
     setQuery('');
     window.setTimeout(() => inputRef.current?.focus(), 30);
   };
+
+  const appSettings = useSettings();
+  const privacyBlur = Boolean(appSettings?.screenRecord?.privacyBlur);
+
+  const memoryMatchedItems = useMemo(
+    () => (memoryReply?.matchedFrames ?? []).map((f) => toIslandRecallItem(f, privacyBlur, isZh)),
+    [isZh, memoryReply?.matchedFrames, privacyBlur],
+  );
+  const memoryAmbientItems = useMemo(
+    () => (memoryReply?.ambientFrames ?? []).map((f) => toIslandRecallItem(f, privacyBlur, isZh)),
+    [isZh, memoryReply?.ambientFrames, privacyBlur],
+  );
+
+  const memoryActions = useMemo<MemoryRecallAction[]>(() => {
+    const matched = memoryReply?.matchedFrames ?? [];
+    if (matched.length === 0) return [];
+    const heroSlice = matched.slice(0, 4);
+    return [
+      {
+        id: 'open-frames',
+        label: isZh ? '在时间线查看' : 'Timeline',
+        icon: MapPin,
+        primary: true,
+        onClick: () => {
+          void screenRecord.openWindow('frames').catch(() => undefined);
+          onClose();
+        },
+      },
+      {
+        id: 'copy-ocr',
+        label: isZh ? '复制文字' : 'Copy OCR',
+        icon: Copy,
+        onClick: () => {
+          const text = heroSlice
+            .map((f) => `[${fmtIslandClock(f.tsMs)} ${f.appName}]\n${(f.ocrText || f.subwindowName || '').trim()}`)
+            .filter(Boolean)
+            .join('\n\n');
+          if (!text.trim()) return;
+          void capture
+            .writeText(text)
+            .then(() => {
+              setMemoryBanner({
+                message: isZh ? `已复制 ${heroSlice.length} 帧文字` : `Copied ${heroSlice.length} frame texts`,
+                meta: isZh ? '可直接粘贴' : 'Ready to paste',
+              });
+            })
+            .catch(() => undefined);
+        },
+      },
+      {
+        id: 'star',
+        label: isZh ? '收藏' : 'Star',
+        icon: Star,
+        onClick: () => {
+          const toStar = heroSlice.filter((f) => !f.starred);
+          if (toStar.length === 0) {
+            setMemoryBanner({
+              message: isZh ? '已在收藏夹中' : 'Already starred',
+            });
+            return;
+          }
+          void Promise.all(toStar.map((f) => screenRecord.toggleFrameStar(f.id, true)))
+            .then(() => {
+              const idSet = new Set(toStar.map((f) => f.id));
+              setMemoryReply((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      matchedFrames: prev.matchedFrames.map((f) =>
+                        idSet.has(f.id) ? { ...f, starred: true } : f,
+                      ),
+                    }
+                  : prev,
+              );
+              setMemoryBanner({
+                message: isZh ? `已收藏 ${toStar.length} 帧画面` : `Starred ${toStar.length} frames`,
+                meta: isZh ? '豁免自动清理' : 'Exempt from cleanup',
+                undoLabel: isZh ? '撤销' : 'Undo',
+                onUndo: () => {
+                  void Promise.all(toStar.map((f) => screenRecord.toggleFrameStar(f.id, false)))
+                    .then(() => {
+                      setMemoryReply((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              matchedFrames: prev.matchedFrames.map((f) =>
+                                idSet.has(f.id) ? { ...f, starred: false } : f,
+                              ),
+                            }
+                          : prev,
+                      );
+                      setMemoryBanner(null);
+                    })
+                    .catch(() => undefined);
+                },
+              });
+            })
+            .catch(() => undefined);
+        },
+      },
+      {
+        id: 'note',
+        label: isZh ? '记便签' : 'Note',
+        icon: StickyNote,
+        onClick: () => {
+          const body = heroSlice
+            .map(
+              (f) =>
+                `- ${fmtIslandClock(f.tsMs)} **${f.appName}** ${f.subwindowName ? `· ${f.subwindowName}` : ''}`,
+            )
+            .join('\n');
+          void notes
+            .quickCreate({
+              title: (question || query).trim().slice(0, 28) || (isZh ? '屏幕记忆' : 'Screen Recall'),
+              body,
+              openWindow: false,
+            })
+            .then(() => {
+              setMemoryBanner({
+                message: isZh ? '已存为便签' : 'Saved to Notes',
+                meta: isZh ? `${heroSlice.length} 帧摘录` : `${heroSlice.length} frames`,
+              });
+            })
+            .catch(() => undefined);
+        },
+      },
+    ];
+  }, [isZh, memoryReply?.matchedFrames, onClose, query, question]);
 
   const runTranslate = useCallback(
     (sourceText: string, fromLang: string, toLang: string) => {
@@ -538,8 +765,13 @@ export function IslandAskPanel({
     );
   }
 
-  const hasCard = Boolean(question || answer || errorMsg);
-  const askDone = hasCard && !streaming && !errorMsg && Boolean(answer);
+  const hasCard = Boolean(question || answer || errorMsg || memoryBusy || memoryReply);
+  const askDone =
+    hasCard &&
+    !streaming &&
+    !memoryBusy &&
+    !errorMsg &&
+    Boolean(answer || (memoryReply && memoryReply.matchedFrames.length > 0));
 
   return (
     <div ref={bodyRef} className="isl-ask" onClick={(e) => e.stopPropagation()}>
@@ -550,7 +782,7 @@ export function IslandAskPanel({
           handleAskSubmit();
         }}
       >
-        <AskOrb thinking={streaming} done={askDone} />
+        <AskOrb thinking={streaming || memoryBusy} done={askDone} />
         {attachedFile && (
           <span className="isl-ask__att" title={attachedFile.path}>
             {attachedFile.isImage ? <ImageIcon size={11} strokeWidth={2.2} /> : <FileText size={11} strokeWidth={2.2} />}
@@ -568,7 +800,15 @@ export function IslandAskPanel({
           ref={inputRef}
           type="text"
           className="isl-ask__input"
-          placeholder={streaming ? t('island.askThinking') : t('island.askPlaceholder')}
+          placeholder={
+            memoryScope
+              ? isZh
+                ? '找回屏幕记忆，如：刚才看过的报错或网页…'
+                : 'Search local screen memory…'
+              : streaming
+                ? t('island.askThinking')
+                : t('island.askPlaceholder')
+          }
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
@@ -602,6 +842,20 @@ export function IslandAskPanel({
             </motion.button>
           )}
         </AnimatePresence>
+        <button
+          type="button"
+          className={`isl-ask__mode-btn${memoryScope ? ' is-active' : ''}`}
+          aria-pressed={memoryScope}
+          title={isZh ? '从本机屏幕记忆中视觉找回画面' : 'Search local screen memory'}
+          onClick={() => {
+            setMemoryScope((v) => !v);
+            setMemoryBanner(null);
+            window.setTimeout(() => inputRef.current?.focus(), 20);
+          }}
+        >
+          <History size={11} strokeWidth={2.2} />
+          <span>{isZh ? '记忆' : 'Memory'}</span>
+        </button>
         <button
           type="button"
           className="isl-ask__mode-btn"
@@ -640,22 +894,70 @@ export function IslandAskPanel({
             >
               {errorMsg ? (
                 <div className="isl-ask__err">{errorMsg}</div>
-              ) : answer ? (
-                <div className="isl-ask__ans">
-                  <ShimmerStreamText text={answer} streaming={streaming} />
+              ) : memoryBusy || memoryReply ? (
+                <div style={{ padding: '4px 0 6px' }} data-privacy-blur={privacyBlur ? 'true' : 'false'}>
+                  <MemoryRecallStage
+                    runKey={`isl-mem-${memoryRunSeq}`}
+                    loading={memoryBusy}
+                    items={memoryMatchedItems}
+                    ambientItems={memoryAmbientItems}
+                    totalMatchedCount={memoryReply?.matchedFrames.length ?? 0}
+                    totalCorpusCount={memoryReply?.totalFrames}
+                    size="sm"
+                    surface="dark"
+                    maxHero={4}
+                    sensitive={privacyBlur}
+                    openOriginalLabel={isZh ? '打开屏幕时间' : 'Open'}
+                    onOpenOriginal={
+                      memoryReply?.matchedFrames.length
+                        ? () => {
+                            void screenRecord.openWindow('frames').catch(() => undefined);
+                            onClose();
+                          }
+                        : undefined
+                    }
+                    onSelectItem={() => {
+                      void screenRecord.openWindow('frames').catch(() => undefined);
+                      onClose();
+                    }}
+                    actions={memoryActions}
+                    statusBanner={memoryBanner}
+                  />
                 </div>
               ) : (
-                <div className="isl-ask__wait">{t('island.askThinking')}</div>
+                <>
+                  {((streaming && !answer) || Boolean(reasoning) || (thoughtMs !== null && thoughtMs >= 1200)) && (
+                    <div style={{ marginBottom: answer ? 8 : 0 }}>
+                      <ThoughtMatrix
+                        active={streaming && !answer}
+                        reasoning={reasoning}
+                        startedAt={thoughtStartedAt}
+                        durationMs={thoughtMs}
+                        size="sm"
+                        surface="dark"
+                        statusText={streaming && !answer && !reasoning ? t('island.askThinking') : undefined}
+                        seed={chatIdRef.current || 'isl-ask'}
+                      />
+                    </div>
+                  )}
+                  {answer && (
+                    <div className="isl-ask__ans">
+                      <ShimmerStreamText text={answer} streaming={streaming} />
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
-            {!streaming && (
+            {!streaming && !memoryBusy && (
               <motion.div
                 className="isl-ask__foot"
                 initial={{ opacity: 0, y: 4 }}
                 animate={{ opacity: 1, y: 0, transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] } }}
               >
-                <span className="isl-ask__model">{modelName || 'ClipFlow AI'}</span>
+                <span className="isl-ask__model">
+                  {memoryReply ? (isZh ? '本机屏幕记忆' : 'Local Memory') : modelName || 'ClipFlow AI'}
+                </span>
                 <div className="isl-ask__foot-acts">
                   {answer && (
                     <button

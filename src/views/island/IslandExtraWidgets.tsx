@@ -1,19 +1,11 @@
 // 灵动岛扩展小组件：
 // - ShelfPanel：2×2 呼吸感剪贴板卡片 + 三槽语境化拖放工作台（暂存 / 识字贴图 / 问 AI）+ 文件一键打包 ZIP / 定位 / 贴图 / 识字
-// - SystemPanel：3 宫格系统 Bento 指标（CPU 环+折线、内存、电量/时长）+ 实时上下行网速 + 一键闭麦 + 防息屏咖啡杯 + 主音量滑块
 
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ArrowDown,
   ArrowDownToLine,
-  ArrowUp,
-  Battery,
-  BatteryCharging,
   Check,
-  Clock3,
-  Coffee,
   Copy,
-  Cpu,
   Crop,
   File,
   FileText,
@@ -22,27 +14,19 @@ import {
   KeyRound,
   Languages,
   Link2,
-  MemoryStick,
-  Mic,
-  MicOff,
   Package,
   Pin,
   ScanText,
   Sparkles,
   StickyNote,
   Trash2,
-  Volume1,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import { memo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { assetUrl } from '@/lib/platform';
-import type { CaptureIntent, ClipItem, IslandSystemSnapshot } from '@/lib/types';
-
-import { formatMemGb, formatNetSpeed, formatUptime, ISLAND_COLORS } from './islandData';
+import type { CaptureIntent, ClipItem } from '@/lib/types';
 
 /* ───────────────────────── 随手剪贴板 + 文件工作台 + 三槽拖放 ───────────────────────── */
 
@@ -234,7 +218,6 @@ export const ShelfPanel = memo(function ShelfPanel({
                 <ArrowDownToLine size={16} strokeWidth={2.1} />
               </span>
               <span className="isl-shelf__drop-title">{t('island.shelfDropHint')}</span>
-              <span className="isl-shelf__drop-sub">{t('island.shelfDropSub')}</span>
             </div>
           ) : (
             <div className="isl-shelf__files">
@@ -496,275 +479,6 @@ export const ShelfPanel = memo(function ShelfPanel({
           <StickyNote size={12} strokeWidth={2.1} />
           <span>{t('island.actNote')}</span>
         </button>
-      </div>
-    </div>
-  );
-});
-
-/* ───────────────────────── 系统控制中心（3 Bento 指标 + 网速 + 闭麦 + 防息屏 + 音量） ───────────────────────── */
-
-function MiniGauge({ pct, color, center }: { pct: number; color: string; center: string }) {
-  const size = 38;
-  const stroke = 3.4;
-  const r = (size - stroke) / 2;
-  const c = 2 * Math.PI * r;
-  const clamped = Math.max(0, Math.min(100, pct));
-  return (
-    <span className="isl-sys__ring">
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ transform: 'rotate(-90deg)' }} aria-hidden="true">
-        <circle cx={size / 2} cy={size / 2} r={r} stroke="rgba(255,255,255,0.12)" strokeWidth={stroke} fill="none" />
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          stroke={color}
-          strokeWidth={stroke}
-          fill="none"
-          strokeLinecap="round"
-          strokeDasharray={c}
-          strokeDashoffset={c * (1 - clamped / 100)}
-          style={{ transition: 'stroke-dashoffset 520ms cubic-bezier(0.22, 1, 0.36, 1)' }}
-        />
-      </svg>
-      <strong className="cn-numeric">{center}</strong>
-    </span>
-  );
-}
-
-function CpuSparkline({ samples }: { samples: number[] }) {
-  if (samples.length < 2) return null;
-  const w = 54;
-  const h = 13;
-  const pts = samples
-    .map((v, i) => {
-      const x = (i / Math.max(1, samples.length - 1)) * w;
-      const y = h - (Math.max(4, Math.min(100, v)) / 100) * (h - 2) - 1;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
-  return (
-    <svg className="isl-sys__spark" width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
-      <polyline fill="none" stroke="#38bdf8" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" points={pts} />
-    </svg>
-  );
-}
-
-export const SystemPanel = memo(function SystemPanel({
-  snap,
-  cpuHistory,
-  micMuted,
-  keepAwake,
-  onSetVolume,
-  onToggleMic,
-  onToggleAwake,
-  onInteractingChange,
-}: {
-  snap: IslandSystemSnapshot | null;
-  cpuHistory: number[];
-  micMuted?: boolean | null;
-  keepAwake?: boolean;
-  onSetVolume: (level: number | null, muted: boolean | null) => void;
-  onToggleMic?: () => void;
-  onToggleAwake?: () => void;
-  onInteractingChange: (active: boolean) => void;
-}) {
-  const { t } = useTranslation();
-  const trackRef = useRef<HTMLDivElement>(null);
-  const [dragVol, setDragVol] = useState<number | null>(null);
-
-  const cpu = Math.round(snap?.cpuPct ?? 0);
-  const mem = Math.round(snap?.memPct ?? 0);
-  const memSub = snap && snap.memTotalMb > 0 ? formatMemGb(snap.memUsedMb, snap.memTotalMb) : '—';
-  const hasBat = Boolean(snap?.hasBattery && snap.batteryPct !== null);
-  const batPct = snap?.batteryPct ?? 0;
-  const batColor = snap?.charging
-    ? ISLAND_COLORS.green
-    : batPct <= 15
-      ? '#ff453a'
-      : batPct <= 25
-        ? ISLAND_COLORS.orange
-        : ISLAND_COLORS.green;
-
-  const shownVol = dragVol ?? (snap?.volume ?? 0.5);
-  const muted = dragVol === null && Boolean(snap?.muted);
-  const volPct = Math.round(Math.max(0, Math.min(1, shownVol)) * 100);
-  const VolIcon = muted || volPct === 0 ? VolumeX : volPct < 48 ? Volume1 : Volume2;
-
-  const effectiveMic = micMuted !== undefined ? micMuted : (snap?.micMuted ?? null);
-  const effectiveAwake = keepAwake !== undefined ? keepAwake : Boolean(snap?.keepAwake);
-
-  const volFromPointer = (clientX: number): number => {
-    const el = trackRef.current;
-    if (!el) return shownVol;
-    const rect = el.getBoundingClientRect();
-    return Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-  };
-
-  const handleDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    onInteractingChange(true);
-    const v = volFromPointer(e.clientX);
-    setDragVol(v);
-    onSetVolume(v, null);
-  };
-
-  const handleMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragVol === null) return;
-    const v = volFromPointer(e.clientX);
-    setDragVol(v);
-    onSetVolume(v, null);
-  };
-
-  const handleUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragVol === null) return;
-    e.stopPropagation();
-    const v = volFromPointer(e.clientX);
-    setDragVol(null);
-    onInteractingChange(false);
-    onSetVolume(v, null);
-  };
-
-  return (
-    <div className="isl-sys">
-      {/* 3 宫格 Bento 指标 */}
-      <div className="isl-sys__tiles">
-        <div className="isl-sys__tile">
-          <MiniGauge pct={cpu} color="#38bdf8" center={`${cpu}%`} />
-          <div className="isl-sys__gmeta">
-            <span className="isl-sys__glabel">
-              <Cpu size={10} strokeWidth={2.2} />
-              <em>CPU</em>
-            </span>
-            {cpuHistory.length >= 2 ? (
-              <CpuSparkline samples={cpuHistory} />
-            ) : (
-              <span className="isl-sys__gsub">{t('island.sysLive')}</span>
-            )}
-          </div>
-        </div>
-
-        <div className="isl-sys__tile">
-          <MiniGauge pct={mem} color="#a78bfa" center={`${mem}%`} />
-          <div className="isl-sys__gmeta">
-            <span className="isl-sys__glabel">
-              <MemoryStick size={10} strokeWidth={2.2} />
-              <em>{t('island.sysMem')}</em>
-            </span>
-            <span className="isl-sys__gsub cn-numeric">{memSub}</span>
-          </div>
-        </div>
-
-        <div className="isl-sys__tile">
-          {hasBat ? (
-            <>
-              <MiniGauge pct={batPct} color={batColor} center={`${batPct}%`} />
-              <div className="isl-sys__gmeta">
-                <span className="isl-sys__glabel">
-                  {snap?.charging ? <BatteryCharging size={10} strokeWidth={2.2} /> : <Battery size={10} strokeWidth={2.2} />}
-                  <em>{snap?.charging ? t('island.charging') : t('island.sysBattery')}</em>
-                </span>
-                <span className="isl-sys__gsub">{snap?.charging ? t('island.acPower') : t('island.onBattery')}</span>
-              </div>
-            </>
-          ) : (
-            <>
-              <MiniGauge
-                pct={Math.min(100, ((snap?.uptimeSecs ?? 0) / 86_400) * 100)}
-                color={ISLAND_COLORS.teal}
-                center={formatUptime(snap?.uptimeSecs ?? 60)}
-              />
-              <div className="isl-sys__gmeta">
-                <span className="isl-sys__glabel">
-                  <Clock3 size={10} strokeWidth={2.2} />
-                  <em>{t('island.sysUptime')}</em>
-                </span>
-                <span className="isl-sys__gsub">{t('island.acPower')}</span>
-              </div>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* 实时上下行网速 + 一键闭麦 + 防息屏咖啡杯 */}
-      <div className="isl-sys__ctrl-row">
-        <div className="isl-sys__net cn-numeric" title={t('island.sysNet')}>
-          <span className="is-down">
-            <ArrowDown size={10} strokeWidth={2.5} />
-            {formatNetSpeed(snap?.netDownBps ?? 0)}
-          </span>
-          <span className="is-up">
-            <ArrowUp size={10} strokeWidth={2.5} />
-            {formatNetSpeed(snap?.netUpBps ?? 0)}
-          </span>
-        </div>
-
-        <div className="isl-sys__toggles">
-          <button
-            type="button"
-            className={`isl-sys__qbtn${effectiveMic === true ? ' is-danger' : ''}`}
-            disabled={effectiveMic === null || !onToggleMic}
-            title={effectiveMic === null ? t('island.micUnavailable') : effectiveMic ? t('island.micUnmute') : t('island.micMute')}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleMic?.();
-            }}
-          >
-            {effectiveMic ? <MicOff size={11} strokeWidth={2.3} /> : <Mic size={11} strokeWidth={2.2} />}
-            <span>{effectiveMic ? t('island.micMutedShort') : t('island.micShort')}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`isl-sys__qbtn${effectiveAwake ? ' is-warm' : ''}`}
-            disabled={!onToggleAwake}
-            title={effectiveAwake ? t('island.awakeDisable') : t('island.awakeEnable')}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleAwake?.();
-            }}
-          >
-            <Coffee size={11} strokeWidth={2.2} />
-            <span>{effectiveAwake ? t('island.awakeOn') : t('island.awakeOff')}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 系统主音量滑块 */}
-      <div className={`isl-sys__vol${muted ? ' is-muted' : ''}`}>
-        <button
-          type="button"
-          className="isl-sys__mute"
-          aria-label={muted ? t('island.unmute') : t('island.muted')}
-          onClick={(e) => {
-            e.stopPropagation();
-            onSetVolume(null, !muted);
-          }}
-        >
-          <VolIcon size={14} strokeWidth={2.1} />
-        </button>
-        <div
-          ref={trackRef}
-          className={`isl-sys__vtrack${dragVol !== null ? ' is-scrubbing' : ''}`}
-          role="slider"
-          aria-label={t('island.sysVolume')}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={muted ? 0 : volPct}
-          onPointerDown={handleDown}
-          onPointerMove={handleMove}
-          onPointerUp={handleUp}
-          onPointerCancel={() => {
-            setDragVol(null);
-            onInteractingChange(false);
-          }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="isl-sys__vbg">
-            <span className="isl-sys__vfill" style={{ width: `${muted ? 0 : volPct}%` }} />
-          </div>
-        </div>
-        <span className="isl-sys__vpct cn-numeric">{muted ? t('island.muted') : `${volPct}%`}</span>
       </div>
     </div>
   );

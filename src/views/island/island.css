@@ -405,10 +405,6 @@ html[data-view='island'] .cn-gtt {
   padding: 8px 20px 14px;
 }
 
-.isl-panel-slide .isl-sys {
-  padding: 8px 18px 14px;
-}
-
 .isl-panel-slide .isl-shelf {
   padding: 6px 16px 14px;
   gap: 8px;
@@ -2549,108 +2545,6 @@ html[data-view='island'] .cn-gtt {
   transform: scale(0.94);
 }
 
-/* ───────────────────────── 系统状态监控 + 实时音量 ───────────────────────── */
-.isl-sys {
-  height: 100%;
-  padding: 15px 18px 22px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 10px;
-  box-sizing: border-box;
-}
-
-.isl-sys__gauges {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  align-items: center;
-}
-
-.isl-sys__cpu-col {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.isl-sys__gauge {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.isl-sys__ring {
-  position: relative;
-  width: 48px;
-  height: 48px;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.isl-sys__ring svg {
-  position: absolute;
-  inset: 0;
-}
-
-.isl-sys__ring strong {
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: #fff;
-  white-space: nowrap;
-}
-
-.isl-sys__gmeta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.isl-sys__glabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: rgba(255, 255, 255, 0.85);
-}
-
-.isl-sys__glabel em {
-  font-style: normal;
-  font-size: 11.5px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.isl-sys__gsub {
-  font-size: 10px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.46);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.isl-sys__spark {
-  position: absolute;
-  left: 56px;
-  bottom: 4px;
-  pointer-events: none;
-  opacity: 0.9;
-}
-
-.isl-sys__vol {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-}
-
 .isl-sys__mute {
   width: 24px;
   height: 24px;
@@ -2675,11 +2569,6 @@ html[data-view='island'] .cn-gtt {
 
 .isl-sys__mute:active {
   transform: scale(0.9);
-}
-
-.isl-sys__vol.is-muted .isl-sys__mute,
-.isl-sys__vol.is-muted .isl-sys__vpct {
-  color: #ff453a;
 }
 
 .isl-sys__vtrack {
@@ -2742,7 +2631,6 @@ html[data-view='island'] .cn-gtt {
 .isl-pill.is-glass .isl-bcard,
 .isl-pill.is-glass .isl-todo__list-box,
 .isl-pill.is-glass .isl-todo__pill,
-.isl-pill.is-glass .isl-sys__vol,
 .isl-pill.is-glass .isl-tr__box {
   background: rgba(255, 255, 255, 0.1);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
@@ -3452,7 +3340,6 @@ html[data-view='island'] .cn-gtt {
 
 .isl-bcard__mid,
 .isl-bcard__input-row,
-.isl-bcard__sys-row,
 .isl-bcard__year-top {
   display: flex;
   align-items: center;
@@ -3743,11 +3630,6 @@ html[data-view='island'] .cn-gtt {
 .isl-shelf__drop-title {
   font-size: 12px;
   font-weight: 700;
-}
-
-.isl-shelf__drop-sub {
-  font-size: 10.5px;
-  color: rgba(255, 255, 255, 0.42);
 }
 
 .isl-shelf__files {
@@ -4065,6 +3947,7 @@ html[data-view='island'] .cn-gtt {
   flex: 1;
   min-height: 44px;
   max-height: 186px;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 0 2px;
   scrollbar-width: none;
@@ -4877,124 +4760,6 @@ html[data-view='island'] .cn-gtt {
   box-shadow: 0 0 18px rgba(139, 92, 246, 0.28);
 }
 
-/* ── 7. SystemPanel 升级控制中心（3 Bento 指标 + 实时网速 + 一键闭麦 + 防息屏咖啡杯） ── */
-.isl-sys__tiles {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.isl-sys__tile {
-  padding: 7px 8px;
-  border-radius: 13px;
-  background: rgba(255, 255, 255, 0.06);
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.isl-sys__tile .isl-sys__ring {
-  width: 38px;
-  height: 38px;
-}
-
-.isl-sys__tile .isl-sys__ring strong {
-  font-size: 9.5px;
-}
-
-.isl-sys__tile .isl-sys__spark {
-  position: static;
-  margin-top: 2px;
-}
-
-.isl-sys__ctrl-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.isl-sys__net {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  font-size: 10.5px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.isl-sys__net span {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.isl-sys__net .is-down {
-  color: #7dd3fc;
-}
-
-.isl-sys__net .is-up {
-  color: #c4b5fd;
-}
-
-.isl-sys__toggles {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.isl-sys__qbtn {
-  height: 24px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.09);
-  color: rgba(255, 255, 255, 0.82);
-  font-size: 10.5px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    transform 150ms cubic-bezier(0.2, 1.45, 0.35, 1);
-}
-
-.isl-sys__qbtn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.18);
-  color: #fff;
-}
-
-.isl-sys__qbtn:active:not(:disabled) {
-  transform: scale(0.93);
-}
-
-.isl-sys__qbtn:disabled {
-  opacity: 0.36;
-  cursor: default;
-}
-
-.isl-sys__qbtn.is-danger {
-  background: rgba(255, 69, 58, 0.24);
-  color: #ff6961;
-  box-shadow: inset 0 0 0 0.75px rgba(255, 69, 58, 0.45);
-}
-
-.isl-sys__qbtn.is-warm {
-  background: rgba(255, 159, 10, 0.24);
-  color: #ffb340;
-  box-shadow: inset 0 0 0 0.75px rgba(255, 159, 10, 0.45);
-}
-
 /* ── 8. Translate 自定义 Apple 语言药丸 + Ask 拖入文件附件芯片 ── */
 .isl-tr__lpill-wrap {
   position: relative;
@@ -5334,8 +5099,6 @@ html[data-view='island'] .cn-gtt {
 }
 
 /* Liquid Glass 模式补充新卡片细边 */
-.isl-pill.is-glass .isl-sys__tile,
-.isl-pill.is-glass .isl-sys__net,
 .isl-pill.is-glass .isl-hdr__nav,
 .isl-pill.is-glass .isl-tr__lpill {
   background: rgba(255, 255, 255, 0.09);
@@ -5360,8 +5123,8 @@ html[data-view='island'] .cn-gtt {
 }
 
 .isl-pomo.is-mode-break {
-  --pomo-accent: #30d158;
-  --pomo-rgb: 48, 209, 88;
+  --pomo-accent: #88e3c2;
+  --pomo-rgb: 136, 227, 194;
 }
 
 .isl-pomo.is-mode-stopwatch {
@@ -5666,13 +5429,13 @@ html[data-view='island'] .cn-gtt {
 }
 
 .isl-pomo__cta.is-next-break {
-  background: rgba(48, 209, 88, 0.24);
-  box-shadow: inset 0 0 0 0.75px rgba(48, 209, 88, 0.42);
-  color: #4ade80;
+  background: rgba(136, 227, 194, 0.2);
+  box-shadow: inset 0 0 0 0.75px rgba(136, 227, 194, 0.3);
+  color: #88e3c2;
 }
 
 .isl-pomo__cta.is-next-break:hover {
-  background: rgba(48, 209, 88, 0.36);
+  background: rgba(136, 227, 194, 0.3);
   color: #fff;
 }
 

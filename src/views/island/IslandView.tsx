@@ -7,7 +7,7 @@
 import './island.css';
 
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { AnimatePresence, LayoutGroup, motion, useReducedMotion, type Transition, type Variants } from 'framer-motion';
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion, type Variants } from 'framer-motion';
 import {
   Activity,
   CalendarCheck2,
@@ -32,6 +32,7 @@ import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
 import { capture, clipboard, inputStats, island, notes, screenRecord, system } from '@/lib/ipc';
+import { isMac } from '@/lib/platform';
 import { useSettingsStore } from '@/lib/settings';
 import type {
   CaptureIntent,
@@ -83,9 +84,10 @@ import {
   type QuickFocusTimer,
   type RecordingState,
 } from './islandData';
-import { ShelfPanel, SystemPanel, type DropZoneKind, type ShelfFileItem } from './IslandExtraWidgets';
+import { ShelfPanel, type DropZoneKind, type ShelfFileItem } from './IslandExtraWidgets';
 import { IslandFocusPanel, loadPomodoroPrefs, savePomodoroPrefs, type PomodoroPrefs } from './IslandFocusPanel';
 import { IslandHeroMorph } from './IslandHeroMorph';
+import { CLOSE_SPRING, OPEN_SPRING, peekDelay } from './islandMotion';
 import {
   BannerContent,
   MediaPanel,
@@ -98,6 +100,8 @@ import {
 } from './IslandLive';
 import { IslandSurface } from './IslandSurface';
 import { IslandScreenTimePanel } from './IslandScreenTimePanel';
+import { SystemPanel } from './IslandSystemPanel';
+import { IslandToolbar } from './IslandToolbar';
 import { TodoCalendarPanel } from './IslandTodoCalendar';
 import { IslandVoiceBar } from './IslandVoiceBar';
 import { IslandWeatherPanel, type WeatherCardSize } from './IslandWeatherPanel';
@@ -107,7 +111,9 @@ import {
   PeekCard,
   YearPanel,
 } from './IslandWidgets';
-import { createRegionSender, islandBubbleBoxes, islandPillBox } from './regionSender';
+import { createRegionSender, islandBubbleBoxes, islandPillBox, type RegionRect } from './regionSender';
+import { appendCpuSample, type CpuSample } from './systemMonitor';
+import { toolbarClock, toolbarDate, toolbarTop, type ToolbarPanel } from './toolbarLayout';
 
 type Mode = 'collapsed' | 'peek' | 'expanded';
 
@@ -269,30 +275,6 @@ function PanelTabIcon({ id }: { id: IslandPanelId }) {
   }
 }
 
-/** 展开与弹窗弹簧：饱满利落、约 2–3% 自然回弹（Fluid Interfaces 开场） */
-const OPEN_SPRING: Transition = {
-  width: { type: 'spring', stiffness: 400, damping: 30 },
-  height: { type: 'spring', stiffness: 440, damping: 28 },
-  y: { type: 'spring', stiffness: 420, damping: 32 },
-  scale: { type: 'spring', stiffness: 520, damping: 32 },
-  borderTopLeftRadius: { type: 'spring', stiffness: 900, damping: 38 },
-  borderTopRightRadius: { type: 'spring', stiffness: 900, damping: 38 },
-  borderBottomLeftRadius: { type: 'spring', stiffness: 900, damping: 38 },
-  borderBottomRightRadius: { type: 'spring', stiffness: 900, damping: 38 },
-};
-
-/** 收起弹簧：更高阻尼零回弹，安静干脆退回顶边（非对称开合） */
-const CLOSE_SPRING: Transition = {
-  width: { type: 'spring', stiffness: 520, damping: 42 },
-  height: { type: 'spring', stiffness: 540, damping: 44 },
-  y: { type: 'spring', stiffness: 480, damping: 38 },
-  scale: { type: 'spring', stiffness: 560, damping: 38 },
-  borderTopLeftRadius: { type: 'spring', stiffness: 950, damping: 46 },
-  borderTopRightRadius: { type: 'spring', stiffness: 950, damping: 46 },
-  borderBottomLeftRadius: { type: 'spring', stiffness: 950, damping: 46 },
-  borderBottomRightRadius: { type: 'spring', stiffness: 950, damping: 46 },
-};
-
 /** 内容切换变体：横向切页带空间方向感；纵向开合清晰利落，去掉模糊滤镜与多余延迟避免遮挡/洗暗常驻英雄层 */
 const panelVariants: Variants = {
   initial: (dir: number) => ({
@@ -355,6 +337,12 @@ export default function IslandView() {
   const reduce = useReducedMotion() ?? false;
   const settings = useSettingsStore((s) => s.settings);
   const cfg = settings?.island;
+  const toolbar = !isMac && !!cfg?.enabled && !!cfg?.toolbarEnabled;
+  const [toolbarRegions, setToolbarRegions] = useState<RegionRect[]>([]);
+  const [dropdown, setDropdown] = useState<ToolbarPanel | null>(null);
+  const [unitTyping, setUnitTyping] = useState(false);
+  const dropdownRef = useRef(dropdown);
+  dropdownRef.current = dropdown;
   const floating = (cfg?.style ?? 'attached') === 'floating';
   const sizeMode = cfg?.sizeMode ?? 'auto';
   const glass = cfg?.glass ?? false;
@@ -394,7 +382,7 @@ export default function IslandView() {
   const [fileDragOver, setFileDragOver] = useState(false);
   const [dropZone, setDropZone] = useState<DropZoneKind>('stage');
   const [sysSnap, setSysSnap] = useState<IslandSystemSnapshot | null>(null);
-  const [cpuHistory, setCpuHistory] = useState<number[]>([]);
+  const [cpuHistory, setCpuHistory] = useState<CpuSample[] | null>(null);
   const [micMuted, setMicMuted] = useState<boolean | null>(null);
   const [keepAwake, setKeepAwake] = useState(false);
 
@@ -594,10 +582,10 @@ export default function IslandView() {
   // 展开天气或 Bento 页时按需拉取（命中后端 15 分钟缓存时零网络开销）
   useEffect(() => {
     if (!weatherWidgetOn) return;
-    if (mode === 'expanded' && (active === 'weather' || active === 'bento')) {
+    if (dropdown === 'weather' || (mode === 'expanded' && (active === 'weather' || active === 'bento'))) {
       loadWeather(false);
     }
-  }, [mode, active, weatherWidgetOn, weatherCityKey, loadWeather]);
+  }, [mode, active, dropdown, weatherWidgetOn, weatherCityKey, loadWeather]);
 
   const handleSelectWeatherCity = useCallback(
     (idx: number) => {
@@ -916,7 +904,7 @@ export default function IslandView() {
   }, [openAsk]);
 
   /* ── 键盘焦点管理 ── */
-  const typingActive = askMode !== null || todoTyping || weatherTyping || controlsTyping;
+  const typingActive = askMode !== null || todoTyping || weatherTyping || controlsTyping || unitTyping;
   typingActiveRef.current = typingActive;
   useEffect(() => {
     void island.setFocusable(typingActive).catch(() => undefined);
@@ -926,27 +914,29 @@ export default function IslandView() {
   }, [typingActive]);
 
   useEffect(() => {
-    if (mode !== 'expanded' || active !== 'calendar') {
+    if (dropdown !== 'calendar' && (mode !== 'expanded' || active !== 'calendar')) {
       setCalendarOpen(false);
       setTodoTyping(false);
     }
-    if (mode !== 'expanded' || active !== 'weather') {
+    if (dropdown !== 'weather' && (mode !== 'expanded' || active !== 'weather')) {
       setWeatherTyping(false);
     }
-    if (mode !== 'expanded' || active !== 'controls') {
+    if (dropdown !== 'controls' && (mode !== 'expanded' || active !== 'controls')) {
       setControlsSub('main');
       setControlsTyping(false);
     }
     if (mode !== 'expanded' || active !== 'media') {
       setLyricsOpen(false);
     }
-  }, [mode, active]);
+    if (dropdown !== 'units') setUnitTyping(false);
+  }, [mode, active, dropdown]);
 
   useEvent('island-volume', (data) => {
     setSysSnap((s) => (s ? { ...s, volume: data.level, muted: data.muted } : s));
     if (!showHud || askModeRef.current || voiceOpenRef.current) return;
     if (
       Date.now() < suppressVolUntilRef.current ||
+      dropdown === 'system' || dropdown === 'controls' ||
       (modeRef.current === 'expanded' && (active === 'system' || active === 'controls'))
     ) {
       return;
@@ -1000,12 +990,13 @@ export default function IslandView() {
 
   useEvent('clipboard-changed', (p) => {
     clipsDirtyRef.current = true;
-    if (modeRef.current === 'expanded' && activeRef.current === 'shelf') {
+    if (dropdown === 'shelf' || (modeRef.current === 'expanded' && activeRef.current === 'shelf')) {
       loadRecentClips();
     }
     if (
       !showCopy ||
       !p.isNew ||
+      dropdown !== null ||
       modeRef.current === 'expanded' ||
       askModeRef.current !== null ||
       voiceOpenRef.current ||
@@ -1071,9 +1062,16 @@ export default function IslandView() {
     }
   }, [quickFocus, now, pomoPrefs.soundOn, settings?.notes?.reminderSound, showBanner, t, active]);
 
-  const showWeatherOrbit = weatherWidgetOn && weatherCompact && weatherSnap !== null && weatherSnap.temperature !== null;
+  const showWeatherOrbit = !toolbar && weatherWidgetOn && weatherCompact && weatherSnap !== null && weatherSnap.temperature !== null;
   const screenTimeWidgetOn =
     baseWidgets.includes('screentime') && (settings?.screenRecord?.islandSync ?? true);
+  const toolbarPanels = useMemo(
+    () => screenTimeWidgetOn ? panels : panels.filter((panel) => panel !== 'screentime'),
+    [panels, screenTimeWidgetOn],
+  );
+  useEffect(() => {
+    if (!toolbar || askMode || voiceOpen || mode === 'expanded') setDropdown(null);
+  }, [toolbar, askMode, voiceOpen, mode]);
   const activities = useMemo(
     () =>
       selectActivities({
@@ -1129,7 +1127,9 @@ export default function IslandView() {
     activities.primary === 'media' &&
     Boolean(media?.playing) &&
     Boolean(activeLyricText);
-  collapsedWRef.current = showLyricPill ? lyricPillW : COLLAPSED.w;
+  const toolbarIdle = toolbar && activities.primary === 'clock';
+  const compactShape = toolbarIdle ? toolbarClock : COLLAPSED;
+  collapsedWRef.current = showLyricPill ? lyricPillW : compactShape.w;
 
   const lyricsLive =
     mediaActive &&
@@ -1175,6 +1175,7 @@ export default function IslandView() {
   // 收起态静置 12 秒且无交互/媒体/录屏时切入 WebView2 低内存目标（保持可见），有活动立刻恢复正常模式
   const canIdleMemory =
     mode === 'collapsed' &&
+    !dropdown &&
     !showingAsk &&
     !showingVoice &&
     !showingBanner &&
@@ -1212,21 +1213,15 @@ export default function IslandView() {
   }, [eqVisible]);
 
   // 展开「系统状态」或「双卡轻组件」时订阅 1Hz 系统遥测，平时 0 轮询开销
-  const sysVisible =
-    !showingAsk && !showingVoice && !showingBanner && mode === 'expanded' && (active === 'system' || active === 'bento');
+  const sysVisible = dropdown === 'system' || (
+    !showingAsk && !showingVoice && !showingBanner && mode === 'expanded' && (active === 'system' || active === 'bento')
+  );
   useEffect(() => {
     if (!sysVisible) {
+      setCpuHistory(null);
       void island.watchSystem(false).catch(() => undefined);
       return;
     }
-    void island
-      .systemGet()
-      .then((snap) => {
-        setSysSnap(snap);
-        setMicMuted(snap.micMuted);
-        setKeepAwake(snap.keepAwake);
-      })
-      .catch(() => undefined);
     void island.watchSystem(true).catch(() => undefined);
     return () => {
       void island.watchSystem(false).catch(() => undefined);
@@ -1234,10 +1229,12 @@ export default function IslandView() {
   }, [sysVisible]);
 
   useEvent('island-system', (snap) => {
+    if (!sysVisible) return;
     setSysSnap(snap);
     setMicMuted(snap.micMuted);
     setKeepAwake(snap.keepAwake);
-    setCpuHistory((prev) => [...prev.slice(-13), snap.cpuPct]);
+    const at = Date.now();
+    setCpuHistory((history) => appendCpuSample(history, snap, at));
   });
 
   // 展开灵动岛后延迟 260ms 后台静默预热命令中心与最近剪贴板（完全避开展开动画帧），滚切时首帧即完整、零卡顿零闪烁
@@ -1252,7 +1249,7 @@ export default function IslandView() {
 
   // 切入「剪贴板」时若数据未脏则零 IPC；脏数据延迟 240ms 待滑入动画落地后再增量刷新
   useEffect(() => {
-    if (mode !== 'expanded' || active !== 'shelf') return;
+    if (dropdown !== 'shelf' && (mode !== 'expanded' || active !== 'shelf')) return;
     if (!clipsDirtyRef.current) return;
     if (recentClipsSigRef.current === '') {
       loadRecentClips();
@@ -1260,7 +1257,7 @@ export default function IslandView() {
     }
     const tid = window.setTimeout(() => loadRecentClips(), 240);
     return () => window.clearTimeout(tid);
-  }, [mode, active, loadRecentClips]);
+  }, [mode, active, dropdown, loadRecentClips]);
 
   useEffect(() => {
     if (mode !== 'expanded' || (active !== 'input' && active !== 'bento')) return;
@@ -1311,13 +1308,13 @@ export default function IslandView() {
 
   const startPeekTimer = useCallback(() => {
     clearHoverTimer();
-    if (bannerRef.current || askModeRef.current || voiceOpenRef.current || modeRef.current !== 'collapsed') return;
+    if (dropdownRef.current || bannerRef.current || askModeRef.current || voiceOpenRef.current || modeRef.current !== 'collapsed') return;
     hoverTimerRef.current = window.setTimeout(() => {
       hoverTimerRef.current = null;
-      if (bannerRef.current || askModeRef.current || voiceOpenRef.current) return;
+      if (dropdownRef.current || bannerRef.current || askModeRef.current || voiceOpenRef.current) return;
       setNavDir(0);
       setMode((m) => (m === 'collapsed' ? 'peek' : m));
-    }, 80);
+    }, peekDelay);
   }, [clearHoverTimer]);
 
   useEvent('island-hover', (p) => {
@@ -1361,7 +1358,11 @@ export default function IslandView() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (askModeRef.current) {
+      if (dropdownRef.current) {
+        e.preventDefault();
+        if (dropdownRef.current === 'controls' && controlsSubRef.current !== 'main') setControlsSub('main');
+        else setDropdown(null);
+      } else if (askModeRef.current) {
         e.preventDefault();
         closeAsk();
       } else if (voiceOpenRef.current) {
@@ -1397,6 +1398,7 @@ export default function IslandView() {
       if (panels.includes('system')) return 'system';
       if (panels.includes('controls')) return 'controls';
     }
+    if (toolbarIdle) return panels.includes('calendar') ? 'calendar' : panels[0] ?? 'calendar';
     if (activities.primary === 'clock' && weatherCompact && weatherSnap && panels.includes('weather')) {
       return 'weather';
     }
@@ -1404,6 +1406,7 @@ export default function IslandView() {
   };
 
   const expandTo = (target?: IslandPanelId, dir = 0) => {
+    setDropdown(null);
     clearBannerTimer();
     setBanner(null);
     setAskMode(null);
@@ -1773,12 +1776,14 @@ export default function IslandView() {
   };
 
   const handleCapture = (intent: CaptureIntent) => {
+    setDropdown(null);
     setPinned(false);
     setMode('collapsed');
     void capture.start(intent).catch(() => undefined);
   };
 
   const handleQuickNote = () => {
+    setDropdown(null);
     setPinned(false);
     setMode('collapsed');
     void notes.quickCreate({ openWindow: true }).catch(() => undefined);
@@ -1848,6 +1853,7 @@ export default function IslandView() {
   }, [glass]);
 
   const handleOpenIslandStudio = useCallback(() => {
+    setDropdown(null);
     setPinned(false);
     setMode('collapsed');
     void system.showMain('island').catch(() => undefined);
@@ -1924,7 +1930,7 @@ export default function IslandView() {
           ? { w: peekW, h: PEEK.h, r: PEEK.r }
           : showLyricPill
             ? { w: lyricPillW, h: 34, r: 14 }
-            : COLLAPSED;
+            : compactShape;
   currentPillWRef.current = shape.w;
 
   const canResize = sizeKey !== null && (mode === 'expanded' || showingAsk);
@@ -1999,8 +2005,8 @@ export default function IslandView() {
     handleInteractingChange(false);
   };
 
-  const detached = floating || showingAsk || showingVoice;
-  const topOffset = detached ? 10 : 0;
+  const detached = toolbar || floating || showingAsk || showingVoice;
+  const topOffset = toolbar ? toolbarTop : detached ? 10 : 0;
   const pillRadius =
     detached && !showingAsk && !showingVoice && !showingBanner && mode === 'collapsed'
       ? Math.round(shape.h / 2)
@@ -2011,7 +2017,7 @@ export default function IslandView() {
 
   const inCollapsed = isClosing;
   if (inCollapsed) {
-    orbitAnchorWRef.current = showLyricPill ? lyricPillW : COLLAPSED.w;
+    orbitAnchorWRef.current = shape.w;
   }
   const orbitAnchorW = orbitAnchorWRef.current;
   const enterFromReturn = inCollapsed && !prevInCollapsedRef.current;
@@ -2036,9 +2042,10 @@ export default function IslandView() {
 
   const showLeftBubble = inCollapsed && activities.leftBubble !== null;
   const showRightBubble = inCollapsed && activities.rightBubble !== null;
+  const showToolbarClock = toolbarIdle && inCollapsed;
 
   const sendRegion = useMemo(
-    () => createRegionSender((rects) => void island.setRegion(rects).catch(() => undefined), 700),
+    () => createRegionSender((rects, sides, width) => void island.setRegion(rects, sides, width).catch(() => undefined), 700),
     [],
   );
   const isLargeSurface = showingAsk || showingVoice || mode === 'expanded';
@@ -2060,9 +2067,11 @@ export default function IslandView() {
         12,
       ),
     ];
-    sendRegion(rects);
+    sendRegion(rects, toolbar ? toolbarRegions : [], winW);
   }, [
     sendRegion,
+    toolbar,
+    toolbarRegions,
     winW,
     shape.w,
     shape.h,
@@ -2081,6 +2090,7 @@ export default function IslandView() {
     'isl-pill',
     showingAsk ? 'is-ask' : showingVoice ? 'is-voice' : showingBanner ? 'is-banner' : `is-${mode}`,
     detached ? 'is-floating' : 'is-attached',
+    showToolbarClock ? 'is-toolbar-clock' : '',
     glass ? 'is-glass' : '',
     resizing ? 'is-resizing' : '',
     isCustomSize ? 'is-custom-size' : '',
@@ -2090,6 +2100,82 @@ export default function IslandView() {
     .join(' ');
 
   const activeVariants = reduce ? reducedSwap : panelVariants;
+
+  const renderWidget = (panel: IslandPanelId) => {
+    switch (panel) {
+      case 'calendar': return (
+        <TodoCalendarPanel
+          events={events} todos={todos} now={now} mondayFirst={mondayFirst} lang={lang}
+          calendarOpen={calendarOpen} onToggleCalendar={() => setCalendarOpen((value) => !value)}
+          onToggleTodo={handleToggleTodo} onToggleEventDone={handleToggleEventDone}
+          onQuickAddTodo={handleQuickAddTodo} onOpenNote={(id) => void notes.openEditor(id).catch(() => undefined)}
+          onInputFocusChange={setTodoTyping}
+        />
+      );
+      case 'weather': return (
+        <IslandWeatherPanel
+          snap={weatherSnap} loading={weatherLoading} error={weatherError} unit={weatherUnit}
+          cities={weatherCities} selectedIdx={weatherSelected} cardSize={weatherSize} resizing={resizing}
+          now={now} lang={lang} onCycleSize={handleCycleWeatherSize} onRefresh={() => loadWeather(true)}
+          onSelectCity={handleSelectWeatherCity} onAddCity={handleAddWeatherCity} onRemoveCity={handleRemoveWeatherCity}
+          onInputFocusChange={setWeatherTyping} onInteractingChange={handleInteractingChange}
+        />
+      );
+      case 'controls': return (
+        <IslandControlsPanel
+          toolbar={dropdown === 'controls'} batteryPct={sysSnap?.batteryPct}
+          subView={controlsSub} onSubViewChange={setControlsSub}
+          volume={sysSnap?.volume ?? 0.5} muted={sysSnap?.muted ?? false} micMuted={micMuted} keepAwake={keepAwake}
+          islandStyle={floating ? 'floating' : 'attached'} glass={glass}
+          onSetVolume={handleSetVolume} onToggleMic={handleToggleMic} onToggleAwake={handleToggleAwake}
+          onCycleIslandStyle={handleCycleIslandStyle} onToggleGlass={handleToggleGlass}
+          onOpenIslandStudio={handleOpenIslandStudio} onSyncSystem={handleSyncControlsSystem}
+          onInteractingChange={handleInteractingChange} onInputFocusChange={setControlsTyping}
+        />
+      );
+      case 'screentime': return (
+        <IslandScreenTimePanel
+          data={screenTimeData} now={now}
+          onActionDone={() => {
+            clearBannerTimer();
+            setBanner(null);
+            void screenRecord.islandState().then(setScreenTimeData).catch(() => undefined);
+          }}
+        />
+      );
+      case 'focus': return (
+        <IslandFocusPanel
+          focus={focus} prefs={pomoPrefs} completedMode={completedMode} completedToday={completedToday}
+          onUpdatePrefs={updatePomoPrefs} onStart={startQuickFocus} onToggle={toggleFocus}
+          onExtend={extendFocus} onAdjustMs={adjustFocusMs} onStop={stopFocus}
+          onDismissCompleted={() => setCompletedMode(null)} onInteractingChange={handleInteractingChange}
+        />
+      );
+      case 'shelf': return (
+        <ShelfPanel
+          clips={recentClips} files={shelfFiles} dragOver={fileDragOver} dropZone={dropZone}
+          onCopyClip={handleCopyFromShelf} onPinClip={handlePinClip} onCopyFiles={handleCopyFiles}
+          onZipFiles={handleZipFiles} onRevealFile={handleRevealFile} onPinFile={handlePinFile} onOcrFile={handleOcrFile}
+          onRemoveFile={(path) => setShelfFiles((prev) => prev.filter((file) => file.path !== path))}
+          onClearFiles={() => setShelfFiles([])} onCapture={handleCapture} onQuickNote={handleQuickNote}
+        />
+      );
+      case 'system': return (
+        <SystemPanel
+          snap={sysSnap} cpuHistory={cpuHistory ?? []} micMuted={micMuted} keepAwake={keepAwake}
+          onSetVolume={handleSetVolume} onToggleMic={handleToggleMic} onToggleAwake={handleToggleAwake}
+          onInteractingChange={handleInteractingChange}
+        />
+      );
+      case 'year': return <YearPanel now={now} yp={yp} lang={lang} />;
+      default: return null;
+    }
+  };
+  const dropdownShape = dropdown === 'weather' ? WEATHER_SHAPES[weatherSize]
+    : dropdown === 'calendar' && calendarOpen ? { w: 660, h: 252 }
+    : dropdown === 'controls' ? (controlsSub === 'main' ? { w: 360, h: sysSnap?.batteryPct != null ? 434 : 390 } : { w: 440, h: 340 })
+    : dropdown === 'units' ? { w: 324, h: 244 }
+    : dropdown ? PANEL[dropdown] : null;
 
   return (
     <div
@@ -2101,6 +2187,48 @@ export default function IslandView() {
         }
       }}
     >
+      {toolbar && (
+        <IslandToolbar
+          width={winW}
+          centerWidth={shape.w + (showLeftBubble || showRightBubble ? 2 * (BUBBLE_SIZE + bubbleGap) : 0)}
+          centerIsClock={toolbarIdle}
+          panels={toolbarPanels}
+          active={dropdown}
+          panelShape={dropdownShape}
+          pendingTodos={todos.filter((item) => !item.done).length}
+          busy={typingActive}
+          onUnitTyping={setUnitTyping}
+          controlsSub={controlsSub}
+          weather={weatherWidgetOn && weatherCompact ? weatherSnap : null}
+          weatherUnit={weatherUnit}
+          system={sysVisible ? sysSnap : null}
+          glass={glass}
+          now={now}
+          focus={focus}
+          screen={screenTimeWidgetOn && settings?.screenRecord?.enabled ? screenTimeData : null}
+          privacy={!!settings?.screenRecord?.privacyBlur || !!(settings?.screenRecord?.enabled && (
+            screenTimeData?.privacyBlur || screenTimeData?.privacyShield || screenTimeData?.scene === 'privacy'
+          ))}
+          shelfCount={shelfFiles.length}
+          onRegions={setToolbarRegions}
+          onCapture={() => handleCapture('normal')}
+          onPanel={(panel, sub) => {
+            setDropdown(panel);
+            if (!panel) return;
+            clearHoverTimer();
+            setPinned(false);
+            setMode('collapsed');
+            setAskMode(null);
+            setVoiceOpen(false);
+            if (panel === 'controls') {
+              setControlsSub(sub ?? 'main');
+              setControlsTyping(false);
+            }
+          }}
+        >
+          {dropdown && dropdown !== 'units' && renderWidget(dropdown)}
+        </IslandToolbar>
+      )}
       {/* 液体融球滤镜定义：仅作用于纯色剪影层 .isl-goo，不影响文字、进度环与毛玻璃锐度 */}
       <svg className="isl-goo-defs" width="0" height="0" aria-hidden="true">
         <defs>
@@ -2223,9 +2351,9 @@ export default function IslandView() {
           onClick={handlePillClick}
           onWheel={handleWheel}
         >
-          <IslandSurface flares={!detached} glass={glass} wave={showingAsk} waveBusy={askBusy} />
-          <span className="isl-shadow" aria-hidden="true" />
-          {detached && <span className="isl-rim" aria-hidden="true" />}
+          <IslandSurface flares={!detached} glass={glass && !showToolbarClock} wave={showingAsk} waveBusy={askBusy} />
+          {!showToolbarClock && <span className="isl-shadow" aria-hidden="true" />}
+          {detached && !showToolbarClock && <span className="isl-rim" aria-hidden="true" />}
 
           <div className="isl-clip" onMouseEnter={startPeekTimer}>
             <IslandHeroMorph
@@ -2234,7 +2362,7 @@ export default function IslandView() {
               navDir={navDir}
               reduce={reduce}
               resizing={resizing}
-              showingOverlay={showingAsk || showingVoice || showingBanner}
+              showingOverlay={showingAsk || showingVoice || showingBanner || showToolbarClock}
               primary={activities.primary}
               showLyricPill={showLyricPill}
               lyricsOpen={lyricsOpen}
@@ -2246,7 +2374,7 @@ export default function IslandView() {
               screenTime={screenTimeWidgetOn ? screenTimeData : null}
               upcoming={upcoming}
               weather={weatherWidgetOn ? weatherSnap : null}
-              weatherCompact={weatherWidgetOn && weatherCompact}
+              weatherCompact={!toolbar && weatherWidgetOn && weatherCompact}
               taskProgress={taskInfo}
               micMuted={micMuted === true}
               keepAwake={keepAwake}
@@ -2453,75 +2581,7 @@ export default function IslandView() {
                             onInteractingChange={handleInteractingChange}
                           />
                         )}
-                        {active === 'calendar' && (
-                          <TodoCalendarPanel
-                            events={events}
-                            todos={todos}
-                            now={now}
-                            mondayFirst={mondayFirst}
-                            lang={lang}
-                            calendarOpen={calendarOpen}
-                            onToggleCalendar={() => setCalendarOpen((v) => !v)}
-                            onToggleTodo={handleToggleTodo}
-                            onToggleEventDone={handleToggleEventDone}
-                            onQuickAddTodo={handleQuickAddTodo}
-                            onOpenNote={(id) => void notes.openEditor(id).catch(() => undefined)}
-                            onInputFocusChange={setTodoTyping}
-                          />
-                        )}
-                        {active === 'weather' && (
-                          <IslandWeatherPanel
-                            snap={weatherSnap}
-                            loading={weatherLoading}
-                            error={weatherError}
-                            unit={weatherUnit}
-                            cities={weatherCities}
-                            selectedIdx={weatherSelected}
-                            cardSize={weatherSize}
-                            resizing={resizing}
-                            now={now}
-                            lang={lang}
-                            onCycleSize={handleCycleWeatherSize}
-                            onRefresh={() => loadWeather(true)}
-                            onSelectCity={handleSelectWeatherCity}
-                            onAddCity={handleAddWeatherCity}
-                            onRemoveCity={handleRemoveWeatherCity}
-                            onInputFocusChange={setWeatherTyping}
-                            onInteractingChange={handleInteractingChange}
-                          />
-                        )}
-                        {active === 'controls' && (
-                          <IslandControlsPanel
-                            subView={controlsSub}
-                            onSubViewChange={setControlsSub}
-                            volume={sysSnap?.volume ?? 0.5}
-                            muted={sysSnap?.muted ?? false}
-                            micMuted={micMuted}
-                            keepAwake={keepAwake}
-                            islandStyle={floating ? 'floating' : 'attached'}
-                            glass={glass}
-                            onSetVolume={handleSetVolume}
-                            onToggleMic={handleToggleMic}
-                            onToggleAwake={handleToggleAwake}
-                            onCycleIslandStyle={handleCycleIslandStyle}
-                            onToggleGlass={handleToggleGlass}
-                            onOpenIslandStudio={handleOpenIslandStudio}
-                            onSyncSystem={handleSyncControlsSystem}
-                            onInteractingChange={handleInteractingChange}
-                            onInputFocusChange={setControlsTyping}
-                          />
-                        )}
-                        {active === 'screentime' && (
-                          <IslandScreenTimePanel
-                            data={screenTimeData}
-                            now={now}
-                            onActionDone={() => {
-                              clearBannerTimer();
-                              setBanner(null);
-                              void screenRecord.islandState().then(setScreenTimeData).catch(() => undefined);
-                            }}
-                          />
-                        )}
+                        {renderWidget(active)}
                         {active === 'bento' && (
                           <BentoPanel
                             events={events}
@@ -2529,6 +2589,7 @@ export default function IslandView() {
                             tick={tick}
                             report={report}
                             sysSnap={sysSnap}
+                            cpuHistory={cpuHistory ?? []}
                             weather={weatherSnap}
                             weatherUnit={weatherUnit}
                             yp={yp}
@@ -2539,54 +2600,6 @@ export default function IslandView() {
                             onJumpPanel={(p) => switchPanel(p)}
                           />
                         )}
-                        {active === 'focus' && (
-                          <IslandFocusPanel
-                            focus={focus}
-                            prefs={pomoPrefs}
-                            completedMode={completedMode}
-                            completedToday={completedToday}
-                            onUpdatePrefs={updatePomoPrefs}
-                            onStart={startQuickFocus}
-                            onToggle={toggleFocus}
-                            onExtend={extendFocus}
-                            onAdjustMs={adjustFocusMs}
-                            onStop={stopFocus}
-                            onDismissCompleted={() => setCompletedMode(null)}
-                            onInteractingChange={handleInteractingChange}
-                          />
-                        )}
-                        {active === 'shelf' && (
-                          <ShelfPanel
-                            clips={recentClips}
-                            files={shelfFiles}
-                            dragOver={fileDragOver}
-                            dropZone={dropZone}
-                            onCopyClip={handleCopyFromShelf}
-                            onPinClip={handlePinClip}
-                            onCopyFiles={handleCopyFiles}
-                            onZipFiles={handleZipFiles}
-                            onRevealFile={handleRevealFile}
-                            onPinFile={handlePinFile}
-                            onOcrFile={handleOcrFile}
-                            onRemoveFile={(p) => setShelfFiles((prev) => prev.filter((f) => f.path !== p))}
-                            onClearFiles={() => setShelfFiles([])}
-                            onCapture={handleCapture}
-                            onQuickNote={handleQuickNote}
-                          />
-                        )}
-                        {active === 'system' && (
-                          <SystemPanel
-                            snap={sysSnap}
-                            cpuHistory={cpuHistory}
-                            micMuted={micMuted}
-                            keepAwake={keepAwake}
-                            onSetVolume={handleSetVolume}
-                            onToggleMic={handleToggleMic}
-                            onToggleAwake={handleToggleAwake}
-                            onInteractingChange={handleInteractingChange}
-                          />
-                        )}
-                        {active === 'year' && <YearPanel now={now} yp={yp} lang={lang} />}
                         {active === 'input' && <InputPanel tick={tick} report={report} now={now} />}
                       </motion.div>
                     </AnimatePresence>
@@ -2644,7 +2657,7 @@ export default function IslandView() {
                     taskProgress={taskInfo}
                     weather={weatherWidgetOn ? weatherSnap : null}
                     weatherUnit={weatherUnit}
-                    weatherCompact={weatherWidgetOn && weatherCompact}
+                    weatherCompact={!toolbar && weatherWidgetOn && weatherCompact}
                     heroManaged
                     now={now}
                     lang={lang}
@@ -2653,6 +2666,19 @@ export default function IslandView() {
                     onQuickCapture={() => handleCapture('normal')}
                     onOpenAsk={() => openAsk('ask')}
                   />
+                </motion.div>
+              ) : showToolbarClock ? (
+                <motion.div
+                  key="toolbar-clock"
+                  className="isl-content isl-content--compact itb-clock"
+                  custom={0}
+                  variants={activeVariants}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                >
+                  <span>{toolbarDate(now, lang)}</span>
+                  <strong>{formatClock(now)}</strong>
                 </motion.div>
               ) : (
                 <motion.div

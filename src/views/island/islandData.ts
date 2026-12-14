@@ -1,6 +1,8 @@
 // 灵动岛小组件的纯数据计算（无副作用，便于单测）。
 // 日程来自便签里的行内提醒：@15:30 定点时间 → 日程；@25min / 番茄倒计时 → 专注时段。
 
+import type { TFunction } from 'i18next';
+
 import type {
   InputTimelineBucket,
   IslandScreenTimePayload,
@@ -37,6 +39,7 @@ export const ISLAND_WIDGETS: IslandWidgetId[] = [
 
 export const ISLAND_COLORS = {
   green: '#30d158',
+  mint: '#88e3c2',
   red: '#ff375f',
   orange: '#ff9f0a',
   blue: '#0a84ff',
@@ -261,7 +264,7 @@ export interface FocusState {
 export function focusAccentColor(focus: FocusState | null, modeOverride?: FocusTimerMode): string {
   if (focus?.paused) return ISLAND_COLORS.gray;
   const m = focus?.mode ?? modeOverride ?? 'focus';
-  if (m === 'break') return ISLAND_COLORS.green;
+  if (m === 'break') return ISLAND_COLORS.mint;
   if (m === 'stopwatch') return '#38bdf8';
   return ISLAND_COLORS.orange;
 }
@@ -525,6 +528,30 @@ export interface ScreenTimeVisual {
   urgent: boolean;
 }
 
+export function screenTimeCaption(
+  data: Pick<IslandScreenTimePayload, 'scene' | 'continuousMs' | 'todayFocusPct' | 'capturePaused' | 'privacyShield' | 'privacyBlur'>,
+  t: TFunction,
+) {
+  if (data.capturePaused) return t('island.paused');
+  if (data.privacyShield || data.scene === 'privacy') return t('island.screenPrivacy');
+  if (data.privacyBlur) return t('island.screenBlur');
+  switch (data.scene) {
+    case 'distract':
+    case 'browse': {
+      const minutes = Math.floor(data.continuousMs / 60_000);
+      return minutes > 0 ? t('island.screenBrowsed', { minutes }) : t('island.screenBrowsing');
+    }
+    case 'rest':
+      return t('island.screenRest');
+    case 'video_learn':
+      return t('island.screenLearning');
+    case 'call':
+      return t('island.screenCall');
+    default:
+      return t('island.screenToday', { percent: Math.round(data.todayFocusPct) });
+  }
+}
+
 /** 根据 8 场景实时状态计算灵动岛收起态 / 伴随圆泡满边框进度环视觉语义；静默期返回 null。 */
 export function resolveScreenTimeVisual(
   st: IslandScreenTimePayload | null | undefined,
@@ -535,7 +562,7 @@ export function resolveScreenTimeVisual(
     const rem = Math.max(0, st.restUntilMs - now);
     const total = Math.max(rem, 15 * 60_000);
     return {
-      color: '#ffd60a',
+      color: ISLAND_COLORS.mint,
       progress: Math.max(0.05, Math.min(1, 1 - rem / total)),
       orbitLabel: formatOrbitCountdown(rem),
       compactLabel: formatOrbitCountdown(rem),
@@ -588,7 +615,7 @@ export function resolveScreenTimeVisual(
   ) {
     const pct = Math.max(0, Math.min(100, Math.round(st.todayFocusPct)));
     return {
-      color: st.scene === 'flow' ? '#818cf8' : '#38bdf8',
+      color: st.scene === 'flow' ? ISLAND_COLORS.orange : '#38bdf8',
       progress: Math.max(0.08, Math.min(1, st.focusProgress)),
       orbitLabel: `${pct}%`,
       compactLabel: formatOrbitCountdown(st.continuousMs),

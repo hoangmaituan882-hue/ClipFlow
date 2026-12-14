@@ -25,6 +25,7 @@ import {
   hourlyBars,
   ISLAND_COLORS,
   resolveScreenTimeVisual,
+  screenTimeCaption,
   type ActivityKind,
   type FocusState,
   type IslandEvent,
@@ -178,7 +179,7 @@ export const CompactRow = memo(function CompactRow({
     label = formatPomodoroClock(focus.remainingMs, focus.mode === 'stopwatch');
   } else if (kind === 'screentime' && screenTime) {
     const stVis = resolveScreenTimeVisual(screenTime, now);
-    color = stVis?.color ?? '#818cf8';
+    color = stVis?.color ?? ISLAND_COLORS.orange;
     icon = <ProgressRing progress={stVis?.progress ?? 0.5} color={color} />;
     label = stVis?.compactLabel ?? `${Math.round(screenTime.todayFocusPct)}%`;
   } else if (kind === 'mic' && micMuted) {
@@ -408,45 +409,24 @@ export const PeekCard = memo(function PeekCard({
 
   if (kind === 'screentime' && screenTime) {
     const stVis = resolveScreenTimeVisual(screenTime, now);
-    const isZh = lang.startsWith('zh');
-    const sceneLabel =
-      screenTime.scene === 'distract'
-        ? isZh
-          ? '分心轻提 · 点击三态纠偏'
-          : 'Drifting · click to recover'
-        : screenTime.scene === 'rest'
-          ? isZh
-            ? '主动休息静默中'
-            : 'Rest break active'
-          : screenTime.scene === 'privacy' || screenTime.privacyShield
-            ? isZh
-              ? '隐私零记录保护中'
-              : 'Privacy guard active'
-            : screenTime.scene === 'video_learn'
-              ? isZh
-                ? '视频学习自动豁免'
-                : 'Learning exempt'
-              : screenTime.scene === 'call'
-                ? isZh
-                  ? '语音 / 会议中'
-                  : 'In call'
-                : isZh
-                  ? `今日专注 ${Math.round(screenTime.todayFocusPct)}%`
-                  : `Focus ${Math.round(screenTime.todayFocusPct)}%`;
+    const hidden = screenTime.capturePaused || screenTime.privacyBlur || screenTime.scene === 'privacy' || screenTime.privacyShield;
+    const showDuration = !hidden && ['call', 'rest', 'flow', 'create'].includes(screenTime.scene);
     return (
       <div className="isl-pcard">
         {heroManaged ? (
           <span className="isl-hero-slot" style={{ width: 38, height: 38 }} aria-hidden="true" />
         ) : (
           <span className="isl-pcard__badge is-focus">
-            <ProgressRing progress={stVis?.progress ?? 0.5} color={stVis?.color ?? '#818cf8'} size={30} stroke={2.6} />
+            <ProgressRing progress={stVis?.progress ?? 0.5} color={stVis?.color ?? ISLAND_COLORS.orange} size={30} stroke={2.6} />
           </span>
         )}
         <div className="isl-pcard__text">
-          <span className="isl-pcard__title">{screenTime.domain || screenTime.appName || t('island.screentime')}</span>
-          <span className="isl-pcard__sub cn-numeric" style={{ color: stVis?.color ?? '#818cf8' }}>
-            {stVis?.compactLabel ? `${stVis.compactLabel} · ` : ''}
-            {sceneLabel}
+          <span className="isl-pcard__title">
+            {hidden ? t('island.screentime') : screenTime.domain || screenTime.appName || t('island.screentime')}
+          </span>
+          <span className="isl-pcard__sub cn-numeric" style={{ color: stVis?.color ?? ISLAND_COLORS.orange }}>
+            {showDuration && stVis?.compactLabel ? `${stVis.compactLabel} · ` : ''}
+            {screenTimeCaption(screenTime, t)}
           </span>
         </div>
         {askButton}
@@ -494,7 +474,6 @@ export const PeekCard = memo(function PeekCard({
         )}
         <div className="isl-pcard__text">
           <span className="isl-pcard__title">{t('island.micMuted')}</span>
-          <span className="isl-pcard__sub">{t('island.micMutedHint')}</span>
         </div>
         {askButton}
       </div>

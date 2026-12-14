@@ -3,12 +3,14 @@
 // 每张卡可独立点击右上角轻箭头切换种类，带 Nusa 错峰弹性换卡动效，减少滚轮翻页次数。
 
 import { AnimatePresence, motion } from 'framer-motion';
-import { BatteryCharging, Cpu, Keyboard, Play, RefreshCw, Timer } from 'lucide-react';
+import { Keyboard, Play, RefreshCw, Timer } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { InputReport, InputStatsTick, IslandSystemSnapshot, WeatherSnapshot, WeatherUnit } from '@/lib/types';
 
+import { SystemCard } from './IslandSystemPanel';
+import type { CpuSample } from './systemMonitor';
 import { WeatherGlyph } from './WeatherGlyph';
 import { findTodayIndex, formatTemp, formatTempRange, weatherConditionLabel, weatherHeroTheme } from './weatherUtils';
 
@@ -17,9 +19,7 @@ import {
   eventsOnDay,
   focusAccentColor,
   formatClock,
-  formatNetSpeed,
   formatPomodoroClock,
-  formatUptime,
   ISLAND_COLORS,
   recentInputBars,
   startOfDay,
@@ -104,6 +104,7 @@ export function BentoPanel({
   tick,
   report,
   sysSnap,
+  cpuHistory,
   weather,
   weatherUnit = 'c',
   yp,
@@ -118,6 +119,7 @@ export function BentoPanel({
   tick: InputStatsTick | null;
   report: InputReport | null;
   sysSnap: IslandSystemSnapshot | null;
+  cpuHistory: CpuSample[];
   weather?: WeatherSnapshot | null;
   weatherUnit?: WeatherUnit;
   yp: YearProgress;
@@ -322,31 +324,7 @@ export function BentoPanel({
     }
 
     if (kind === 'sys') {
-      const cpu = Math.round(sysSnap?.cpuPct ?? 0);
-      const mem = Math.round(sysSnap?.memPct ?? 0);
-      const hasNet = (sysSnap?.netDownBps ?? 0) >= 1024;
-      const bat = hasNet
-        ? `↓ ${formatNetSpeed(sysSnap?.netDownBps ?? 0)}`
-        : sysSnap?.hasBattery && sysSnap.batteryPct !== null
-          ? `${sysSnap.batteryPct}%`
-          : formatUptime(sysSnap?.uptimeSecs ?? 60);
-      return (
-        <div className="isl-bcard isl-bcard--sys" onClick={() => onJumpPanel('system')}>
-          <span className="isl-bcard__kicker">{t('island.system')}</span>
-          <div className="isl-bcard__sys-row">
-            <div className="isl-bcard__ring-box">
-              <MiniRing pct={cpu} color="#38bdf8" size={38} stroke={3.5} />
-              <Cpu size={13} strokeWidth={2.2} style={{ color: '#38bdf8' }} />
-            </div>
-            <div className="isl-bcard__kv">
-              <strong className="cn-numeric">CPU {cpu}%</strong>
-              <span className="cn-numeric">
-                {t('island.sysMem')} {mem}% · {sysSnap?.charging && <BatteryCharging size={10} style={{ display: 'inline', verticalAlign: '-1px' }} />} {bat}
-              </span>
-            </div>
-          </div>
-        </div>
-      );
+      return <SystemCard snap={sysSnap} cpuHistory={cpuHistory} onOpen={() => onJumpPanel('system')} />;
     }
 
     // year

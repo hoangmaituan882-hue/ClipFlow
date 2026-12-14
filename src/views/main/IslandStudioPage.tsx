@@ -9,6 +9,7 @@ import { motion } from 'framer-motion';
 import {
   Activity,
   Bell,
+  Bluetooth,
   CalendarCheck2,
   CalendarDays,
   Check,
@@ -21,8 +22,11 @@ import {
   Hourglass,
   Keyboard,
   LayoutGrid,
+  MemoryStick,
   Music2,
   Pause,
+  Ruler,
+  Search,
   Settings as SettingsIcon,
   SkipBack,
   SkipForward,
@@ -38,11 +42,13 @@ import { useTranslation } from 'react-i18next';
 
 import { broadcast } from '@/lib/events';
 import { island } from '@/lib/ipc';
+import { isMac } from '@/lib/platform';
 import { useSettings, useSettingsStore } from '@/lib/settings';
 import type { IslandSizeMode, IslandStyle, Settings, WeatherCardSize, WeatherSnapshot, WeatherUnit } from '@/lib/types';
 import { ZhHeading } from '@/lib/typography';
 import { Segmented, Switch } from '@/ui/controls';
-import { ISLAND_WIDGETS, type IslandWidgetId } from '@/views/island/islandData';
+import { formatClock, ISLAND_WIDGETS, type IslandWidgetId } from '@/views/island/islandData';
+import { toolbarClock, toolbarDate } from '@/views/island/toolbarLayout';
 import { WeatherGlyph } from '@/views/island/WeatherGlyph';
 import { formatTemp, formatTempFigure, weatherConditionLabel, weatherHeroTheme } from '@/views/island/weatherUtils';
 
@@ -74,7 +80,7 @@ export function IslandStudioPage() {
   const { t, i18n } = useTranslation();
   const settings = useSettings();
   const update = useSettingsStore((s) => s.update);
-  const [scene, setScene] = useState<PreviewScene>('weather');
+  const [previewScene, setScene] = useState<PreviewScene | null>(null);
   const [weatherSnap, setWeatherSnap] = useState<WeatherSnapshot | null>(null);
 
   const set = (mutate: (draft: Settings) => void) => {
@@ -83,6 +89,8 @@ export function IslandStudioPage() {
 
   const cfg = settings?.island;
   const enabled = cfg?.enabled ?? true;
+  const toolbar = !isMac && !!cfg?.toolbarEnabled;
+  const scene = previewScene ?? (toolbar ? 'compact' : 'weather');
   const style: IslandStyle = cfg?.style === 'floating' ? 'floating' : 'attached';
   const sizeMode: IslandSizeMode = (cfg?.sizeMode ?? 'auto') as IslandSizeMode;
   const glass = cfg?.glass ?? false;
@@ -214,13 +222,15 @@ export function IslandStudioPage() {
   if (!settings) return null;
 
   const scaleFactor = sizeMode === 'compact' ? 0.91 : sizeMode === 'large' ? 1.08 : 1;
-  const isFloating = style === 'floating';
+  const isFloating = toolbar || style === 'floating';
+  const previewWeather = weatherCompact && enabledWidgets.includes('weather');
+  const previewControls = enabledWidgets.includes('controls');
 
   // 计算实时舞台中预览胶囊的形状
   const previewShape = (() => {
     switch (scene) {
       case 'compact':
-        return { w: 204, h: 32, r: isFloating ? 16 : 12 };
+        return toolbar ? toolbarClock : { w: 204, h: 32, r: isFloating ? 16 : 12 };
       case 'lyric':
         return { w: lyricPill && showMedia ? 292 : 204, h: 32, r: isFloating ? 16 : 12 };
       case 'weather':
@@ -279,16 +289,20 @@ export function IslandStudioPage() {
 
       {/* 区域 1：实时桌面交互预览舞台 */}
       <section className="ist-stage-card" aria-label={t('islandStudio.liveStage')}>
-        <div className={`ist-stage${scene === 'weather' && weatherCardSize !== 'compact' ? ' is-tall' : ''}${!enabled ? ' is-off' : ''}`}>
+        <div className={`ist-stage${toolbar ? ' is-toolbar' : ''}${scene === 'weather' && weatherCardSize !== 'compact' ? ' is-tall' : ''}${!enabled ? ' is-off' : ''}`}>
           <div className="ist-menubar" aria-hidden="true">
-            <div className="ist-menubar__l">
-              <span>ClipFlow</span>
-              <span className="ist-menubar__dim">{t('nav.island')}</span>
-            </div>
-            <div className="ist-menubar__r cn-numeric">
-              <Wifi size={11} />
-              <span>12:00</span>
-            </div>
+            {!toolbar && (
+              <>
+                <div className="ist-menubar__l">
+                  <span>ClipFlow</span>
+                  <span className="ist-menubar__dim">{t('nav.island')}</span>
+                </div>
+                <div className="ist-menubar__r cn-numeric">
+                  <Wifi size={11} />
+                  <span>12:00</span>
+                </div>
+              </>
+            )}
           </div>
 
           <div
@@ -311,6 +325,32 @@ export function IslandStudioPage() {
               }}
               transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             >
+              {toolbar && (
+                <>
+                  <div className="ist-tools ist-tools--left" aria-hidden="true">
+                    {(previewWeather || previewControls) && (
+                      <span>
+                        {previewWeather && <><WeatherGlyph code={pvCode} isDay={pvDay} size={16} />{formatTempFigure(pvTemp, weatherUnit)}°</>}
+                        {previewControls && <><Wifi size={14} /><Bluetooth size={14} color="#8af1dd" /></>}
+                      </span>
+                    )}
+                    {enabledWidgets.includes('system') && (
+                      <span><MemoryStick size={14} color="#b69cff" />75%<em>23.2 GB</em><i /></span>
+                    )}
+                    {enabledWidgets.includes('focus') && <span className="ist-tool-extra"><Timer size={14} color="#ffae45" />25:00</span>}
+                  </div>
+                  <div className="ist-tools ist-tools--right" aria-hidden="true">
+                    <span>
+                      <LayoutGrid size={15} color="#5bc0ff" /><Search size={14} /><ClipboardCopy size={14} />
+                    </span>
+                    {previewControls && <span><SlidersHorizontal size={14} /></span>}
+                    {enabledWidgets.includes('screentime') && settings.screenRecord?.islandSync !== false && (
+                      <span><Hourglass size={14} color="#8af1dd" /></span>
+                    )}
+                    <span className="ist-tool-extra"><Ruler size={14} color="#efd580" />0.621 mi</span>
+                  </div>
+                </>
+              )}
               {!isFloating && (
                 <>
                   <svg className="ist-flare ist-flare--l" viewBox="0 0 12 12" aria-hidden="true">
@@ -325,7 +365,9 @@ export function IslandStudioPage() {
               <div className="ist-preview-pill__inner">
                 {scene === 'compact' && (
                   <div className="ist-pv-compact cn-numeric">
-                    {weatherCompact ? (
+                    {toolbar ? (
+                      <><span className="ist-clock-date">{toolbarDate(Date.now(), lang)}</span><strong>{formatClock(Date.now())}</strong></>
+                    ) : weatherCompact ? (
                       <>
                         <WeatherGlyph code={pvCode} isDay={pvDay} size={16} variant="color" />
                         <span>{formatTemp(pvTemp, weatherUnit)}</span>
@@ -492,6 +534,27 @@ export function IslandStudioPage() {
       </section>
 
       {/* 区域 2：外观形态与材质尺寸可视化选卡 */}
+      {!isMac && (
+        <section className="ist-card ist-toolbar-setting">
+          <div className="ist-live-row__l">
+            <span className="ist-live-row__ico" style={{ background: '#3478f6' }}>
+              <LayoutGrid size={14} />
+            </span>
+            <div className="ist-live-row__txt">
+              <strong>{t('islandStudio.toolbar')}</strong>
+              <span>{t('islandStudio.toolbarHint')}</span>
+            </div>
+          </div>
+          <Switch
+            checked={toolbar}
+            onChange={(value) => {
+              if (value) setScene('compact');
+              set((draft) => void (draft.island.toolbarEnabled = value));
+            }}
+            label={t('islandStudio.toolbar')}
+          />
+        </section>
+      )}
       <div className="ist-grid-2">
         <section className="ist-card">
           <div className="ist-card__head">

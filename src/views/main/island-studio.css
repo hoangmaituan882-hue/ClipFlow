@@ -177,6 +177,110 @@
   opacity: 0.62;
 }
 
+.ist-card.ist-toolbar-setting {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ist-stage.is-toolbar {
+  container-type: inline-size;
+  background: linear-gradient(130deg, #173135, #45817a 54%, #203137);
+}
+
+.ist-stage.is-toolbar .ist-preview-pill {
+  background: rgb(3 5 7 / 80%);
+  box-shadow: none;
+}
+
+.ist-stage.is-toolbar .ist-preview-pill.is-glass {
+  background: rgb(8 11 15 / 71%);
+}
+
+.ist-tools {
+  position: absolute;
+  display: flex;
+  top: 0;
+  gap: 12px;
+  pointer-events: none;
+  width: max(0px, 46cqw - 50% - 12px);
+  container: tool-space / inline-size;
+}
+
+.ist-tools--left {
+  right: calc(100% + 12px);
+  flex-direction: row-reverse;
+}
+
+.ist-tools--right {
+  left: calc(100% + 12px);
+}
+
+.ist-tools > span {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 9px;
+  padding: 0 12px;
+  height: 30px;
+  border-radius: 20px;
+  background: rgb(3 5 7 / 80%);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.ist-tools em,
+.ist-clock-date {
+  opacity: 0.62;
+  font-style: normal;
+}
+
+.ist-tools i {
+  width: 30px;
+  height: 4px;
+  border-radius: 4px;
+  background: linear-gradient(to right, #8af1dd 75%, #ffffff40 75%);
+}
+
+.ist-stage.is-toolbar .ist-pv-compact:has(.ist-clock-date) {
+  justify-content: center;
+  white-space: nowrap;
+}
+
+@container tool-space (width < 400px) {
+  .ist-tools > .ist-tool-extra {
+    display: none;
+  }
+}
+
+@container tool-space (width < 290px) {
+  .ist-tools--left em,
+  .ist-tools--left i {
+    display: none;
+  }
+}
+
+@container tool-space (width < 210px) {
+  .ist-tools > span + span {
+    display: none;
+  }
+}
+
+@container tool-space (width < 145px) {
+  .ist-tools--right svg:nth-child(n+3) {
+    display: none;
+  }
+}
+
+@container tool-space (width < 120px) {
+  .ist-tools > span {
+    display: none;
+  }
+}
+
 /* 预览舞台里的实时灵动岛胶囊 */
 .ist-preview-wrap {
   position: relative;

@@ -1,5 +1,7 @@
+import { createInstance } from 'i18next';
 import { describe, expect, it } from 'vitest';
 
+import zhCN from '@/i18n/zh-CN';
 import type { IslandScreenTimePayload, MediaSnapshot, NoteItem, NoteTrigger, WeatherSnapshot } from '@/lib/types';
 
 import {
@@ -34,6 +36,7 @@ import {
   quickTimerToFocus,
   recentInputBars,
   resolveScreenTimeVisual,
+  screenTimeCaption,
   shouldYieldWheel,
   selectActivities,
   toggleNoteTodoLine,
@@ -515,7 +518,7 @@ describe('islandData', () => {
     expect(focusAccentColor(sw)).toBe('#38bdf8');
     expect(focusAccentColor(sw ? { ...sw, paused: true } : null)).toBe(ISLAND_COLORS.gray);
     expect(focusAccentColor(null, 'focus')).toBe(ISLAND_COLORS.orange);
-    expect(focusAccentColor(null, 'break')).toBe(ISLAND_COLORS.green);
+    expect(focusAccentColor(null, 'break')).toBe(ISLAND_COLORS.mint);
   });
 });
 
@@ -656,6 +659,24 @@ describe('weatherUtils', () => {
     expect(shouldYieldWheel({ axis: 'always' }, 0, 100)).toBe(true);
   });
 
+  it('reports elapsed browsing minutes without exposing a paused or private scene', async () => {
+    const translate = await createInstance().init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+    const browsing = {
+      scene: 'distract',
+      continuousMs: 12 * 60_000 + 59_000,
+      privacyShield: false,
+      capturePaused: false,
+      todayFocusPct: 60,
+    };
+    expect(screenTimeCaption(browsing, translate)).toBe('已浏览 12 分钟');
+    expect(screenTimeCaption({ ...browsing, continuousMs: 59_000 }, translate)).toBe('浏览中');
+    expect(screenTimeCaption({ ...browsing, privacyShield: true }, translate)).toBe('隐私模式');
+    expect(screenTimeCaption({ ...browsing, privacyBlur: true }, translate)).toBe('防窥模式');
+    expect(screenTimeCaption({ ...browsing, capturePaused: true }, translate)).toBe('已暂停');
+    expect(screenTimeCaption({ ...browsing, scene: 'video_learn' }, translate)).toBe('学习中');
+    expect(screenTimeCaption({ ...browsing, scene: 'rest' }, translate)).toBe('休息中');
+  });
+
   it('surfaces screen-time urgent and ambient states into primary pill or orbit bubbles', () => {
     const now = 1_700_000_000_000;
     const baseSt: IslandScreenTimePayload = {
@@ -680,6 +701,8 @@ describe('weatherUtils', () => {
 
     // 短于 5 分钟的普通心流静默不打扰
     expect(resolveScreenTimeVisual(baseSt, now)).toBeNull();
+    const rest = { ...baseSt, scene: 'rest', restUntilMs: now + 60_000 };
+    expect(resolveScreenTimeVisual(rest, now)?.color).toBe(ISLAND_COLORS.mint);
 
     // 连续分心 >= 3 分钟（driftLevel >= 2）进入高优先态并占据主胶囊（或伴随圆泡）
     const driftSt: IslandScreenTimePayload = {
