@@ -6,11 +6,12 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
+import { useEvent } from '@/lib/events';
 import { useFluidPresence } from '@/lib/fluidSpring';
 import { capture, notes, screenRecord } from '@/lib/ipc';
 import { useRecedeBackdrop } from '@/lib/motion';
 import { assetUrl } from '@/lib/platform';
-import type { AskMemoryReply, SrFrameItem } from '@/lib/types';
+import type { AskMemoryReply, LocalOcrBackfillStatus, SrFrameItem } from '@/lib/types';
 import {
   MemoryRecallStage,
   type MemoryRecallAction,
@@ -103,6 +104,30 @@ export function SearchRecallModal({
   const [busy, setBusy] = useState(false);
   const [askRunSeq, setAskRunSeq] = useState(0);
   const [askBanner, setAskBanner] = useState<MemoryRecallStatusBanner | null>(null);
+  const [localOcr, setLocalOcr] = useState<LocalOcrBackfillStatus | null>(null);
+  const [searchRev, setSearchRev] = useState(0);
+
+  useEffect(() => {
+    if (!open || mode !== 'search') return;
+    let alive = true;
+    void screenRecord
+      .localOcrStatus(dayOnly ? st.dayKey : null)
+      .then((s) => {
+        if (alive) setLocalOcr(s);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [open, mode, dayOnly, st.dayKey, searchRev]);
+
+  useEvent('screen-record-local-ocr-progress', (payload) => {
+    if (!open) return;
+    setLocalOcr(payload);
+    if (!payload.running) {
+      setSearchRev((n) => n + 1);
+    }
+  });
 
   // ReMynd / LUCI 风格「试试」近期热词胶囊（来源于真实项目、已命中应用/域名）
   const tryChips = useMemo(() => {
@@ -167,7 +192,7 @@ export function SearchRecallModal({
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [open, mode, query, starredOnly, dayOnly, st.dayKey]);
+  }, [open, mode, query, starredOnly, dayOnly, st.dayKey, searchRev]);
 
   useEffect(() => {
     if (!open) return;
@@ -483,6 +508,61 @@ export function SearchRecallModal({
         )}
 
         <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: 14 }}>
+          {mode === 'search' && localOcr && (localOcr.running || localOcr.pendingCount > 0) && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                padding: '7px 10px',
+                marginBottom: 10,
+                borderRadius: 9,
+                fontSize: 12,
+                background: 'color-mix(in oklab, var(--st-accent, #5e5ce6) 10%, var(--st-card-subtle, transparent))',
+                border: '0.5px solid color-mix(in oklab, var(--st-accent, #5e5ce6) 24%, transparent)',
+              }}
+            >
+              <span>
+                {localOcr.running
+                  ? isZh
+                    ? `正在按需补识文字：${localOcr.processed} / ${localOcr.total}（完成后自动刷新结果并释放内存）`
+                    : `Backfilling OCR: ${localOcr.processed} / ${localOcr.total} (auto-refreshes & releases RAM)`
+                  : isZh
+                    ? `有 ${localOcr.pendingCount} 帧画面尚未提取文字，补识后可搜到画面内完整文本`
+                    : `${localOcr.pendingCount} frames haven't been OCR'd yet`}
+              </span>
+              {localOcr.running ? (
+                <button
+                  type="button"
+                  className="st-search-try-chip"
+                  onClick={() => void screenRecord.localOcrBackfillCancel().catch(notify.error)}
+                >
+                  {isZh ? '取消' : 'Cancel'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="st-search-try-chip is-on"
+                  onClick={() =>
+                    void screenRecord
+                      .localOcrBackfillStart({
+                        scope: 'search',
+                        dayKey: dayOnly ? st.dayKey : null,
+                      })
+                      .then((s) =>
+                        setLocalOcr((prev) =>
+                          prev && prev.jobId && prev.jobId === s.jobId && !prev.running ? prev : s,
+                        ),
+                      )
+                      .catch(notify.error)
+                  }
+                >
+                  {isZh ? '补识后搜索' : 'OCR & Search'}
+                </button>
+              )}
+            </div>
+          )}
           {mode === 'search' ? (
             hits.length === 0 ? (
               <div className="st-empty" style={{ padding: '32px 16px' }}>

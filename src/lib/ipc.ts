@@ -833,6 +833,24 @@ export const screenRecord = {
       engineOverride: opts.engineOverride ?? null,
       modelOverride: opts.modelOverride ?? null,
     }),
+  localOcrStatus: (dayKey?: string | null) =>
+    call<import('./types').LocalOcrBackfillStatus>('screen_record_local_ocr_status', {
+      dayKey: dayKey ?? null,
+    }),
+  localOcrBackfillStart: (opts?: {
+    scope?: 'day' | 'all' | 'search';
+    dayKey?: string | null;
+    includeFailed?: boolean;
+    limit?: number | null;
+  }) =>
+    call<import('./types').LocalOcrBackfillStatus>('screen_record_local_ocr_backfill_start', {
+      scope: opts?.scope ?? 'day',
+      dayKey: opts?.dayKey ?? null,
+      includeFailed: opts?.includeFailed ?? false,
+      limit: opts?.limit ?? null,
+    }),
+  localOcrBackfillCancel: () =>
+    call<import('./types').LocalOcrBackfillStatus>('screen_record_local_ocr_backfill_cancel'),
   dynamicsResetMalformed: (dayKey?: string | null) =>
     call<number>('screen_record_dynamics_reset_malformed', { dayKey: dayKey ?? null }),
   listDayGaps: (dayKey?: string | null, minGapMins = 5) =>
@@ -901,6 +919,9 @@ export const system = {
   showMain: (page?: string) => call<void>('show_main', { page: page ?? null }),
   mcpStatus: () => call<McpStatus>('mcp_status'),
   mcpRegenerateToken: () => call<McpStatus>('mcp_regenerate_token'),
+  memorySnapshot: () => call<import('./types').MemorySnapshot>('system_memory_snapshot'),
+  reclaimMemory: (target: 'ocr' | 'windows' | 'all') =>
+    call<import('./types').ReclaimResult>('system_reclaim_memory', { target }),
   quit: () => call<void>('quit_app'),
   hideToast: () => call<void>('toast_hide'),
   /** 右下角的 toast（截图遮罩关掉之后还要提示一句时用） */

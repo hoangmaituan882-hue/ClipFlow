@@ -417,12 +417,18 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
             });
         }
         let infos: Vec<MonitorInfo> = ui_session.monitors.iter().map(|m| m.info.clone()).collect();
-        if let Err(err) = overlay::arrange(&ui_app, &infos) {
+        let focus_mon = ui_session.focus_monitor();
+        if let Err(err) = overlay::arrange(&ui_app, &infos, focus_mon) {
             tracing::error!("摆放遮罩失败：{err}");
             end_session(&ui_app, ui_session.id, true);
             return;
         }
-        for m in &ui_session.monitors {
+        // 优先装载并通知鼠标所在屏，再处理其余副屏
+        let mut ordered_shots: Vec<&MonitorShot> = ui_session.monitors.iter().collect();
+        if let Some(fm) = focus_mon {
+            ordered_shots.sort_by_key(|m| if m.info.id == fm { 0u8 } else { 1u8 });
+        }
+        for m in ordered_shots {
             if let Err(err) = platform::backdrop::load(m.info.id, &m.image, m.info.bounds) {
                 tracing::error!(monitor = %m.info.id, "装载底图失败：{err}");
             }
@@ -436,6 +442,41 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
             );
         }
     })?;
+
+    // 对刚从 TrySuspend 唤醒或按需新建的副屏遮罩做有界重发，避免首帧事件在页面挂载/Resume 瞬间丢失
+    let retry_app = app.clone();
+    std::thread::Builder::new()
+        .name("capture-start-reemit".into())
+        .spawn(move || {
+            for delay_ms in [120u64, 320u64] {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+                let st = state(&retry_app);
+                let Some(session) = st.capture.current().filter(|s| s.id == id) else {
+                    return;
+                };
+                let pending: Vec<MonitorId> = {
+                    let shown = session.shown.lock();
+                    session
+                        .monitors
+                        .iter()
+                        .map(|m| m.info.id)
+                        .filter(|m| !shown.contains(&m.0))
+                        .collect()
+                };
+                if pending.is_empty() {
+                    return;
+                }
+                for m in pending {
+                    let label = overlay::label_for(m);
+                    let _ = retry_app.emit_to(
+                        label.as_str(),
+                        events::CAPTURE_SESSION_START,
+                        SessionStart { session_id: id },
+                    );
+                }
+            }
+        })
+        .ok();
 
     // 看门狗：遮罩迟迟不报到（页面没加载、网页进程没了、前端异常）就收回会话，
     // 否则之后每次热键都会被"已在截图中"挡掉，用户看到的是截图彻底失灵。
@@ -682,31 +723,45 @@ pub fn session_info(app: &AppHandle, monitor: MonitorId) -> AppResult<Option<Ses
     }))
 }
 
-/// 遮罩已画好压暗层 → 和底图一起上屏。
+/// 遮罩已画好压暗层 → 和底图一起上屏（仅在 `show_with_backdrop` 真正成功后登记 `shown`，避免失败被看门狗误判为已显示）。
 pub fn overlay_ready(app: &AppHandle, session_id: u64, monitor: MonitorId) -> AppResult<()> {
     let st = state(app);
     let Some(session) = st.capture.current().filter(|s| s.id == session_id) else {
         return Ok(());
     };
-    if !session.shown.lock().insert(monitor.0) {
+    if session.shown.lock().contains(&monitor.0) {
         return Ok(());
     }
     let focus_monitor = session.focus_monitor();
     let focus = focus_monitor == Some(monitor);
-    // 鼠标所在那块屏的遮罩是不是已经显示了（它先好、这块后好）
-    let focused_shown = focus_monitor.filter(|m| !focus && session.shown.lock().contains(&m.0));
     let elapsed = session.started.elapsed().as_millis() as u64;
     let ui_app = app.clone();
     app.run_on_main_thread(move || {
-        if let Err(err) = overlay::show_with_backdrop(&ui_app, monitor, focus) {
-            tracing::error!(%monitor, "遮罩上屏失败：{err}");
+        // 回到 UI 线程复核会话仍是同一 session 且尚未上屏
+        let st_ui = state(&ui_app);
+        let Some(live_session) = st_ui.capture.current().filter(|s| s.id == session_id) else {
+            return;
+        };
+        if live_session.shown.lock().contains(&monitor.0) {
+            return;
         }
-        // 多块屏：别的屏的遮罩后显示时会把键盘焦点带走（显示窗口就会抢），鼠标所在那块的遮罩
-        // 就不是焦点窗口了 —— 第一下点击被系统拿去"激活窗口"，要再点一下才能拖。把焦点还回去
-        if let Some(m) = focused_shown {
-            overlay::refocus(&ui_app, m);
+        match overlay::show_with_backdrop(&ui_app, monitor, focus) {
+            Ok(()) => {
+                let focused_shown = {
+                    let mut shown = live_session.shown.lock();
+                    shown.insert(monitor.0);
+                    focus_monitor.filter(|m| !focus && shown.contains(&m.0))
+                };
+                // 多块屏：别的屏的遮罩后显示时会把键盘焦点带走，鼠标所在那块的遮罩把焦点还回去
+                if let Some(m) = focused_shown {
+                    overlay::refocus(&ui_app, m);
+                }
+                tracing::info!(session = session_id, %monitor, hotkey_to_visible_ms = elapsed, "遮罩可见");
+            }
+            Err(err) => {
+                tracing::error!(%monitor, "遮罩上屏失败：{err}");
+            }
         }
-        tracing::info!(session = session_id, %monitor, hotkey_to_visible_ms = elapsed, "遮罩可见");
     })?;
     Ok(())
 }

@@ -125,3 +125,5 @@ pub const SCREEN_RECORD_CHANGED: &str = "screen-record-changed";
 pub const SCREEN_RECORD_ISLAND: &str = "screen-record-island";
 /// 屏幕时间动态 AI 归纳实时流式进度（段状态 / 流式正文 / 批处理进度）
 pub const SCREEN_RECORD_DYNAMICS_PROGRESS: &str = "screen-record-dynamics-progress";
+/// 屏幕时间延迟按需本地 OCR 补识进度
+pub const SCREEN_RECORD_LOCAL_OCR_PROGRESS: &str = "screen-record-local-ocr-progress";

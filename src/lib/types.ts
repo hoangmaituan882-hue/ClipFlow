@@ -125,6 +125,8 @@ export interface Settings {
     panelOverDock: boolean;
     /** 面板弹出 / 收起的动画 */
     panelAnimation: boolean;
+    /** 剪贴板面板内存策略：idle_5m（默认空闲 5 分钟释放）| release_on_close（关闭即释放）| keep_alive（常驻） */
+    panelMemoryMode?: 'idle_5m' | 'release_on_close' | 'keep_alive' | string;
     /** 按住 Shift 的悬浮预览多大 */
     peekSize: 'small' | 'medium' | 'large';
     /** 卡片条滚轮的手感：smooth = 带惯性的新手感，classic = 原来那种 */
@@ -1912,6 +1914,7 @@ export interface ScreenRecordSettings {
   ocrSiliconflowModel?: string;
   ocrCustomModel?: string;
   ocrUpgradeMode?: 'background_slow' | 'smart_low_conf' | 'manual' | 'local_only' | string;
+  captureOcrMode?: 'deferred' | 'realtime' | string;
   ocrAutoFallback?: boolean;
   ocrFallbackChain?: string[];
   ocrConfidenceThreshold?: number;
@@ -2260,6 +2263,9 @@ export interface ScreenRecordLiveTick {
   continuousStageMs: number;
   todayActiveMs: number;
   todayFocusPct: number;
+  seq?: number;
+  sessionRev?: number;
+  asOfMs?: number;
 }
 
 export interface ManualSessionInput {
@@ -2323,6 +2329,8 @@ export interface SrFrameItem {
   ocrConfidence?: number | null;
   ocrDegraded?: boolean;
   ocrUpgradedAt?: number | null;
+  ocrStatus?: 'pending' | 'done' | 'failed' | 'legacy' | string;
+  ocrError?: string | null;
 }
 
 export interface DayFrameAppSummary {
@@ -2672,6 +2680,21 @@ export interface OcrQueueStats {
   lastEngine: string | null;
 }
 
+export interface LocalOcrBackfillStatus {
+  jobId: string | null;
+  running: boolean;
+  scope: 'day' | 'all' | 'search' | string | null;
+  dayKey: string | null;
+  pendingCount: number;
+  failedCount: number;
+  total: number;
+  processed: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  activeFrameId: number | null;
+}
+
 export interface CircuitBreakerSnapshot {
   tripped: boolean;
   consecutiveFailures: number;
@@ -2991,4 +3014,59 @@ export interface PulseRangeSnapshot {
   samples: PulseMetricPoint[];
   overview: PulseOverviewBin[];
   recordedDays: string[];
+}
+
+export interface ProcessBreakdown {
+  pid: number;
+  workingSetBytes: number | null;
+  privateBytes: number | null;
+}
+
+export interface OcrEngineBreakdown {
+  kind: 'rapid' | 'paddle' | string;
+  running: boolean;
+  pid: number | null;
+  workingSetBytes: number | null;
+  privateBytes: number | null;
+  idleSecs: number | null;
+  autoReleaseSecs: number;
+}
+
+export interface WebviewSharedBreakdown {
+  pid: number;
+  kind: 'browser' | 'gpu' | 'utility' | 'renderer' | 'plugin' | 'ppapi' | 'other' | string;
+  workingSetBytes: number | null;
+  privateBytes: number | null;
+}
+
+export interface WindowMemoryBreakdown {
+  label: string;
+  role: string;
+  reason: string;
+  visible: boolean;
+  lowMemory: boolean;
+  releaseLeftSecs: number | null;
+  rendererPid: number | null;
+  workingSetBytes: number | null;
+  privateBytes: number | null;
+  sharedRenderer: boolean;
+  sharedWith: string[];
+}
+
+export interface MemorySnapshot {
+  sampledAtMs: number;
+  totalWorkingSetBytes: number | null;
+  totalPrivateBytes: number | null;
+  processCount: number;
+  webviewAttributionSupported: boolean;
+  mainProcess: ProcessBreakdown;
+  ocrEngines: OcrEngineBreakdown[];
+  webviewShared: WebviewSharedBreakdown[];
+  windows: WindowMemoryBreakdown[];
+}
+
+export interface ReclaimResult {
+  ocrReleased: boolean;
+  windowsDestroyed: number;
+  snapshot: MemorySnapshot;
 }

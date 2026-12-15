@@ -933,11 +933,11 @@ pub fn hide_window(window: &WebviewWindow) {
 pub fn park_overlay(window: &WebviewWindow) {
     hide_window(window);
     let _ = window.set_size(tauri::PhysicalSize::new(1, 1));
-    super::webview_idle::set_memory_low(window, true);
+    super::webview_idle::park_suspend_overlay(window, true);
 }
 
 pub fn unpark_overlay(window: &WebviewWindow) {
-    super::webview_idle::set_memory_low(window, false);
+    super::webview_idle::park_suspend_overlay(window, false);
 }
 
 /// 加上 `WS_EX_NOACTIVATE`：点击、显示都不会把它变成前台窗口。

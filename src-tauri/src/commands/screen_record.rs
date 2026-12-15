@@ -17,7 +17,9 @@ use crate::screen_record::life::{self as sr_life, LifeFileContent, LifeOverview}
 use crate::screen_record::manual_backfill::{
     self as sr_backfill, ApplyBackfillResult, ManualBackfillDraft, ParseBackfillResult,
 };
-use crate::screen_record::ocr_pipeline::{self as sr_ocr, OcrQueueStats, ReocrFrameResult};
+use crate::screen_record::ocr_pipeline::{
+    self as sr_ocr, LocalOcrBackfillStatus, OcrQueueStats, ReocrFrameResult,
+};
 use crate::screen_record::pulse::{self as sr_pulse, PulseRangeSnapshot};
 use crate::screen_record::pulse_categories::{self as sr_cats, PulseCategoriesDocument};
 use crate::screen_record::pulse_sensors::PulseCollectConfig;
@@ -741,6 +743,41 @@ pub async fn screen_record_reocr_frame(
     model_override: Option<String>,
 ) -> AppResult<ReocrFrameResult> {
     sr_ocr::reocr_frame(&app, frame_id, engine_override, model_override).await
+}
+
+#[tauri::command]
+pub async fn screen_record_local_ocr_status(
+    app: AppHandle,
+    day_key: Option<String>,
+) -> AppResult<LocalOcrBackfillStatus> {
+    blocking(move || sr_ocr::local_ocr_status(&app, day_key.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn screen_record_local_ocr_backfill_start(
+    app: AppHandle,
+    scope: Option<String>,
+    day_key: Option<String>,
+    include_failed: Option<bool>,
+    limit: Option<usize>,
+) -> AppResult<LocalOcrBackfillStatus> {
+    blocking(move || {
+        sr_ocr::start_local_ocr_backfill(
+            &app,
+            scope.as_deref().unwrap_or("day"),
+            day_key.as_deref(),
+            include_failed.unwrap_or(false),
+            limit,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_local_ocr_backfill_cancel(
+    app: AppHandle,
+) -> AppResult<LocalOcrBackfillStatus> {
+    blocking(move || sr_ocr::cancel_local_ocr_backfill(&app)).await
 }
 
 #[tauri::command]

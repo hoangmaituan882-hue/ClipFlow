@@ -150,6 +150,10 @@ pub async fn settings_set(
         let ui = app.clone();
         app.run_on_main_thread(move || crate::clipboard::panel::apply_material(&ui))?;
     }
+    if before.clipboard.panel_memory_mode != next.clipboard.panel_memory_mode {
+        let ui = app.clone();
+        app.run_on_main_thread(move || crate::clipboard::panel::reconfigure_memory_mode(&ui))?;
+    }
     if before.translate.selection != next.translate.selection {
         translate::selection::reconfigure(&app);
     }
@@ -683,4 +687,19 @@ pub async fn mcp_status(app: AppHandle) -> AppResult<crate::mcp::McpStatus> {
 pub async fn mcp_regenerate_token(app: AppHandle) -> AppResult<crate::mcp::McpStatus> {
     crate::mcp::regenerate_token(&app);
     Ok(crate::mcp::status(&app))
+}
+
+/// 采集当前应用的实时内存与 WebView / OCR 进程归因快照（只读）。
+#[tauri::command]
+pub async fn system_memory_snapshot(app: AppHandle) -> AppResult<crate::diagnostics::MemorySnapshot> {
+    blocking(move || Ok(crate::diagnostics::snapshot(&app))).await
+}
+
+/// 按目标安全释放空闲 OCR 引擎或后台闲置窗口并返回最新内存快照。
+#[tauri::command]
+pub async fn system_reclaim_memory(
+    app: AppHandle,
+    target: String,
+) -> AppResult<crate::diagnostics::ReclaimResult> {
+    blocking(move || Ok(crate::diagnostics::reclaim_memory(&app, &target))).await
 }

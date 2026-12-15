@@ -69,7 +69,7 @@ export function OverviewDay({
   const { data, isLoading } = useQuery({
     queryKey: ['sr-day', st.dayKey],
     queryFn: () => screenRecord.dayOverview(st.dayKey),
-    refetchInterval: 20_000,
+    refetchInterval: 60_000,
     placeholderData: keepPreviousData,
   });
 

@@ -5,11 +5,13 @@
 //! 2. 先本地像素涂黑再上云：后台大模型 OCR 仅读取落盘脱敏后的图片，且离线模式 / 非 `capture` 隐私应用严格跳过；
 //! 3. 互联网 API 限流保护：单并发队列 + 最小间隔（默认 10s）+ 每日上限（默认 600 帧）+ 429 指数退避熔断。
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use chrono::{Local, TimeZone};
 use image::RgbaImage;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -20,7 +22,7 @@ use crate::error::{AppError, AppResult};
 use crate::events;
 use crate::ocr::{self, siliconflow, OcrResult};
 use crate::platform;
-use crate::screen_record::{ai_health, privacy_guard, storage_stats};
+use crate::screen_record::{ai_health, capture_worker, dedupe, privacy_guard, storage_stats};
 use crate::state::state;
 use crate::storage::now_ms;
 use crate::storage::screen_record::{self as repo, SrFrameItem};
@@ -84,6 +86,8 @@ pub struct LocalCaptureOcr {
     pub engine_id: String,
     pub confidence: Option<f64>,
     pub degraded: bool,
+    /// 至少有一个本地 OCR 引擎成功执行识别（即使画面本身无文字也为 `true`；全部引擎失败/不可用时为 `false`，P0-2）
+    pub ocr_succeeded: bool,
     pub redactions_json: Option<String>,
     pub redaction_state: RedactionCheckState,
 }
@@ -484,10 +488,26 @@ pub fn run_local_capture_ocr(
     image: &mut RgbaImage,
     auto_redact: bool,
 ) -> LocalCaptureOcr {
+    run_local_capture_ocr_with_override(app, image, auto_redact, None)
+}
+
+pub(crate) fn run_local_capture_ocr_with_override(
+    app: &AppHandle,
+    image: &mut RgbaImage,
+    auto_redact: bool,
+    preferred_local_override: Option<&str>,
+) -> LocalCaptureOcr {
     let primary = resolved_primary_engine(app);
     let cfg = state(app).settings().screen_record;
     let eng_status = ocr::status(app);
-    let locals = local_chain(app);
+    let mut locals = local_chain(app);
+    if let Some(ov) = preferred_local_override
+        .map(str::trim)
+        .filter(|s| matches!(*s, "paddle" | "rapid" | "system"))
+    {
+        locals.retain(|x| x != ov);
+        locals.insert(0, ov.to_string());
+    }
 
     let mut chosen_res: Option<(String, OcrResult)> = None;
     for local_id in &locals {
@@ -512,6 +532,7 @@ pub fn run_local_capture_ocr(
             engine_id: "system".into(),
             confidence: None,
             degraded: true,
+            ocr_succeeded: false,
             redactions_json: None,
             redaction_state: if auto_redact {
                 RedactionCheckState::CheckFailed
@@ -546,6 +567,7 @@ pub fn run_local_capture_ocr(
         engine_id: used_id,
         confidence,
         degraded,
+        ocr_succeeded: true,
         redactions_json,
         redaction_state,
     }
@@ -1135,15 +1157,16 @@ pub fn queue_stats() -> OcrQueueStats {
     }
 }
 
-/// 两阶段退出第一阶段：立即可见置位本代取消令牌、进入 `Stopping`、清空未开始队列并唤醒休眠中的异步循环（R6 / P3-04）。
+/// 两阶段退出第一阶段：立即可见置位本代取消令牌、进入 `Stopping`、清空未开始队列、取消本地延迟 OCR 补识并唤醒休眠中的异步循环（R6 / P3-04）。
 pub fn signal_stop() {
     let rt = upgrade_rt();
     rt.lifecycle.signal_stop();
     rt.state.lock().jobs.clear();
     rt.wake.notify_waiters();
+    local_ocr_rt().signal_stop();
 }
 
-/// 两阶段退出第二阶段：优雅等待/取消异步 OCR 后台任务；仅在确认任务真正结束后才复位运行态进入 `Stopped`，
+/// 两阶段退出第二阶段：优雅等待/取消异步云端 OCR 与本地补识后台任务；仅在确认任务真正结束后才复位运行态进入 `Stopped`，
 /// 超时未结束时保留旧句柄并维持 `Stopping`，禁止并发启动新 worker（R6 / P3-04）。
 pub fn wait_upgrade_worker() {
     let rt = upgrade_rt();
@@ -1163,11 +1186,18 @@ pub fn wait_upgrade_worker() {
             "后台云端 OCR 异步任务在取消宽限期后仍未完全结束，保留句柄并保持 Stopping 状态以禁止并发重启"
         );
     }
+    wait_local_ocr_backfill();
+}
+
+/// 等待本地延迟 OCR 补识后台线程退出，防止停机期间继续写盘或拉起 OCR 子进程（P1-B）。
+pub fn wait_local_ocr_backfill() {
+    local_ocr_rt().wait_worker();
 }
 
 /// 启动后台低优先级单并发大模型 OCR 补全任务（在 `screen_record::start` 调用一次）。
 /// 若上代任务仍处于 `Stopping` 未确认结束则严格拒绝启动（R6）。
 pub fn start_upgrade_worker(app: &AppHandle) {
+    local_ocr_rt().reset_for_start();
     let rt = upgrade_rt();
     let app_clone = app.clone();
     let started = rt.lifecycle.try_start(
@@ -1279,6 +1309,7 @@ pub fn enqueue_day_low_conf_frames(app: &AppHandle, day_key: Option<&str>) -> Ap
              JOIN sr_apps a ON a.id = f.app_id
              WHERE f.ts_ms >= ?1 AND f.ts_ms < ?2
                AND a.privacy_mode = 'capture'
+               AND COALESCE(f.ocr_status, 'legacy') IN ('done', 'legacy')
                AND f.redactions_json IS NOT NULL
                AND f.ocr_upgraded_at IS NULL
                AND f.ocr_engine NOT LIKE 'siliconflow%'
@@ -1494,15 +1525,19 @@ where
     }
 
     let db_reserved = db.with(|c| {
-        let row: Option<(String, Option<String>)> = c
+        let row: Option<(String, Option<String>, String)> = c
             .query_row(
-                "SELECT a.privacy_mode, f.redactions_json FROM sr_frames f JOIN sr_apps a ON a.id = f.app_id WHERE f.id = ?1",
+                "SELECT a.privacy_mode, f.redactions_json, COALESCE(f.ocr_status, 'legacy')
+                 FROM sr_frames f
+                 JOIN sr_apps a ON a.id = f.app_id
+                 WHERE f.id = ?1",
                 [frame_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .ok();
-        let eligible = row.is_some_and(|(privacy, red)| {
-            frame_eligible_for_cloud_upload(&privacy, red.as_deref())
+        let eligible = row.is_some_and(|(privacy, red, status)| {
+            (status == "done" || status == "legacy")
+                && frame_eligible_for_cloud_upload(&privacy, red.as_deref())
         });
         if !eligible {
             return Ok(false);
@@ -1988,12 +2023,45 @@ pub async fn reocr_frame(
                     "该应用已设为隐私排除/仅计时模式，禁止将历史截图发送至云端 OCR",
                 ));
             }
-            if !frame_eligible_for_cloud_upload(&app_privacy, frame.redactions_json.as_deref()) {
+            if !frame_eligible_for_cloud_upload(&app_privacy, frame.redactions_json.as_deref())
+                || frame.ocr_status == "pending"
+                || frame.ocr_status == "failed"
+            {
                 return Err(AppError::msg(
                     "该历史截图未经过本地敏感信息脱敏检查（或所属应用已排除），已禁止上传云端 OCR（可使用本地引擎重识别）",
                 ));
             }
         }
+    }
+
+    // 若该帧处于延迟 OCR `pending` / `failed` 状态，且本次目标包含本地引擎，则走统一本地单并发调度器
+    // 完整执行本地 OCR + 敏感像素涂黑 + 原子替换落盘，完成后直接返回最新帧（方案 Y）。
+    let want_cloud_only = explicit_override
+        .as_deref()
+        .is_some_and(is_cloud_or_vlm_engine)
+        && !cfg.ocr_auto_fallback;
+    if (frame.ocr_status == "pending" || frame.ocr_status == "failed") && !want_cloud_only {
+        let local_override = explicit_override
+            .as_deref()
+            .filter(|e| matches!(*e, "paddle" | "rapid" | "system"))
+            .map(str::to_string);
+        let app_c = app.clone();
+        let started = Instant::now();
+        let updated = tauri::async_runtime::spawn_blocking(move || {
+            run_manual_local_ocr_redaction(&app_c, frame_id, local_override.as_deref())
+        })
+        .await
+        .map_err(|e| AppError::msg(e.to_string()))??;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        return Ok(ReocrFrameResult {
+            engine_label: friendly_engine_label(&updated.ocr_engine),
+            engine_used: updated.ocr_engine.clone(),
+            confidence: updated.ocr_confidence,
+            degraded: updated.ocr_degraded,
+            elapsed_ms,
+            fallback_reason: None,
+            frame: updated,
+        });
     }
 
     let abs_path = storage_stats::resolve_frame_abs_path(&st.paths, &cfg, &frame.rel_path);
@@ -2025,6 +2093,7 @@ pub async fn reocr_frame(
         None => effective_chain(app),
     };
     let allow_remote_for_frame = cloud_allowed
+        && (frame.ocr_status == "done" || frame.ocr_status == "legacy")
         && frame_eligible_for_cloud_upload(&app_privacy, frame.redactions_json.as_deref());
     let mut candidates: Vec<String> = raw_candidates
         .into_iter()
@@ -2044,15 +2113,19 @@ pub async fn reocr_frame(
                 let frame_ok = st
                     .db
                     .with(|c| {
-                        let row: Option<(String, Option<String>)> = c
+                        let row: Option<(String, Option<String>, String)> = c
                             .query_row(
-                                "SELECT a.privacy_mode, f.redactions_json FROM sr_frames f JOIN sr_apps a ON a.id = f.app_id WHERE f.id = ?1",
+                                "SELECT a.privacy_mode, f.redactions_json, COALESCE(f.ocr_status, 'legacy')
+                                 FROM sr_frames f
+                                 JOIN sr_apps a ON a.id = f.app_id
+                                 WHERE f.id = ?1",
                                 [frame_id],
-                                |r| Ok((r.get(0)?, r.get(1)?)),
+                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                             )
                             .ok();
-                        Ok(row.is_some_and(|(priv_mode, red)| {
-                            frame_eligible_for_cloud_upload(&priv_mode, red.as_deref())
+                        Ok(row.is_some_and(|(priv_mode, red, status)| {
+                            (status == "done" || status == "legacy")
+                                && frame_eligible_for_cloud_upload(&priv_mode, red.as_deref())
                         }))
                     })
                     .unwrap_or(false);
@@ -2073,6 +2146,10 @@ pub async fn reocr_frame(
             let eid = engine_id.clone();
             let img_c = img.clone();
             tauri::async_runtime::spawn_blocking(move || {
+                // RAII LIFO 守卫：无论成功还是 `?` 提前报错，退出作用域后自动按序释放串行锁、递减 waiter 并在延迟模式下释放空闲引擎
+                let _release = DeferredEngineReleaseGuard::new(app_c.clone());
+                let _waiter = ManualOcrWaiterGuard::enter();
+                let _serial = local_ocr_rt().serial_worker.lock();
                 let res = ocr::recognize_single_local(&app_c, &img_c, &eid)?;
                 let raw = if !res.raw_text.trim().is_empty() {
                     res.raw_text.as_str()
@@ -2128,6 +2205,806 @@ pub async fn reocr_frame(
     Err(AppError::msg(
         first_error.unwrap_or_else(|| "所有 OCR 引擎均识别失败".into()),
     ))
+}
+
+// ───────────────────────── 方案 Y：统一单并发本地延迟 OCR 补识调度器 ─────────────────────────
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalOcrBackfillStatus {
+    pub job_id: Option<String>,
+    pub running: bool,
+    pub scope: Option<String>,
+    pub day_key: Option<String>,
+    pub pending_count: i64,
+    pub failed_count: i64,
+    pub total: usize,
+    pub processed: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub active_frame_id: Option<i64>,
+}
+
+struct LocalOcrJobState {
+    job_id: Option<String>,
+    running: bool,
+    /// 两阶段停机标志（与 `running`/`worker_handle`/`cancel` 共用同一互斥锁，彻底闭合启动与退出竞态，P1-B）
+    stopping: bool,
+    scope: Option<String>,
+    day_key: Option<String>,
+    total: usize,
+    processed: usize,
+    succeeded: usize,
+    failed: usize,
+    skipped: usize,
+    active_frame_id: Option<i64>,
+    cancel: Arc<AtomicBool>,
+    /// 后台补识线程句柄，仅在统一 `job` 锁内发布与回收
+    worker_handle: Option<std::thread::JoinHandle<()>>,
+    in_flight: HashSet<(i64, i64)>,
+}
+
+impl Default for LocalOcrJobState {
+    fn default() -> Self {
+        Self {
+            job_id: None,
+            running: false,
+            stopping: false,
+            scope: None,
+            day_key: None,
+            total: 0,
+            processed: 0,
+            succeeded: 0,
+            failed: 0,
+            skipped: 0,
+            active_frame_id: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            worker_handle: None,
+            in_flight: HashSet::new(),
+        }
+    }
+}
+
+struct LocalOcrSchedulerRuntime {
+    /// 单并发本地 OCR 执行锁：手动 `reocr_frame`、搜索补识、空闲批量补识共用此锁，绝不并发抢占引擎或写同一帧。
+    serial_worker: Mutex<()>,
+    /// 手动单帧重识别等待计数（优先级 1 > 搜索/批量补识）：批量循环每帧间隙看到 >0 即让路。
+    manual_waiters: AtomicUsize,
+    /// 统一生命周期与进度锁：串行化 `stopping` 检查、任务登记、`spawn`、`worker_handle` 发布与退出回收（P1-B）。
+    job: Mutex<LocalOcrJobState>,
+}
+
+impl LocalOcrSchedulerRuntime {
+    fn new() -> Self {
+        Self {
+            serial_worker: Mutex::new(()),
+            manual_waiters: AtomicUsize::new(0),
+            job: Mutex::new(LocalOcrJobState::default()),
+        }
+    }
+
+    fn signal_stop(&self) {
+        let mut j = self.job.lock();
+        j.stopping = true;
+        j.cancel.store(true, Ordering::SeqCst);
+    }
+
+    fn reset_for_start(&self) {
+        self.job.lock().stopping = false;
+    }
+
+    fn wait_worker(&self) {
+        let handle = {
+            let mut j = self.job.lock();
+            j.stopping = true;
+            j.cancel.store(true, Ordering::SeqCst);
+            j.worker_handle.take()
+        };
+        if let Some(h) = handle {
+            if let Err(err) = h.join() {
+                tracing::warn!("等待本地 OCR 补识线程退出时捕获异常：{err:?}");
+            }
+        }
+    }
+
+    /// 在单把 `job` 互斥锁内原子执行：停机检查 → 重入/旧线程收尾检查 → 登记任务 → 调用 `spawn_fn` → 发布 `worker_handle`。
+    /// - 任何时刻 `signal_stop()` / `wait_worker()` 要么在启动前拦截、要么必拿到已发布的 `JoinHandle` 并完成取消与 join；
+    /// - `spawn_fn` 失败时当场复位 `running = false` 且不留残留状态或伪进度（P1-B / P2-3）。
+    #[allow(clippy::too_many_arguments)]
+    fn try_launch_job<FSpawn>(
+        &self,
+        job_id: String,
+        scope: String,
+        day_key: Option<String>,
+        max_to_process: usize,
+        pending_count: i64,
+        failed_count: i64,
+        spawn_fn: FSpawn,
+    ) -> AppResult<LocalOcrBackfillStatus>
+    where
+        FSpawn: FnOnce(Arc<AtomicBool>, LocalOcrBackfillStatus) -> std::io::Result<std::thread::JoinHandle<()>>,
+    {
+        let mut j = self.job.lock();
+        if j.stopping {
+            return Err(AppError::msg("屏幕时间正在停止，无法启动本地 OCR 补识"));
+        }
+        if j.running {
+            return Err(AppError::msg(
+                "已有本地 OCR 补识任务正在进行，请先等待完成或取消当前任务",
+            ));
+        }
+        if let Some(ref existing) = j.worker_handle {
+            if !existing.is_finished() {
+                return Err(AppError::msg("上一轮本地 OCR 补识正在收尾，请稍后再试"));
+            }
+            if let Some(done) = j.worker_handle.take() {
+                let _ = done.join();
+            }
+        }
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        j.job_id = Some(job_id.clone());
+        j.running = true;
+        j.scope = Some(scope);
+        j.day_key = day_key;
+        j.total = max_to_process;
+        j.processed = 0;
+        j.succeeded = 0;
+        j.failed = 0;
+        j.skipped = 0;
+        j.active_frame_id = None;
+        j.cancel = Arc::clone(&cancel_flag);
+
+        let initial = status_from_job(&j, pending_count, failed_count);
+        match spawn_fn(cancel_flag, initial.clone()) {
+            Ok(handle) => {
+                j.worker_handle = Some(handle);
+                Ok(initial)
+            }
+            Err(e) => {
+                if j.job_id.as_deref() == Some(job_id.as_str()) {
+                    j.running = false;
+                    j.active_frame_id = None;
+                }
+                Err(AppError::msg(format!("启动本地 OCR 补识线程失败：{e}")))
+            }
+        }
+    }
+
+    fn cancel_current(&self) -> Option<String> {
+        let j = self.job.lock();
+        j.cancel.store(true, Ordering::SeqCst);
+        j.day_key.clone()
+    }
+
+    fn build_terminal_status(
+        &self,
+        db_counts: Option<(i64, i64)>,
+        fallback_counts: (i64, i64),
+    ) -> LocalOcrBackfillStatus {
+        let (p, f) = db_counts.unwrap_or(fallback_counts);
+        let j = self.job.lock();
+        let mut snap = status_from_job(&j, p, f);
+        snap.running = false;
+        snap.active_frame_id = None;
+        snap
+    }
+
+    fn finish_job(&self, job_id: &str) {
+        let mut j = self.job.lock();
+        if j.job_id.as_deref() == Some(job_id) {
+            j.running = false;
+            j.active_frame_id = None;
+        }
+    }
+}
+
+fn status_from_job(
+    j: &LocalOcrJobState,
+    pending_count: i64,
+    failed_count: i64,
+) -> LocalOcrBackfillStatus {
+    LocalOcrBackfillStatus {
+        job_id: j.job_id.clone(),
+        running: j.running,
+        scope: j.scope.clone(),
+        day_key: j.day_key.clone(),
+        pending_count,
+        failed_count,
+        total: j.total,
+        processed: j.processed,
+        succeeded: j.succeeded,
+        failed: j.failed,
+        skipped: j.skipped,
+        active_frame_id: j.active_frame_id,
+    }
+}
+
+static LOCAL_OCR_RT: OnceLock<LocalOcrSchedulerRuntime> = OnceLock::new();
+
+fn local_ocr_rt() -> &'static LocalOcrSchedulerRuntime {
+    LOCAL_OCR_RT.get_or_init(LocalOcrSchedulerRuntime::new)
+}
+
+struct ManualOcrWaiterGuard;
+
+impl ManualOcrWaiterGuard {
+    fn enter() -> Self {
+        local_ocr_rt().manual_waiters.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for ManualOcrWaiterGuard {
+    fn drop(&mut self) {
+        local_ocr_rt().manual_waiters.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// 延迟模式下手动单帧本地 OCR 结束后的 RAII 引擎释放守卫：
+/// 须在 `ManualOcrWaiterGuard` 之前声明，利用 Rust LIFO drop 顺序先释放串行锁与 waiter 计数，
+/// 再检查无后台补识与其他手动等待者时立即释放空闲本地 OCR 子进程（覆盖 `Ok` 与 `?` 提前错误返回）。
+struct DeferredEngineReleaseGuard {
+    app: AppHandle,
+}
+
+impl DeferredEngineReleaseGuard {
+    fn new(app: AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl Drop for DeferredEngineReleaseGuard {
+    fn drop(&mut self) {
+        let is_deferred = !state(&self.app)
+            .screen_record_settings()
+            .capture_ocr_mode
+            .trim()
+            .eq_ignore_ascii_case("realtime");
+        let job_running = local_ocr_rt().job.lock().running;
+        if is_deferred
+            && !job_running
+            && local_ocr_rt().manual_waiters.load(Ordering::Acquire) == 0
+        {
+            let _ = ocr::release_idle_engines(&self.app);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LocalOcrPrecondition {
+    /// 批量队列预取时的 `file_rev`；若入队期间帧被手动重识/压缩更新则直接跳过（P1-3）
+    expected_file_rev: Option<i64>,
+    /// 手动单帧重识允许处理 `done`/`legacy`；批量补识仅允许处理 `pending`（及可选 `failed`）
+    allow_done_or_legacy: bool,
+    include_failed: bool,
+}
+
+fn snapshot_matches_precondition(
+    snap: &repo::LocalOcrFrameSnapshot,
+    pre: LocalOcrPrecondition,
+) -> bool {
+    if snap.privacy_mode != "capture" {
+        return false;
+    }
+    if let Some(expected_rev) = pre.expected_file_rev {
+        if snap.file_rev != expected_rev {
+            return false;
+        }
+    }
+    if !pre.allow_done_or_legacy {
+        let allowed_status = if pre.include_failed {
+            matches!(snap.ocr_status.as_str(), "pending" | "failed")
+        } else {
+            snap.ocr_status == "pending"
+        };
+        if !allowed_status {
+            return false;
+        }
+    }
+    true
+}
+
+/// 本地 OCR 失败统一判定（P0-2）：
+/// 无论 `auto_redact_sensitive` 开关状态如何，全部本地引擎均失败时绝不可提交为 `done`；
+/// 开启自动涂黑且脱敏检查失败时亦必须标为 `failed`。
+pub(crate) fn evaluate_local_ocr_failure(
+    used_auto_redact: bool,
+    ocr_succeeded: bool,
+    redaction_state: RedactionCheckState,
+) -> Option<&'static str> {
+    if !ocr_succeeded {
+        Some("本地 OCR 引擎全部识别失败")
+    } else if used_auto_redact && redaction_state == RedactionCheckState::CheckFailed {
+        Some("本地敏感信息脱敏检查失败")
+    } else {
+        None
+    }
+}
+
+struct NewFileRollbackGuard {
+    path: Option<PathBuf>,
+}
+
+impl NewFileRollbackGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for NewFileRollbackGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+enum LocalFrameProcessOutcome {
+    Done {
+        frame: SrFrameItem,
+        was_pending: bool,
+        was_failed: bool,
+    },
+    Skipped,
+    Failed {
+        msg: String,
+        was_pending: bool,
+    },
+}
+
+/// 生产原子提交核心（锁序严格固定为 `MAINT_LOCK → CAPTURE_COMMIT_GATE → DB`，绝不反向）：
+/// 1. 短读事务获取快照并校验前置条件（`privacy_mode`、`expected_file_rev`、`ocr_status`）后立即解锁；
+/// 2. 锁外读盘、本地 OCR + 敏感像素涂黑、必要时写新唯一文件名（带失败自动回滚守卫）；
+/// 3. 依次获取可中断 `MAINT_LOCK`（等待期间绝不持有 `CAPTURE_COMMIT_GATE`）→ `CAPTURE_COMMIT_GATE` → `DB` 事务条件提交，
+///    保护并发修改的 `starred`/`note` 并在替换文件时同事务登记旧文件到 `pending_unlink`；
+/// 4. 事务提交并释放全部锁后删除旧文件并失效字节数缓存。
+fn process_frame_local_atomic(
+    app: &AppHandle,
+    frame_id: i64,
+    cancel: &AtomicBool,
+    engine_override: Option<&str>,
+    precondition: LocalOcrPrecondition,
+) -> AppResult<LocalFrameProcessOutcome> {
+    let st = state(app);
+    let snap = st.db.with(|c| repo::load_frame_for_local_ocr(c, frame_id))?;
+    let Some(snap) = snap else {
+        return Ok(LocalFrameProcessOutcome::Skipped);
+    };
+    if !snapshot_matches_precondition(&snap, precondition) {
+        return Ok(LocalFrameProcessOutcome::Skipped);
+    }
+    let was_pending = snap.ocr_status == "pending";
+    let was_failed = snap.ocr_status == "failed";
+    let key = (snap.id, snap.file_rev);
+    {
+        let mut j = local_ocr_rt().job.lock();
+        if !j.in_flight.insert(key) {
+            return Ok(LocalFrameProcessOutcome::Skipped);
+        }
+    }
+    struct InFlightGuard((i64, i64));
+    impl Drop for InFlightGuard {
+        fn drop(&mut self) {
+            local_ocr_rt().job.lock().in_flight.remove(&self.0);
+        }
+    }
+    let _in_flight = InFlightGuard(key);
+
+    let cfg = st.screen_record_settings();
+    let old_abs = storage_stats::resolve_frame_abs_path(&st.paths, &cfg, &snap.rel_path);
+    if !old_abs.is_file() {
+        let _ = st.db.with(|c| {
+            repo::mark_frame_local_ocr_failed(c, snap.id, snap.file_rev, "截图原文件已不存在")
+        });
+        return Ok(LocalFrameProcessOutcome::Failed {
+            msg: "截图原文件已不存在".into(),
+            was_pending,
+        });
+    }
+
+    let mut img = match image::open(&old_abs) {
+        Ok(i) => i.to_rgba8(),
+        Err(e) => {
+            let msg = format!("读取截图失败：{e}");
+            let _ = st.db.with(|c| {
+                repo::mark_frame_local_ocr_failed(c, snap.id, snap.file_rev, &msg)
+            });
+            return Ok(LocalFrameProcessOutcome::Failed { msg, was_pending });
+        }
+    };
+
+    let used_auto_redact = cfg.auto_redact_sensitive;
+    let local_ocr = run_local_capture_ocr_with_override(app, &mut img, used_auto_redact, engine_override);
+
+    if let Some(msg) = evaluate_local_ocr_failure(
+        used_auto_redact,
+        local_ocr.ocr_succeeded,
+        local_ocr.redaction_state,
+    ) {
+        let _ = st.db.with(|c| {
+            repo::mark_frame_local_ocr_failed(c, snap.id, snap.file_rev, msg)
+        });
+        return Ok(LocalFrameProcessOutcome::Failed {
+            msg: msg.into(),
+            was_pending,
+        });
+    }
+
+    // 仅当像素确实被敏感涂黑时生成新的唯一文件名；未改动像素则直接复用原文件，避免无谓磁盘重写
+    let mut new_file_guard: Option<NewFileRollbackGuard> = None;
+    let mut new_rel_and_bytes: Option<(String, i64)> = None;
+    if local_ocr.redaction_state == RedactionCheckState::Redacted {
+        let (use_target_size, target_kb) = if snap.custom_enabled {
+            match snap.custom_target_kb {
+                Some(0) => (false, 0),
+                Some(v) => (true, v.clamp(20, 2048) as u32),
+                None => (cfg.target_size_enabled, cfg.target_kb.clamp(20, 2048)),
+            }
+        } else {
+            (cfg.target_size_enabled, cfg.target_kb.clamp(20, 2048))
+        };
+        let (encoded_bytes, ext) = dedupe::encode_frame_image(
+            &img,
+            &cfg.image_format,
+            use_target_size,
+            target_kb,
+        )?;
+        let day_dir = Local
+            .timestamp_millis_opt(snap.ts_ms)
+            .single()
+            .unwrap_or_else(Local::now)
+            .format("%Y-%m-%d")
+            .to_string();
+        let file_name = format!("{}.{ext}", uuid::Uuid::new_v4().simple());
+        let (new_rel, new_abs) =
+            storage_stats::make_new_frame_path(&st.paths, &cfg, &day_dir, &file_name);
+        if let Err((created, err)) =
+            capture_worker::write_frame_file_atomic_new(&new_abs, &encoded_bytes)
+        {
+            if created {
+                let _ = std::fs::remove_file(&new_abs);
+            }
+            return Err(AppError::msg(format!("写入脱敏截帧文件失败：{err}")));
+        }
+        new_file_guard = Some(NewFileRollbackGuard::new(new_abs));
+        new_rel_and_bytes = Some((new_rel, encoded_bytes.len() as i64));
+    }
+
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(LocalFrameProcessOutcome::Skipped);
+    }
+
+    // 严格锁序：MAINT_LOCK（可中断等待，此时绝不持 CAPTURE_COMMIT_GATE）→ CAPTURE_COMMIT_GATE → DB
+    let Some(_maint_guard) = storage_stats::lock_maintenance_cancellable(cancel) else {
+        return Ok(LocalFrameProcessOutcome::Skipped);
+    };
+    let _commit_gate = capture_worker::lock_capture_commit_gate();
+    let latest_cfg = st.screen_record_settings();
+    if !capture_worker::redaction_policy_still_satisfied(
+        latest_cfg.auto_redact_sensitive,
+        used_auto_redact,
+    ) {
+        return Ok(LocalFrameProcessOutcome::Skipped);
+    }
+
+    let commit_res = st.db.with(|c| {
+        // 同门同事务内再次复核应用隐私模式（防止并发切为 ignore/track_only）
+        let privacy_ok = c
+            .query_row(
+                "SELECT privacy_mode FROM sr_apps WHERE id = ?1",
+                [snap.app_id],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .as_deref()
+            == Some("capture");
+        if !privacy_ok {
+            return Ok(None);
+        }
+        repo::commit_local_ocr_redaction_tx(
+            c,
+            snap.id,
+            snap.file_rev,
+            &snap.rel_path,
+            new_rel_and_bytes.as_ref().map(|(r, _)| r.as_str()),
+            new_rel_and_bytes.as_ref().map(|(_, b)| *b),
+            &local_ocr.text,
+            &local_ocr.engine_id,
+            local_ocr.confidence,
+            local_ocr.degraded,
+            local_ocr.redactions_json.as_deref(),
+            new_rel_and_bytes.as_ref().map(|_| old_abs.as_path()),
+        )
+    })?;
+
+    drop(_commit_gate);
+    drop(_maint_guard);
+
+    let Some((updated_frame, pending_key)) = commit_res else {
+        // 并发删除/压缩导致 file_rev 或 rel_path 不匹配：guard 自动删除未引用新文件
+        return Ok(LocalFrameProcessOutcome::Skipped);
+    };
+    if let Some(ref mut g) = new_file_guard {
+        g.disarm();
+    }
+    if let Some(key) = pending_key {
+        let _ = storage_stats::try_unlink_and_clear_key(&st.db, &key, &old_abs);
+        crate::screen_record::invalidate_frame_bytes_cache();
+    }
+    let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("frames"));
+    Ok(LocalFrameProcessOutcome::Done {
+        frame: updated_frame,
+        was_pending,
+        was_failed,
+    })
+}
+
+fn run_manual_local_ocr_redaction(
+    app: &AppHandle,
+    frame_id: i64,
+    engine_override: Option<&str>,
+) -> AppResult<SrFrameItem> {
+    // RAII LIFO 守卫：先释放串行锁与 manual_waiters，最后在延迟模式下释放空闲 OCR 引擎（覆盖 Ok 与 ? Err 退出路径）
+    let _release = DeferredEngineReleaseGuard::new(app.clone());
+    let _waiter = ManualOcrWaiterGuard::enter();
+    let _serial = local_ocr_rt().serial_worker.lock();
+    let cancel = AtomicBool::new(false);
+    let outcome = process_frame_local_atomic(
+        app,
+        frame_id,
+        &cancel,
+        engine_override,
+        LocalOcrPrecondition {
+            expected_file_rev: None,
+            allow_done_or_legacy: true,
+            include_failed: true,
+        },
+    )?;
+    match outcome {
+        LocalFrameProcessOutcome::Done { frame, .. } => Ok(frame),
+        LocalFrameProcessOutcome::Failed { msg, .. } => Err(AppError::msg(msg)),
+        LocalFrameProcessOutcome::Skipped => Err(AppError::msg("该截帧已变更、被删除或所属应用已隐私排除")),
+    }
+}
+
+fn build_local_ocr_status_from_counts(
+    pending_count: i64,
+    failed_count: i64,
+) -> LocalOcrBackfillStatus {
+    let j = local_ocr_rt().job.lock();
+    status_from_job(&j, pending_count, failed_count)
+}
+
+fn snapshot_local_ocr_status(app: &AppHandle, day_key: Option<&str>) -> AppResult<LocalOcrBackfillStatus> {
+    let (pending_count, failed_count) = state(app)
+        .db
+        .with(|c| repo::pending_ocr_counts(c, day_key))?;
+    Ok(build_local_ocr_status_from_counts(pending_count, failed_count))
+}
+
+pub fn local_ocr_status(app: &AppHandle, day_key: Option<&str>) -> AppResult<LocalOcrBackfillStatus> {
+    snapshot_local_ocr_status(app, day_key)
+}
+
+pub fn cancel_local_ocr_backfill(app: &AppHandle) -> AppResult<LocalOcrBackfillStatus> {
+    let day_key = local_ocr_rt().cancel_current();
+    // 进度事件严格由 worker 线程独占发布，取消命令仅置取消位并返回快照，
+    // 彻底杜绝取消线程在 worker 终态（running=false）之后乱序广播旧 running=true 快照（P1-B）。
+    snapshot_local_ocr_status(app, day_key.as_deref())
+}
+
+/// 启动单并发按需/空闲本地 OCR 补识任务（`scope`: `"day"` | `"all"` | `"search"`）。
+/// 完成后立即释放空闲本地 OCR 子进程（`RapidOCR-json.exe` / `PaddleOCR-json.exe`），不留常驻内存。
+pub fn start_local_ocr_backfill(
+    app: &AppHandle,
+    scope: &str,
+    day_key: Option<&str>,
+    include_failed: bool,
+    limit: Option<usize>,
+) -> AppResult<LocalOcrBackfillStatus> {
+    let scope_norm = match scope.trim().to_ascii_lowercase().as_str() {
+        "search" => "search",
+        "all" => "all",
+        _ => "day",
+    };
+    let day_filter: Option<String> = if scope_norm == "all" || scope_norm == "search" {
+        day_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    } else {
+        Some(
+            day_key
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(repo::today_day_key),
+        )
+    };
+    let (pending_count, failed_count) = state(app)
+        .db
+        .with(|c| repo::pending_ocr_counts(c, day_filter.as_deref()))?;
+    let target_total = if include_failed {
+        (pending_count + failed_count).max(0) as usize
+    } else {
+        pending_count.max(0) as usize
+    };
+    let max_to_process = limit.map(|l| l.min(target_total)).unwrap_or(target_total);
+
+    if max_to_process == 0 {
+        return snapshot_local_ocr_status(app, day_filter.as_deref());
+    }
+
+    let job_id = uuid::Uuid::new_v4().simple().to_string();
+    let app_bg = app.clone();
+    let job_id_bg = job_id.clone();
+    let day_bg = day_filter.clone();
+
+    local_ocr_rt().try_launch_job(
+        job_id,
+        scope_norm.to_string(),
+        day_filter,
+        max_to_process,
+        pending_count,
+        failed_count,
+        move |cancel_flag, initial_status| {
+            std::thread::Builder::new()
+                .name("sr-local-ocr-backfill".into())
+                .spawn(move || {
+                    // RAII 兜底：无论正常完成还是异常 unwind，仅在全部收尾（释放引擎、广播终态事件）之后才将 running 复位为 false，
+                    // 杜绝旧线程未完全退出时被新任务抢占覆盖 worker_handle（P1-B）。
+                    struct WorkerFinishGuard {
+                        job_id: String,
+                    }
+                    impl Drop for WorkerFinishGuard {
+                        fn drop(&mut self) {
+                            local_ocr_rt().finish_job(&self.job_id);
+                        }
+                    }
+                    let _finish_guard = WorkerFinishGuard {
+                        job_id: job_id_bg.clone(),
+                    };
+
+                    // 初始 running=true 事件由成功启动的 worker 线程发出，确保 spawn 失败绝不广播假运行态，且事件严格有序（P2-3）
+                    if !cancel_flag.load(Ordering::SeqCst) {
+                        let _ = app_bg.emit(events::SCREEN_RECORD_LOCAL_OCR_PROGRESS, &initial_status);
+                    }
+
+                    let mut cursor: Option<(i64, i64)> = None;
+                    let mut processed_total = 0usize;
+                    let mut est_pending = pending_count;
+                    let mut est_failed = failed_count;
+                    let mut since_sync = 0usize;
+
+                    'outer: while processed_total < max_to_process
+                        && !cancel_flag.load(Ordering::SeqCst)
+                    {
+                        let batch_lim = (max_to_process - processed_total).min(32) as i64;
+                        let batch = match state(&app_bg).db.with(|c| {
+                            repo::list_pending_ocr_frame_ids_cursor(
+                                c,
+                                day_bg.as_deref(),
+                                include_failed,
+                                cursor,
+                                batch_lim,
+                            )
+                        }) {
+                            Ok(v) if !v.is_empty() => v,
+                            _ => break,
+                        };
+
+                        for (fid, ts_ms, expected_rev) in batch {
+                            cursor = Some((ts_ms, fid));
+                            if cancel_flag.load(Ordering::SeqCst)
+                                || processed_total >= max_to_process
+                            {
+                                break 'outer;
+                            }
+                            // 若有高优先级手动单帧重识别在等待，先短暂让出串行执行锁
+                            while local_ocr_rt().manual_waiters.load(Ordering::Acquire) > 0
+                                && !cancel_flag.load(Ordering::SeqCst)
+                            {
+                                std::thread::sleep(Duration::from_millis(25));
+                            }
+                            if cancel_flag.load(Ordering::SeqCst) {
+                                break 'outer;
+                            }
+
+                            {
+                                let mut j = local_ocr_rt().job.lock();
+                                if j.job_id.as_deref() == Some(job_id_bg.as_str()) {
+                                    j.active_frame_id = Some(fid);
+                                }
+                            }
+
+                            let outcome = {
+                                let _serial = local_ocr_rt().serial_worker.lock();
+                                process_frame_local_atomic(
+                                    &app_bg,
+                                    fid,
+                                    &cancel_flag,
+                                    None,
+                                    LocalOcrPrecondition {
+                                        expected_file_rev: Some(expected_rev),
+                                        allow_done_or_legacy: false,
+                                        include_failed,
+                                    },
+                                )
+                            };
+
+                            processed_total += 1;
+                            since_sync += 1;
+                            {
+                                let mut j = local_ocr_rt().job.lock();
+                                if j.job_id.as_deref() == Some(job_id_bg.as_str()) {
+                                    j.processed = processed_total;
+                                    j.active_frame_id = None;
+                                    match &outcome {
+                                        Ok(LocalFrameProcessOutcome::Done {
+                                            was_pending,
+                                            was_failed,
+                                            ..
+                                        }) => {
+                                            j.succeeded += 1;
+                                            if *was_pending {
+                                                est_pending = (est_pending - 1).max(0);
+                                            } else if *was_failed {
+                                                est_failed = (est_failed - 1).max(0);
+                                            }
+                                        }
+                                        Ok(LocalFrameProcessOutcome::Skipped) => j.skipped += 1,
+                                        Ok(LocalFrameProcessOutcome::Failed {
+                                            was_pending,
+                                            ..
+                                        }) => {
+                                            j.failed += 1;
+                                            if *was_pending {
+                                                est_pending = (est_pending - 1).max(0);
+                                                est_failed += 1;
+                                            }
+                                        }
+                                        Err(_) => j.failed += 1,
+                                    }
+                                }
+                            }
+                            // 仅每 20 帧从 SQLite 重同步一次准确计数，避免每帧全量 COUNT 聚合造成 O(N²) 扫描
+                            if since_sync >= 20 {
+                                since_sync = 0;
+                                if let Ok((p, f)) = state(&app_bg)
+                                    .db
+                                    .with(|c| repo::pending_ocr_counts(c, day_bg.as_deref()))
+                                {
+                                    est_pending = p;
+                                    est_failed = f;
+                                }
+                            }
+                            let snap = build_local_ocr_status_from_counts(est_pending, est_failed);
+                            let _ = app_bg.emit(events::SCREEN_RECORD_LOCAL_OCR_PROGRESS, &snap);
+                        }
+                    }
+
+                    // 补识结束或取消后：先释放空闲 OCR 子进程（470MB -> 0MB），再由 worker 独占广播终态事件；
+                    // 即使最终 DB 计数查询失败，亦回退使用内存中已跟踪的 `(est_pending, est_failed)` 确保必发 running=false 终态（P1-B）。
+                    if local_ocr_rt().manual_waiters.load(Ordering::Acquire) == 0 {
+                        let _ = ocr::release_idle_engines(&app_bg);
+                    }
+                    let final_counts = state(&app_bg)
+                        .db
+                        .with(|c| repo::pending_ocr_counts(c, day_bg.as_deref()))
+                        .ok();
+                    let final_snap = local_ocr_rt()
+                        .build_terminal_status(final_counts, (est_pending, est_failed));
+                    let _ = app_bg.emit(events::SCREEN_RECORD_LOCAL_OCR_PROGRESS, &final_snap);
+                    let _ = app_bg.emit(events::SCREEN_RECORD_CHANGED, Some("frames"));
+                })
+        },
+    )
 }
 
 #[cfg(test)]
@@ -3582,5 +4459,577 @@ mod tests {
         assert_eq!(db_count_final, 2);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn option_y_deferred_ocr_blocks_all_exports_and_commits_atomically_preserving_user_metadata() {
+        use crate::storage::screen_record::{
+            assert_frame_export_ready, commit_local_ocr_redaction_tx, insert_frame_with_ocr_status,
+            list_frames_in_range_capture_only, list_pending_ocr_frame_ids_cursor,
+            mark_frame_local_ocr_failed, pending_ocr_counts, sample_ambient_frames,
+            search_frames_fts_capture_only, upsert_app, InsertFrameParams, UpsertAppParams,
+        };
+        use crate::storage::Db;
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "clipflow-option-y-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Db::open(&tmp_dir.join("test.db")).unwrap();
+
+        let (app_id, pending_id, done_id, failed_id) = db
+            .with(|c| {
+                let app = upsert_app(
+                    c,
+                    &UpsertAppParams {
+                        exe_key: "code.exe",
+                        display_name: "VS Code",
+                        exe_path: None,
+                        icon_rel_path: None,
+                        dominant_color: None,
+                        default_stage: "flow",
+                    },
+                )?;
+                let old_ts = 1_700_000_000_000i64;
+                let p_id = insert_frame_with_ocr_status(
+                    c,
+                    &InsertFrameParams {
+                        ts_ms: old_ts,
+                        session_id: None,
+                        app_id: app.id,
+                        title_id: None,
+                        rel_path: "2026-12-15/pending.webp",
+                        width: 1920,
+                        height: 1080,
+                        bytes: 80_000,
+                        dhash_hex: "00",
+                        ocr_text: "",
+                        ocr_blocks_json: None,
+                        redactions_json: None,
+                        kpm: 0,
+                        fts_extra: "VS Code AlphaSecret",
+                    },
+                    "pending",
+                    None,
+                    false,
+                    "pending",
+                )?;
+                let d_id = insert_frame_with_ocr_status(
+                    c,
+                    &InsertFrameParams {
+                        ts_ms: old_ts + 1_000,
+                        session_id: None,
+                        app_id: app.id,
+                        title_id: None,
+                        rel_path: "2026-12-15/done.webp",
+                        width: 1920,
+                        height: 1080,
+                        bytes: 80_000,
+                        dhash_hex: "11",
+                        ocr_text: "AlphaSecret ready text",
+                        ocr_blocks_json: None,
+                        redactions_json: Some("[]"),
+                        kpm: 0,
+                        fts_extra: "VS Code",
+                    },
+                    "rapid",
+                    Some(0.88),
+                    false,
+                    "done",
+                )?;
+                let f_id = insert_frame_with_ocr_status(
+                    c,
+                    &InsertFrameParams {
+                        ts_ms: old_ts + 2_000,
+                        session_id: None,
+                        app_id: app.id,
+                        title_id: None,
+                        rel_path: "2026-12-15/failed.webp",
+                        width: 1920,
+                        height: 1080,
+                        bytes: 80_000,
+                        dhash_hex: "22",
+                        ocr_text: "",
+                        ocr_blocks_json: None,
+                        redactions_json: None,
+                        kpm: 0,
+                        fts_extra: "VS Code AlphaSecret",
+                    },
+                    "pending",
+                    None,
+                    false,
+                    "pending",
+                )?;
+                mark_frame_local_ocr_failed(c, f_id, 1, "simulated local ocr fail")?;
+                // 模拟用户在待补识期间给 pending 帧加星标和备注
+                c.execute(
+                    "UPDATE sr_frames SET starred = 1, note = 'keep-my-note' WHERE id = ?1",
+                    [p_id],
+                )?;
+                Ok((app.id, p_id, d_id, f_id))
+            })
+            .unwrap();
+        assert!(app_id > 0);
+
+        // 1. 待补识/失败计数与游标分页校验
+        let (p_cnt, f_cnt) = db.with(|c| pending_ocr_counts(c, None)).unwrap();
+        assert_eq!((p_cnt, f_cnt), (1, 1));
+        let only_pending = db
+            .with(|c| list_pending_ocr_frame_ids_cursor(c, None, false, None, 10))
+            .unwrap();
+        assert_eq!(only_pending.len(), 1);
+        assert_eq!(only_pending[0].0, pending_id);
+        let with_failed = db
+            .with(|c| list_pending_ocr_frame_ids_cursor(c, None, true, None, 10))
+            .unwrap();
+        assert_eq!(with_failed.len(), 2);
+
+        // 2. MCP / AI FTS / AI 范围帧 / Ambient 帧 / 文件导出门禁均严格屏蔽 pending 与 failed
+        let fts_hits = db
+            .with(|c| search_frames_fts_capture_only(c, "AlphaSecret", None, None, false, 10))
+            .unwrap();
+        assert_eq!(fts_hits.iter().map(|f| f.id).collect::<Vec<_>>(), vec![done_id]);
+
+        let range_hits = db
+            .with(|c| {
+                list_frames_in_range_capture_only(
+                    c,
+                    1_699_999_000_000,
+                    1_700_001_000_000,
+                    None,
+                    20,
+                )
+            })
+            .unwrap();
+        assert_eq!(range_hits.iter().map(|f| f.id).collect::<Vec<_>>(), vec![done_id]);
+
+        let ambient_hits = db.with(|c| sample_ambient_frames(c, &[], 10)).unwrap();
+        assert_eq!(
+            ambient_hits.iter().map(|f| f.id).collect::<Vec<_>>(),
+            vec![done_id]
+        );
+
+        assert!(db.with(|c| assert_frame_export_ready(c, pending_id)).is_err());
+        assert!(db.with(|c| assert_frame_export_ready(c, failed_id)).is_err());
+        assert!(db.with(|c| assert_frame_export_ready(c, done_id)).is_ok());
+
+        // 3. 维护压缩候选列表严格跳过 pending 与 failed（仅选中 done_id）
+        let (_exp, to_compress) = storage_stats::select_maintenance_candidates_batched(
+            &db,
+            None,
+            Some(1_800_000_000_000),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            to_compress.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![done_id]
+        );
+
+        // 4. 过期 file_rev 乐观锁保护：提交被拒绝，状态不变
+        let stale_res = db
+            .with(|c| {
+                commit_local_ocr_redaction_tx(
+                    c,
+                    pending_id,
+                    999,
+                    "2026-12-15/pending.webp",
+                    None,
+                    None,
+                    "should not write",
+                    "rapid",
+                    Some(0.9),
+                    false,
+                    Some("[]"),
+                    None,
+                )
+            })
+            .unwrap();
+        assert!(stale_res.is_none());
+
+        // 5. 原子提交脱敏新文件：保留并发 starred/note、登记 old_abs 到 pending_unlink、更新 FTS 并放行导出
+        let old_abs = tmp_dir.join("pending.webp");
+        std::fs::write(&old_abs, b"old-unredacted").unwrap();
+        let (committed_frame, pending_key) = db
+            .with(|c| {
+                commit_local_ocr_redaction_tx(
+                    c,
+                    pending_id,
+                    1,
+                    "2026-12-15/pending.webp",
+                    Some("2026-12-15/pending_redacted.webp"),
+                    Some(72_000),
+                    "PostBackfillKeyword hello",
+                    "rapid",
+                    Some(0.91),
+                    false,
+                    Some("[{\"x\":0,\"y\":0,\"w\":10,\"h\":10}]"),
+                    Some(&old_abs),
+                )
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(committed_frame.ocr_status, "done");
+        assert!(committed_frame.starred, "must preserve concurrent starred=1");
+        assert_eq!(committed_frame.note, "keep-my-note", "must preserve concurrent note");
+        assert_eq!(committed_frame.rel_path, "2026-12-15/pending_redacted.webp");
+        assert!(pending_key.is_some());
+
+        // 现已允许导出且可被 MCP/AI 检索命中
+        assert!(db.with(|c| assert_frame_export_ready(c, pending_id)).is_ok());
+        let after_fts = db
+            .with(|c| search_frames_fts_capture_only(c, "PostBackfillKeyword", None, None, false, 10))
+            .unwrap();
+        assert_eq!(after_fts.iter().map(|f| f.id).collect::<Vec<_>>(), vec![pending_id]);
+
+        // 冲刷 pending_unlink 删除旧未脱敏原图
+        let (cleaned, failed) = storage_stats::flush_pending_unlinks(&db);
+        assert_eq!((cleaned, failed), (1, 0));
+        assert!(!old_abs.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn p0_2_total_local_ocr_failure_marks_failed_even_without_auto_redact() {
+        // auto_redact_sensitive = false 且全部本地引擎失败：必须判为失败，严禁落盘为 done
+        assert!(evaluate_local_ocr_failure(false, false, RedactionCheckState::Disabled).is_some());
+        assert!(evaluate_local_ocr_failure(true, false, RedactionCheckState::CheckFailed).is_some());
+        // 引擎成功运行（即使画面空白 0 文字）允许提交 done
+        assert!(evaluate_local_ocr_failure(false, true, RedactionCheckState::Disabled).is_none());
+        assert!(evaluate_local_ocr_failure(true, true, RedactionCheckState::CheckedClean).is_none());
+        assert!(evaluate_local_ocr_failure(true, true, RedactionCheckState::Redacted).is_none());
+        // 开启脱敏且脱敏检查失败必须拦截
+        assert!(evaluate_local_ocr_failure(true, true, RedactionCheckState::CheckFailed).is_some());
+
+        // 真实 DB 校验：标记 failed 后被全部导出/检索/压缩门禁拦截
+        let db = crate::storage::Db::open_in_memory().unwrap();
+        let fid = db
+            .with(|c| {
+                let app = repo::upsert_app(
+                    c,
+                    &repo::UpsertAppParams {
+                        exe_key: "code.exe",
+                        display_name: "VS Code",
+                        exe_path: None,
+                        icon_rel_path: None,
+                        dominant_color: None,
+                        default_stage: "flow",
+                    },
+                )?;
+                repo::insert_frame_with_ocr_status(
+                    c,
+                    &repo::InsertFrameParams {
+                        ts_ms: 1_700_000_000_000,
+                        session_id: None,
+                        app_id: app.id,
+                        title_id: None,
+                        rel_path: "2026-12-15/fail_case.webp",
+                        width: 1920,
+                        height: 1080,
+                        bytes: 50_000,
+                        dhash_hex: "00112233",
+                        ocr_text: "",
+                        ocr_blocks_json: None,
+                        redactions_json: None,
+                        kpm: 0,
+                        fts_extra: "VS Code",
+                    },
+                    "pending",
+                    None,
+                    false,
+                    "pending",
+                )
+            })
+            .unwrap();
+
+        let msg = evaluate_local_ocr_failure(false, false, RedactionCheckState::Disabled).unwrap();
+        let marked = db
+            .with(|c| repo::mark_frame_local_ocr_failed(c, fid, 1, msg))
+            .unwrap();
+        assert!(marked);
+        assert!(db.with(|c| repo::assert_frame_export_ready(c, fid)).is_err());
+        let snap = db
+            .with(|c| repo::load_frame_for_local_ocr(c, fid))
+            .unwrap()
+            .unwrap();
+        assert_eq!(snap.ocr_status, "failed");
+    }
+
+    #[test]
+    fn p1_3_batch_precondition_skips_frame_after_manual_reocr_updates_status_or_rev() {
+        let db = crate::storage::Db::open_in_memory().unwrap();
+        let fid = db
+            .with(|c| {
+                let app = repo::upsert_app(
+                    c,
+                    &repo::UpsertAppParams {
+                        exe_key: "code.exe",
+                        display_name: "VS Code",
+                        exe_path: None,
+                        icon_rel_path: None,
+                        dominant_color: None,
+                        default_stage: "flow",
+                    },
+                )?;
+                repo::insert_frame_with_ocr_status(
+                    c,
+                    &repo::InsertFrameParams {
+                        ts_ms: 1_700_000_000_000,
+                        session_id: None,
+                        app_id: app.id,
+                        title_id: None,
+                        rel_path: "2026-12-15/batch_race.webp",
+                        width: 1920,
+                        height: 1080,
+                        bytes: 40_000,
+                        dhash_hex: "aabbccdd",
+                        ocr_text: "",
+                        ocr_blocks_json: None,
+                        redactions_json: None,
+                        kpm: 0,
+                        fts_extra: "VS Code",
+                    },
+                    "pending",
+                    None,
+                    false,
+                    "pending",
+                )
+            })
+            .unwrap();
+
+        // 批处理队列在 rev=1 时预取到该帧
+        let batch_pre = LocalOcrPrecondition {
+            expected_file_rev: Some(1),
+            allow_done_or_legacy: false,
+            include_failed: false,
+        };
+        let snap_before = db
+            .with(|c| repo::load_frame_for_local_ocr(c, fid))
+            .unwrap()
+            .unwrap();
+        assert!(snapshot_matches_precondition(&snap_before, batch_pre));
+
+        // 排队期间用户手动完成了高精重识（状态变为 done，file_rev 推进至 2）
+        let committed = db
+            .with(|c| {
+                repo::commit_local_ocr_redaction_tx(
+                    c,
+                    fid,
+                    1,
+                    "2026-12-15/batch_race.webp",
+                    None,
+                    None,
+                    "Manual high quality OCR result",
+                    "paddle",
+                    Some(0.95),
+                    false,
+                    Some("[]"),
+                    None,
+                )
+            })
+            .unwrap();
+        assert!(committed.is_some());
+
+        // 轮到批处理拿锁复核时：无论检查 file_rev 还是 ocr_status，都必须直接跳过，绝不覆盖手动结果
+        let snap_after = db
+            .with(|c| repo::load_frame_for_local_ocr(c, fid))
+            .unwrap()
+            .unwrap();
+        assert_eq!(snap_after.ocr_status, "done");
+        assert_eq!(snap_after.file_rev, 2);
+        assert!(!snapshot_matches_precondition(&snap_after, batch_pre));
+
+        // 即使仅状态变 done 而 file_rev 未变（如手工单帧 update_frame_ocr），批量前置条件仍跳过
+        let mut done_same_rev = snap_before.clone();
+        done_same_rev.ocr_status = "done".into();
+        assert!(!snapshot_matches_precondition(&done_same_rev, batch_pre));
+    }
+
+    #[test]
+    fn p1_b_local_ocr_lifecycle_serializes_start_stop_wait_and_spawn_failure() {
+        use std::sync::mpsc;
+
+        // 1. 先 signal_stop 再启动：必须直接拒绝且 spawn_fn 一次也不调用
+        let rt_stopped = Arc::new(LocalOcrSchedulerRuntime::new());
+        rt_stopped.signal_stop();
+        let mut spawn_called = false;
+        let res = rt_stopped.try_launch_job(
+            "job-after-stop".into(),
+            "day".into(),
+            Some("2026-12-15".into()),
+            5,
+            5,
+            0,
+            |_, _| {
+                spawn_called = true;
+                Err(std::io::Error::other("should never run"))
+            },
+        );
+        assert!(res.is_err());
+        assert!(!spawn_called);
+        assert!(!rt_stopped.job.lock().running);
+        assert!(rt_stopped.job.lock().worker_handle.is_none());
+
+        // 2. 启动后与两阶段停机交错：确定性通道验证 worker 已被启动、重复启动被拒、wait_worker 必取消并完整 join
+        let rt = Arc::new(LocalOcrSchedulerRuntime::new());
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (allow_exit_tx, allow_exit_rx) = mpsc::channel::<()>();
+        let exited_cleanly = Arc::new(AtomicBool::new(false));
+        let exited_bg = Arc::clone(&exited_cleanly);
+        let rt_bg = Arc::clone(&rt);
+
+        let launched = rt
+            .try_launch_job(
+                "job-live".into(),
+                "day".into(),
+                Some("2026-12-15".into()),
+                3,
+                3,
+                0,
+                move |cancel, initial| {
+                    assert!(initial.running);
+                    std::thread::Builder::new().spawn(move || {
+                        let _ = entered_tx.send(());
+                        // 等取消信号到达
+                        while !cancel.load(Ordering::SeqCst) {
+                            std::thread::yield_now();
+                        }
+                        // 等测试放行退出，确定性验证 wait_worker 真在阻塞等待 join
+                        let _ = allow_exit_rx.recv();
+                        exited_bg.store(true, Ordering::SeqCst);
+                        rt_bg.finish_job("job-live");
+                    })
+                },
+            )
+            .unwrap();
+        assert!(launched.running);
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // 运行期间并发二次启动必须被拒绝，且不能覆盖已有 worker_handle
+        let dup = rt.try_launch_job(
+            "job-dup".into(),
+            "day".into(),
+            None,
+            1,
+            1,
+            0,
+            |_, _| Err(std::io::Error::other("must not spawn duplicate")),
+        );
+        assert!(dup.is_err());
+        assert!(rt.job.lock().worker_handle.is_some());
+
+        // 启动两阶段退出：signal_stop 置停机标志与 cancel，wait_worker 阻塞直至 worker 退出
+        rt.signal_stop();
+        let rt_wait = Arc::clone(&rt);
+        let wait_done = Arc::new(AtomicBool::new(false));
+        let wait_done_bg = Arc::clone(&wait_done);
+        let waiter = std::thread::spawn(move || {
+            rt_wait.wait_worker();
+            wait_done_bg.store(true, Ordering::SeqCst);
+        });
+        // 放行 worker 退出并等待 wait_worker 完成
+        allow_exit_tx.send(()).unwrap();
+        waiter.join().unwrap();
+
+        assert!(wait_done.load(Ordering::SeqCst));
+        assert!(exited_cleanly.load(Ordering::SeqCst), "wait_worker must join worker to completion");
+        assert!(!rt.job.lock().running);
+        assert!(rt.job.lock().worker_handle.is_none());
+
+        // wait_worker 返回后仍处于 stopping，不可再拉起新任务；reset_for_start 后恢复可启动
+        assert!(rt
+            .try_launch_job("job-still-stopped".into(), "all".into(), None, 1, 1, 0, |_, _| {
+                Err(std::io::Error::other("still stopped"))
+            })
+            .is_err());
+        rt.reset_for_start();
+
+        // 3. spawn 失败必须立即复位 running=false 且不阻塞后续重试（P2-3）
+        let fail_res = rt.try_launch_job(
+            "job-spawn-fail".into(),
+            "all".into(),
+            None,
+            2,
+            2,
+            0,
+            |_, _| Err(std::io::Error::other("os thread limit")),
+        );
+        assert!(fail_res.is_err());
+        assert!(!rt.job.lock().running);
+        assert!(rt.job.lock().worker_handle.is_none());
+
+        // 失败后立即可重新成功启动
+        let rt_retry = Arc::clone(&rt);
+        let ok_retry = rt
+            .try_launch_job("job-retry-ok".into(), "all".into(), None, 1, 1, 0, move |_, _| {
+                std::thread::Builder::new().spawn(move || {
+                    rt_retry.finish_job("job-retry-ok");
+                })
+            })
+            .unwrap();
+        assert!(ok_retry.running);
+        rt.wait_worker();
+        assert!(!rt.job.lock().running);
+    }
+
+    #[test]
+    fn p1_b_worker_owns_event_sequence_on_cancel_interleave_and_db_count_failure() {
+        use std::sync::mpsc;
+
+        let rt = Arc::new(LocalOcrSchedulerRuntime::new());
+        let events: Arc<Mutex<Vec<LocalOcrBackfillStatus>>> = Arc::new(Mutex::new(Vec::new()));
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (proceed_finish_tx, proceed_finish_rx) = mpsc::channel::<()>();
+
+        let rt_bg = Arc::clone(&rt);
+        let events_bg = Arc::clone(&events);
+        rt.try_launch_job(
+            "job-evt-seq".into(),
+            "day".into(),
+            Some("2026-12-15".into()),
+            4,
+            4,
+            0,
+            move |cancel, initial| {
+                std::thread::Builder::new().spawn(move || {
+                    if !cancel.load(Ordering::SeqCst) {
+                        events_bg.lock().push(initial);
+                    }
+                    let _ = entered_tx.send(());
+                    while !cancel.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    let _ = proceed_finish_rx.recv();
+                    // 模拟最终 DB 计数查询失败（None）：仍必须使用内存估计值 (2, 1) 发送 running=false 终态
+                    let terminal = rt_bg.build_terminal_status(None, (2, 1));
+                    events_bg.lock().push(terminal);
+                    rt_bg.finish_job("job-evt-seq");
+                })
+            },
+        )
+        .unwrap();
+
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // 模拟取消命令并发执行：先设置取消位并拿到一个当时仍为 running=true 的快照，
+        // 随后 worker 广播终态 running=false 并退出；由于取消命令不广播进度事件，
+        // 事件总线最后一个事件严格保持 running=false，不会被旧快照覆盖（P1-B）。
+        let cancel_day = rt.cancel_current();
+        assert_eq!(cancel_day.as_deref(), Some("2026-12-15"));
+        let stale_cancel_snapshot = status_from_job(&rt.job.lock(), 4, 0);
+        assert!(stale_cancel_snapshot.running);
+
+        proceed_finish_tx.send(()).unwrap();
+        rt.wait_worker();
+
+        let emitted = events.lock().clone();
+        assert_eq!(emitted.len(), 2, "must emit exactly [initial(running=true), terminal(running=false)]");
+        assert!(emitted[0].running);
+        assert!(!emitted[1].running);
+        assert_eq!(emitted[1].active_frame_id, None);
+        assert_eq!(emitted[1].pending_count, 2, "must fall back to in-memory pending count when DB count fails");
+        assert_eq!(emitted[1].failed_count, 1, "must fall back to in-memory failed count when DB count fails");
     }
 }

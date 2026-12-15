@@ -421,20 +421,43 @@ impl CaptureWorker {
             return false;
         }
 
-        // 5. 256-bit dHash 帧差去重（阈值随设置即时生效，关闭时每帧都存）
+        // 5. 256-bit dHash 帧差去重（阈值随设置即时生效，关闭时每帧都存；仅在真正落盘入库成功后推进基线）
         self.deduper
             .set_threshold(dedupe::dedupe_threshold_for(&cfg.dedupe_sensitivity));
-        let Some(hash) = self.deduper.accept_if_changed(&image) else {
+        let Some(candidate_fp) = self.deduper.evaluate(&image) else {
             return false;
         };
-        let dhash_hex = dedupe::dhash_to_hex(&hash);
+        let dhash_hex = dedupe::dhash_to_hex(&candidate_fp.hash);
 
-        // 6. 本地快速 OCR（按本地降级链，绝不阻塞主计时线程）+ 落盘前敏感凭证局部像素涂黑
+        // 6. 方案 Y：默认延迟 OCR 模式（`capture_ocr_mode != "realtime"`）跳过抓帧同步 OCR，
+        // 0 后台 RapidOCR-json.exe 常驻内存；该帧标为 `ocr_status = 'pending'`、`redactions_json = NULL`，
+        // 严格禁止流向云端/AI/MCP/导出/压缩，直至用户按需或空闲补识完成本地 OCR + 敏感像素涂黑。
+        let is_deferred_mode = !cfg.capture_ocr_mode.trim().eq_ignore_ascii_case("realtime");
         let used_auto_redact = cfg.auto_redact_sensitive;
-        let local_ocr =
-            ocr_pipeline::run_local_capture_ocr(app, &mut image, used_auto_redact);
-        finalize_captured_frame_after_local_ocr(
-            used_auto_redact,
+        let (local_ocr, frame_ocr_status) = if is_deferred_mode {
+            (
+                ocr_pipeline::LocalCaptureOcr {
+                    text: String::new(),
+                    engine_id: "pending".into(),
+                    confidence: None,
+                    degraded: false,
+                    ocr_succeeded: false,
+                    redactions_json: None,
+                    redaction_state: ocr_pipeline::RedactionCheckState::Disabled,
+                },
+                "pending",
+            )
+        } else {
+            let res = ocr_pipeline::run_local_capture_ocr(app, &mut image, used_auto_redact);
+            let status = if res.ocr_succeeded { "done" } else { "failed" };
+            (res, status)
+        };
+        let committed = finalize_captured_frame_after_local_ocr(
+            if is_deferred_mode {
+                false
+            } else {
+                used_auto_redact
+            },
             local_ocr.redaction_state,
             || {
                 // 7. 图像编码：单应用目标体积优先；关闭目标大小时按所选格式（WebP/JPEG/PNG）保存原图
@@ -481,13 +504,22 @@ impl CaptureWorker {
                             return None;
                         }
                         let latest_cfg = st.screen_record_settings();
+                        let latest_is_deferred = !latest_cfg
+                            .capture_ocr_mode
+                            .trim()
+                            .eq_ignore_ascii_case("realtime");
+                        // 若抓帧中途用户从延迟模式切回实时模式，丢弃当前未脱敏延迟帧，绝不越过实时脱敏策略落盘
+                        if is_deferred_mode && !latest_is_deferred {
+                            return None;
+                        }
                         if !latest_cfg.enabled
                             || !latest_cfg.capture_enabled
                             || crate::screen_record::is_capture_paused_now()
-                            || !redaction_policy_still_satisfied(
-                                latest_cfg.auto_redact_sensitive,
-                                used_auto_redact,
-                            )
+                            || (!is_deferred_mode
+                                && !redaction_policy_still_satisfied(
+                                    latest_cfg.auto_redact_sensitive,
+                                    used_auto_redact,
+                                ))
                         {
                             return None;
                         }
@@ -508,7 +540,7 @@ impl CaptureWorker {
                     },
                     |abs_path| write_frame_file_atomic_new(abs_path, &encoded_bytes),
                     |c, rel_path| {
-                        let fid = repo::insert_frame_with_ocr(
+                        let fid = repo::insert_frame_with_ocr_status(
                             c,
                             &InsertFrameParams {
                                 ts_ms: captured_ts_ms,
@@ -529,6 +561,7 @@ impl CaptureWorker {
                             &local_ocr.engine_id,
                             local_ocr.confidence,
                             local_ocr.degraded,
+                            frame_ocr_status,
                         )?;
                         crate::screen_record::invalidate_frame_bytes_cache();
                         Ok(fid)
@@ -536,6 +569,10 @@ impl CaptureWorker {
                 )
             },
             |frame_id| {
+                // 延迟 OCR 帧或本地 OCR 失败帧尚未完成本地识别与脱敏，严禁投递云端 OCR 升级队列
+                if is_deferred_mode || frame_ocr_status != "done" {
+                    return;
+                }
                 // 8. 已完成本地脱敏落盘后，按用户策略投递后台单并发限速大模型 OCR 队列异步升级
                 let is_key_frame = self.last_app_id != Some(job.app_row.id)
                     || self
@@ -552,7 +589,11 @@ impl CaptureWorker {
                     is_key_frame,
                 );
             },
-        )
+        );
+        if committed {
+            self.deduper.commit(candidate_fp);
+        }
+        committed
     }
 }
 
@@ -624,9 +665,10 @@ pub(crate) fn resolve_authorized_replay_frame_paths(
             let mut stmt = tx.prepare(
                 "SELECT f.rel_path
                  FROM sr_frames f
-                 LEFT JOIN sr_apps a ON a.id = f.app_id
+                 JOIN sr_apps a ON a.id = f.app_id
                  WHERE f.rel_path = ?1
-                   AND COALESCE(a.privacy_mode, 'capture') = 'capture'
+                   AND a.privacy_mode = 'capture'
+                   AND COALESCE(f.ocr_status, 'legacy') IN ('done', 'legacy')
                  LIMIT 1",
             )?;
             let mut out = Vec::with_capacity(rel_paths.len());

@@ -17,7 +17,7 @@ pub mod table;
 pub mod xlsx;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use image::RgbaImage;
@@ -39,6 +39,9 @@ const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 pub struct OcrService {
     rapid: Mutex<Option<RapidEngine>>,
     paddle: Mutex<Option<RapidEngine>>,
+    rapid_pid: AtomicU32,
+    paddle_pid: AtomicU32,
+    active_requests: AtomicUsize,
     paddle_download: Mutex<paddle::DownloadStatus>,
     last_used: Mutex<Option<Instant>>,
     failures: AtomicU32,
@@ -46,6 +49,16 @@ pub struct OcrService {
     reaper: AtomicBool,
     jobs: Mutex<HashMap<String, OcrJob>>,
     current: Mutex<Option<String>>,
+}
+
+/// 供内存诊断面板非阻塞读取的本地 OCR 子进程快照。
+#[derive(Clone, Debug)]
+pub struct OcrEngineDiag {
+    pub kind: &'static str,
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub idle_secs: Option<u64>,
+    pub auto_release_secs: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -99,12 +112,43 @@ pub struct EngineStatus {
 
 impl OcrService {
     pub fn shutdown(&self) {
+        self.rapid_pid.store(0, Ordering::SeqCst);
+        self.paddle_pid.store(0, Ordering::SeqCst);
         for slot in [&self.rapid, &self.paddle] {
             if let Some(mut engine) = slot.lock().take() {
                 engine.kill();
             }
         }
     }
+}
+
+/// 非阻塞读取本地 OCR 引擎存活与 PID 快照，避免设置页被长耗时 OCR 识别锁阻塞。
+pub fn engine_diagnostics(app: &AppHandle) -> Vec<OcrEngineDiag> {
+    let st = state(app);
+    let timeout_secs = u64::from(st.with_settings(|s| s.ocr.idle_timeout_minutes)) * 60;
+    let idle_secs = st
+        .ocr
+        .last_used
+        .try_lock()
+        .and_then(|g| g.map(|t| t.elapsed().as_secs()));
+    let r_pid = st.ocr.rapid_pid.load(Ordering::Acquire);
+    let p_pid = st.ocr.paddle_pid.load(Ordering::Acquire);
+    vec![
+        OcrEngineDiag {
+            kind: "rapid",
+            running: r_pid != 0,
+            pid: (r_pid != 0).then_some(r_pid),
+            idle_secs: (r_pid != 0).then_some(idle_secs).flatten(),
+            auto_release_secs: timeout_secs,
+        },
+        OcrEngineDiag {
+            kind: "paddle",
+            running: p_pid != 0,
+            pid: (p_pid != 0).then_some(p_pid),
+            idle_secs: (p_pid != 0).then_some(idle_secs).flatten(),
+            auto_release_secs: timeout_secs,
+        },
+    ]
 }
 
 pub fn status(app: &AppHandle) -> EngineStatus {
@@ -160,14 +204,56 @@ fn ensure_reaper(app: &AppHandle) {
             .lock()
             .is_some_and(|t| t.elapsed() > Duration::from_secs(u64::from(minutes) * 60));
         if idle {
-            for slot in [&st.ocr.rapid, &st.ocr.paddle] {
-                if let Some(mut engine) = slot.lock().take() {
-                    engine.kill();
-                    tracing::info!("识字引擎空闲超时，已回收");
+            let _ = release_idle_engines(&app);
+        }
+    });
+}
+
+/// 在确认无活跃/排队中的 OCR 请求时，将本地常驻引擎从锁内取出并在锁外释放（kill + wait）。
+/// 若当前有交互式或批量识别正在使用本地引擎，则跳过不打断并返回 `false`。
+pub fn release_idle_engines(app: &AppHandle) -> bool {
+    let st = state(app);
+    if st.ocr.active_requests.load(Ordering::Acquire) > 0 {
+        return false;
+    }
+    let mut to_kill: Vec<RapidEngine> = Vec::new();
+    for (slot, pid_atom) in [
+        (&st.ocr.rapid, &st.ocr.rapid_pid),
+        (&st.ocr.paddle, &st.ocr.paddle_pid),
+    ] {
+        // 仅在无等待者且仍无活跃请求时 try_lock 取出，避免阻塞在长耗时识别锁上
+        if let Some(mut guard) = slot.try_lock() {
+            if st.ocr.active_requests.load(Ordering::Acquire) == 0 {
+                if let Some(engine) = guard.take() {
+                    pid_atom.store(0, Ordering::Release);
+                    to_kill.push(engine);
                 }
             }
         }
-    });
+    }
+    let released = !to_kill.is_empty();
+    for mut engine in to_kill {
+        engine.kill();
+    }
+    if released {
+        tracing::info!("已释放空闲本地识字引擎进程");
+    }
+    released
+}
+
+struct ActiveOcrGuard<'a>(&'a AtomicUsize);
+
+impl<'a> ActiveOcrGuard<'a> {
+    fn enter(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(counter)
+    }
+}
+
+impl Drop for ActiveOcrGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -178,14 +264,17 @@ enum Engine {
 
 fn run_engine(app: &AppHandle, kind: Engine, image: &RgbaImage) -> AppResult<Vec<OcrBlock>> {
     let st = state(app);
-    let (slot, failures, dir) = match kind {
+    let _active = ActiveOcrGuard::enter(&st.ocr.active_requests);
+    let (slot, pid_atom, failures, dir) = match kind {
         Engine::Rapid => (
             &st.ocr.rapid,
+            &st.ocr.rapid_pid,
             &st.ocr.failures,
             rapid::engine_dir(&st.paths).ok_or_else(|| AppError::msg("没有找到 RapidOCR 引擎"))?,
         ),
         Engine::Paddle => (
             &st.ocr.paddle,
+            &st.ocr.paddle_pid,
             &st.ocr.paddle_failures,
             paddle::engine_dir(&st.paths)
                 .ok_or_else(|| AppError::msg("还没有下载 PaddleOCR 引擎"))?,
@@ -199,6 +288,7 @@ fn run_engine(app: &AppHandle, kind: Engine, image: &RgbaImage) -> AppResult<Vec
     let mut guard = slot.lock();
     if guard.as_mut().is_some_and(|e| !e.alive()) {
         tracing::warn!("识字引擎进程已退出，重新启动");
+        pid_atom.store(0, Ordering::Release);
         *guard = None;
     }
     if guard.is_none() {
@@ -209,13 +299,17 @@ fn run_engine(app: &AppHandle, kind: Engine, image: &RgbaImage) -> AppResult<Vec
         };
         match spawned {
             Ok(engine) => {
+                let child_pid = engine.pid();
+                pid_atom.store(child_pid, Ordering::Release);
                 tracing::info!(
+                    pid = child_pid,
                     elapsed_ms = started.elapsed().as_millis() as u64,
                     "识字引擎已启动"
                 );
                 *guard = Some(engine);
             }
             Err(err) => {
+                pid_atom.store(0, Ordering::Release);
                 failures.fetch_add(1, Ordering::SeqCst);
                 return Err(err);
             }
@@ -231,6 +325,7 @@ fn run_engine(app: &AppHandle, kind: Engine, image: &RgbaImage) -> AppResult<Vec
         }
         Err(err) => {
             // 超时或协议错乱：杀掉，下次请求自动重启
+            pid_atom.store(0, Ordering::Release);
             if let Some(mut e) = guard.take() {
                 e.kill();
             }

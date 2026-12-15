@@ -138,6 +138,10 @@ pub struct ScreenRecordSettings {
     pub ocr_custom_model: String,
     /// 后台云端大模型 OCR 升级策略：`background_slow`（默认：本地快扫+后台限速补全）| `smart_low_conf` | `manual` | `local_only`
     pub ocr_upgrade_mode: String,
+    /// 抓帧 OCR 模式（方案 Y）：
+    /// - `"deferred"`（默认）：抓帧时仅轻量去重落盘，0 后台 OCR 常驻内存；搜索或点「空闲补识」时按需识别+涂黑并立即释放引擎
+    /// - `"realtime"`：抓帧同步执行本地 OCR 与敏感像素涂黑（旧实时模式）
+    pub capture_ocr_mode: String,
     /// OCR 失败/离线/限流时是否自动按降级链回退
     pub ocr_auto_fallback: bool,
     /// OCR 有序后备降级链（默认 `["paddle", "rapid", "system"]`）
@@ -204,6 +208,7 @@ impl Default for ScreenRecordSettings {
             ocr_siliconflow_model: String::new(),
             ocr_custom_model: String::new(),
             ocr_upgrade_mode: "local_only".into(),
+            capture_ocr_mode: "deferred".into(),
             ocr_auto_fallback: true,
             ocr_fallback_chain: vec!["paddle".into(), "rapid".into(), "system".into()],
             ocr_confidence_threshold: 0.78,
@@ -1845,6 +1850,8 @@ pub struct ClipboardSettings {
     pub panel_over_dock: bool,
     /// 面板弹出 / 收起的动画
     pub panel_animation: bool,
+    /// 剪贴板面板内存策略：`idle_5m`（默认，空闲 5 分钟后自动释放）| `release_on_close`（关闭后立即释放）| `keep_alive`（始终常驻）
+    pub panel_memory_mode: String,
     /// 按住 Shift 的悬浮预览多大：small | medium | large
     pub peek_size: String,
     /// 卡片条滚轮的手感：smooth = 带惯性、跟手的新手感 | classic = 原来那种
@@ -1965,6 +1972,7 @@ impl Default for ClipboardSettings {
             panel_docked: false,
             panel_over_dock: false,
             panel_animation: true,
+            panel_memory_mode: "idle_5m".into(),
             peek_size: "medium".into(),
             scroll_feel: "smooth".into(),
             single_click_paste: false,
@@ -1987,11 +1995,35 @@ impl Default for ClipboardSettings {
     }
 }
 
+/// 解析 `settings.json` 文本并兼容旧版配置迁移：
+/// 历史版本不存在 `screenRecord.captureOcrMode` 且默认承诺「落盘前本地敏感涂黑」，
+/// 升级时若原配置已有 `screenRecord` 段落、缺失 `captureOcrMode` 且 `autoRedactSensitive` 未关闭，
+/// 则保守延续 `"realtime"`，不悄悄弱化老用户的落盘前涂黑语义（P0-1）；全新安装仍默认 `"deferred"`。
+pub(crate) fn parse_settings_str(text: &str) -> Result<Settings, serde_json::Error> {
+    let raw: Value = serde_json::from_str(text)?;
+    let legacy_preserve_realtime = raw
+        .as_object()
+        .and_then(|root| root.get("screenRecord"))
+        .and_then(Value::as_object)
+        .is_some_and(|sr| {
+            !sr.contains_key("captureOcrMode")
+                && sr
+                    .get("autoRedactSensitive")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true)
+        });
+    let mut settings: Settings = serde_json::from_value(raw)?;
+    if legacy_preserve_realtime {
+        settings.screen_record.capture_ocr_mode = "realtime".into();
+    }
+    Ok(settings)
+}
+
 impl Settings {
     /// 读配置。任何失败都退回默认值并尽量重写文件，绝不让应用起不来。
     pub fn load(path: &Path) -> Self {
         let parsed = std::fs::read_to_string(path).ok().and_then(|text| {
-            match serde_json::from_str::<Settings>(&text) {
+            match parse_settings_str(&text) {
                 Ok(settings) => Some(settings),
                 Err(err) => {
                     tracing::warn!("settings.json 解析失败，使用默认值：{err}");
@@ -2403,6 +2435,12 @@ impl Settings {
         ) {
             sr.ocr_upgrade_mode = "local_only".into();
         }
+        let capture_ocr_norm = sr.capture_ocr_mode.trim().to_ascii_lowercase();
+        if matches!(capture_ocr_norm.as_str(), "deferred" | "realtime") {
+            sr.capture_ocr_mode = capture_ocr_norm;
+        } else {
+            sr.capture_ocr_mode = "deferred".into();
+        }
         self
     }
 }
@@ -2805,5 +2843,36 @@ mod tests {
         let mut s_hi = Settings::default();
         s_hi.screen_record.capture_interval_secs = 999;
         assert_eq!(s_hi.sanitized().screen_record.capture_interval_secs, 300);
+    }
+
+    #[test]
+    fn p0_1_legacy_settings_preserve_realtime_while_fresh_install_defaults_deferred() {
+        // 全新安装默认采用延迟补识（方案 Y）
+        assert_eq!(Settings::default().sanitized().screen_record.capture_ocr_mode, "deferred");
+
+        // 历史配置已有 screenRecord 且缺失 captureOcrMode、autoRedactSensitive=true（或省略默认 true）→ 必须延续 realtime，不弱化落盘前脱敏承诺
+        let legacy_explicit = r#"{"screenRecord":{"captureEnabled":true,"autoRedactSensitive":true}}"#;
+        let parsed = parse_settings_str(legacy_explicit).unwrap().sanitized();
+        assert_eq!(parsed.screen_record.capture_ocr_mode, "realtime");
+
+        let legacy_implicit = r#"{"screenRecord":{"captureEnabled":true}}"#;
+        let parsed_implicit = parse_settings_str(legacy_implicit).unwrap().sanitized();
+        assert_eq!(parsed_implicit.screen_record.capture_ocr_mode, "realtime");
+
+        // 用户显式选择 deferred 时必须尊重
+        let explicit_deferred =
+            r#"{"screenRecord":{"captureEnabled":true,"autoRedactSensitive":true,"captureOcrMode":"deferred"}}"#;
+        let parsed_def = parse_settings_str(explicit_deferred).unwrap().sanitized();
+        assert_eq!(parsed_def.screen_record.capture_ocr_mode, "deferred");
+
+        // 老配置已显式关闭 autoRedactSensitive 时可直接采用 deferred
+        let redact_off = r#"{"screenRecord":{"captureEnabled":true,"autoRedactSensitive":false}}"#;
+        let parsed_off = parse_settings_str(redact_off).unwrap().sanitized();
+        assert_eq!(parsed_off.screen_record.capture_ocr_mode, "deferred");
+
+        // 极老配置尚无 screenRecord 段落时按全新默认走 deferred
+        let no_sr = r#"{}"#;
+        let parsed_no_sr = parse_settings_str(no_sr).unwrap().sanitized();
+        assert_eq!(parsed_no_sr.screen_record.capture_ocr_mode, "deferred");
     }
 }

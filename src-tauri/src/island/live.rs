@@ -8,7 +8,7 @@
 //! - 设备：WinRT `DeviceWatcher` 订阅蓝牙经典 + 低功耗连接/断开事件（0 闲置 `FindAllAsync` 轮询），仅变化时 diff 并读电量；
 //! - 系统遥测：基于 `Condvar` 阻塞等待，未展开系统/双卡面板时 0 次唤醒、0% CPU。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
@@ -96,6 +96,21 @@ static KEEP_AWAKE: AtomicBool = AtomicBool::new(false);
 static MEDIA: Mutex<Option<MediaSnapshot>> = Mutex::new(None);
 static MEDIA_ART: Mutex<Option<String>> = Mutex::new(None);
 static LAST_VOLUME: Mutex<VolumePayload> = Mutex::new(VolumePayload { level: 0.5, muted: false });
+/// 最近一次由灵动岛 WASAPI 采集到的系统主输出峰值（带单调时间戳与采样端点代次），供时脉传感器在 500ms 内直接复用（B3 / P2-2）
+static LAST_OUTPUT_PEAK: Mutex<Option<(std::time::Instant, u64, f32)>> = Mutex::new(None);
+/// 默认音频输出/输入设备切换代次（由 Core Audio `IMMNotificationClient::OnDefaultDeviceChanged` 递增），
+/// 供时脉传感器立刻感知耳机/麦克风热切换并重绑 `IAudioMeterInformation`（B3）。
+static DEFAULT_AUDIO_DEVICE_GEN: AtomicU64 = AtomicU64::new(0);
+
+pub fn recent_output_audio_peak(max_age: Duration) -> Option<f32> {
+    let cur_gen = default_audio_device_gen();
+    let (at, peak_gen, peak) = (*LAST_OUTPUT_PEAK.lock())?;
+    (peak_gen == cur_gen && at.elapsed() <= max_age && peak.is_finite()).then_some(peak)
+}
+
+pub fn default_audio_device_gen() -> u64 {
+    DEFAULT_AUDIO_DEVICE_GEN.load(Ordering::Acquire)
+}
 
 /// 基于单调序号 + Condvar 的无漏唤醒信号：线程检查状态前先 `snapshot()`，检查后调用 `wait*`，从根本上消除丢信号竞态。
 struct WakeSignal {
@@ -807,7 +822,11 @@ mod imp {
             role: ERole,
             _id: &PCWSTR,
         ) -> windows::core::Result<()> {
+            if role == eConsole {
+                super::DEFAULT_AUDIO_DEVICE_GEN.fetch_add(1, Ordering::Release);
+            }
             if flow == eRender && role == eConsole {
+                *super::LAST_OUTPUT_PEAK.lock() = None;
                 AUDIO_REBIND.store(true, Ordering::Release);
                 AUDIO_WAKE.notify();
             }
@@ -859,11 +878,13 @@ mod imp {
     struct BoundAudio {
         pair: AudioPair,
         callback: IAudioEndpointVolumeCallback,
+        device_gen: u64,
     }
 
     impl BoundAudio {
         fn bind(
             pair: AudioPair,
+            device_gen: u64,
             app: &AppHandle,
             last_vol: &Arc<Mutex<Option<(i32, bool)>>>,
         ) -> windows::core::Result<Self> {
@@ -882,7 +903,7 @@ mod imp {
             unsafe {
                 pair.volume.RegisterControlChangeNotify(&callback)?;
             }
-            Ok(Self { pair, callback })
+            Ok(Self { pair, callback, device_gen })
         }
     }
 
@@ -925,12 +946,13 @@ mod imp {
                 bound = None;
             }
             if bound.is_none() {
+                let bind_gen = super::default_audio_device_gen();
                 let pair = enum_guard
                     .as_ref()
                     .and_then(|g| g.open_default_pair().ok())
                     .or_else(|| open_audio().ok());
                 if let Some(p) = pair {
-                    bound = BoundAudio::bind(p, &app, &last_vol).ok();
+                    bound = BoundAudio::bind(p, bind_gen, &app, &last_vol).ok();
                 }
             }
             if bound.is_none() {
@@ -943,6 +965,10 @@ mod imp {
                     // SAFETY: 只读查询当前峰值
                     match unsafe { b.pair.meter.GetPeakValue() } {
                         Ok(peak) => {
+                            if peak.is_finite() {
+                                *super::LAST_OUTPUT_PEAK.lock() =
+                                    Some((std::time::Instant::now(), b.device_gen, peak));
+                            }
                             if peak < 0.008 {
                                 if !was_silent {
                                     was_silent = true;
@@ -1562,5 +1588,27 @@ mod imp {
 
     pub fn set_mic_mute(_muted: bool) -> AppResult<bool> {
         Err(AppError::msg("这个平台暂不支持麦克风静音控制"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p2_2_recent_output_audio_peak_rejects_stale_device_generation() {
+        let gen0 = default_audio_device_gen();
+        *LAST_OUTPUT_PEAK.lock() = Some((std::time::Instant::now(), gen0, 0.42));
+        assert_eq!(recent_output_audio_peak(Duration::from_secs(1)), Some(0.42));
+
+        // 默认播放设备热切换推进代次后，即使缓存时间戳仍在 500ms 内也必须立刻拒绝旧设备峰值
+        DEFAULT_AUDIO_DEVICE_GEN.fetch_add(1, Ordering::Release);
+        assert_eq!(recent_output_audio_peak(Duration::from_secs(1)), None);
+
+        // 新设备代次写入的新峰值恢复可读
+        let gen1 = default_audio_device_gen();
+        *LAST_OUTPUT_PEAK.lock() = Some((std::time::Instant::now(), gen1, 0.75));
+        assert_eq!(recent_output_audio_peak(Duration::from_secs(1)), Some(0.75));
+        *LAST_OUTPUT_PEAK.lock() = None;
     }
 }

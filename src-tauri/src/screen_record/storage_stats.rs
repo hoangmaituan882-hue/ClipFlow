@@ -36,6 +36,12 @@ pub(crate) fn lock_maintenance() -> parking_lot::MutexGuard<'static, ()> {
     MAINT_LOCK.lock()
 }
 
+pub(crate) fn lock_maintenance_cancellable(
+    cancel: &AtomicBool,
+) -> Option<parking_lot::MutexGuard<'static, ()>> {
+    acquire_maint_lock_cancellable(&MAINT_LOCK, cancel)
+}
+
 const PENDING_UNLINK_PREFIX: &str = "sr:pending_unlink:";
 
 /// 在当前 SQLite 事务内登记待删除的磁盘文件路径（DB 提交后若进程崩溃或文件被短暂占用，重启/下次维护自动回收，B6）。
@@ -1058,10 +1064,11 @@ fn compress_frame_in_db(
             let tx = c.unchecked_transaction()?;
             let changed = tx.execute(
                 "UPDATE sr_frames
-                 SET rel_path = ?1, bytes = ?2, compressed = 1
+                 SET rel_path = ?1, bytes = ?2, compressed = 1, file_rev = COALESCE(file_rev, 1) + 1
                  WHERE id = ?3
                    AND rel_path = ?4
                    AND COALESCE(compressed, 0) = 0
+                   AND COALESCE(ocr_status, 'legacy') NOT IN ('pending', 'failed')
                    AND (?5 = 0 OR COALESCE(starred, 0) = 0)",
                 params![new_rel, new_bytes, id, expected_rel, keep_starred_flag],
             )?;
@@ -1101,6 +1108,7 @@ fn compress_frame_in_db(
                 "UPDATE sr_frames SET compressed = 1, bytes = ?1
                  WHERE id = ?2
                    AND rel_path = ?3
+                   AND COALESCE(ocr_status, 'legacy') NOT IN ('pending', 'failed')
                    AND (?4 = 0 OR COALESCE(starred, 0) = 0)",
                 params![actual_old_bytes.max(0), id, expected_rel, keep_starred_flag],
             )?;
@@ -1178,7 +1186,7 @@ fn migrate_frame_in_db(
     let tx_res: AppResult<Option<String>> = db.with(|c| {
         let tx = c.unchecked_transaction()?;
         let changed = tx.execute(
-            "UPDATE sr_frames SET rel_path = ?1 WHERE id = ?2 AND rel_path = ?3",
+            "UPDATE sr_frames SET rel_path = ?1, file_rev = COALESCE(file_rev, 1) + 1 WHERE id = ?2 AND rel_path = ?3",
             params![new_stored, id, old_rel],
         )?;
         if changed == 0 {
@@ -1325,7 +1333,12 @@ pub(crate) fn select_maintenance_candidates_batched_cancellable(
             return Ok((to_expire, to_compress, true));
         }
         let fetched: Vec<(i64, String)> = db.with(|c| {
-            let mut stmt = c.prepare("SELECT rel_path FROM sr_frames WHERE id = ?1")?;
+            let mut stmt = c.prepare(
+                "SELECT rel_path
+                 FROM sr_frames
+                 WHERE id = ?1
+                   AND COALESCE(ocr_status, 'legacy') NOT IN ('pending', 'failed')",
+            )?;
             let mut out = Vec::with_capacity(chunk.len());
             for &id in chunk {
                 if let Some(rel) = stmt

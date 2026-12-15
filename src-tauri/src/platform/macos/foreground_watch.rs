@@ -47,3 +47,8 @@ pub fn watch_foreground_changes(callback: ForegroundCallback) -> Option<Foregrou
         join: Some(join),
     })
 }
+
+/// macOS 暂由屏幕时间内部定频驱动，返回 `None` 优雅退回固定轮询。
+pub fn watch_foreground_and_title(_callback: ForegroundCallback) -> Option<ForegroundWatchGuard> {
+    None
+}

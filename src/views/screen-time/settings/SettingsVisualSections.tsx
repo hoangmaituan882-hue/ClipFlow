@@ -581,7 +581,31 @@ export function RecordingSettingsSection({
       <div className="sts-group-block">
         <h2 className="sts-group-title">{isZh ? '后台运行与存储' : 'Background & Storage'}</h2>
         <div className="sts-card">
-          <div className="sts-row">
+          <div className={`sts-row${!sr.enabled ? ' is-dim' : ''}`}>
+            <div className="sts-row__txt">
+              <strong>{isZh ? '抓帧 OCR 模式' : 'Capture OCR Mode'}</strong>
+              <span>
+                {isZh
+                  ? '延迟按需（默认）：抓帧不拉起常驻 RapidOCR（省 ~470 MB 内存），搜图或点「空闲补识」时本地识别+脱敏并立即释放引擎；未补识帧严禁上传云端/AI/MCP'
+                  : 'Deferred (recommended): skips background RapidOCR (~470 MB saved); runs local OCR + redaction on search or idle backfill and immediately releases the engine. Pending frames never leave this device.'}
+              </span>
+            </div>
+            <div className="sts-row__ctrl">
+              <Segmented
+                value={sr.captureOcrMode === 'realtime' ? 'realtime' : 'deferred'}
+                options={[
+                  { value: 'deferred', label: isZh ? '延迟按需（省内存）' : 'Deferred' },
+                  { value: 'realtime', label: isZh ? '实时抓帧识别' : 'Realtime' },
+                ]}
+                onChange={(v) =>
+                  onMutate((d) => {
+                    d.screenRecord.captureOcrMode = v;
+                  })
+                }
+              />
+            </div>
+          </div>
+          <div className="sts-row" style={{ borderTop: '0.5px solid var(--sts-line)' }}>
             <div className="sts-row__txt">
               <strong>{isZh ? '统计应用使用时长' : 'Track App Usage Time'}</strong>
               <span>{isZh ? '在后台记录前台应用与窗口时长，仅保存于本机数据库' : 'Record foreground app and window duration locally'}</span>
@@ -1023,9 +1047,13 @@ export function PrivacySettingsSection({
               <Sparkles size={12} />
               <span>
                 {sr.autoRedactSensitive
-                  ? isZh
-                    ? '密钥与卡号：落盘前本地涂黑'
-                    : 'Secrets: redacted locally'
+                  ? sr.captureOcrMode === 'realtime'
+                    ? isZh
+                      ? '密钥与卡号：落盘前本地涂黑'
+                      : 'Secrets: redacted before disk write'
+                    : isZh
+                      ? '密钥与卡号：按需补识时本地涂黑（补识前禁外发）'
+                      : 'Secrets: redacted on local OCR (blocked from export until done)'
                   : isZh
                     ? '敏感涂黑：已关闭'
                     : 'Redaction: off'}
@@ -1114,9 +1142,13 @@ export function PrivacySettingsSection({
             <div className="sts-row__txt">
               <strong>{isZh ? '敏感信息自动涂黑' : 'Auto-Redact Sensitive Regions'}</strong>
               <span>
-                {isZh
-                  ? '截帧保存前在本地遮挡 API 密钥、私钥与银行卡号区域；若本地识别检查失败则自动跳过该帧，不落盘也不外发'
-                  : 'Mask API keys, private keys and card numbers locally before disk write; frames that fail local redaction checks are skipped'}
+                {sr.captureOcrMode === 'realtime'
+                  ? isZh
+                    ? '实时模式下，截帧保存前在本地遮挡 API 密钥、私钥与银行卡号区域；若本地识别检查失败则自动跳过该帧，不落盘也不外发'
+                    : 'In realtime mode, mask API keys, private keys and card numbers locally before disk write; frames that fail local redaction checks are skipped'
+                  : isZh
+                    ? '延迟补识模式下，待识别原图仅保存在本机磁盘并严格禁止流向云端 OCR、AI、MCP、导出与压缩；在按需/空闲补识完成本地脱敏涂黑后才放行'
+                    : 'In deferred mode, pending frames stay strictly local on disk and are blocked from cloud OCR, AI, MCP, export and compression until on-demand local OCR & redaction succeeds'}
               </span>
             </div>
             <div className="sts-row__ctrl">

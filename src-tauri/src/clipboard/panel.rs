@@ -5,8 +5,8 @@
 //! 粘贴流程：面板打开**之前**记下前台窗口 → 用户选中 → 写剪贴板（不进历史，
 //! 让该条冒泡）→ 藏面板 → 焦点还给记下的窗口 → 等焦点稳定 → 模拟 Ctrl+V。
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -56,10 +56,126 @@ pub fn shown_rect() -> Option<PhysicalRect> {
 }
 /// 这次是滑进来的：（停下的位置，屏幕底边下面的起点）。收起时照原路滑回去
 static SLID: Mutex<Option<(PhysicalRect, PhysicalRect)>> = Mutex::new(None);
-/// 每显示一次加一，滑出动画结束时用来判断中途有没有又被叫出来
+/// 每显示一次或准备打开时加一，滑出动画与空闲释放定时器靠它判重
 static SHOW_GEN: AtomicU64 = AtomicU64::new(0);
+/// 面板销毁进行中标志 + 销毁期间收到 Alt+V 重开请求队列标志
+static DESTROYING: AtomicBool = AtomicBool::new(false);
+static REOPEN_AFTER_DESTROY: AtomicBool = AtomicBool::new(false);
+/// 计划自动销毁的截止时间（供内存诊断面板展示倒计时）
+static RELEASE_DEADLINE: Mutex<Option<Instant>> = Mutex::new(None);
 const SLIDE_IN_MS: u32 = 280;
 const SLIDE_OUT_MS: u32 = 200;
+const IDLE_RELEASE_SECS: u64 = 300;
+const CLOSE_RELEASE_GRACE_MS: u64 = 450;
+
+pub fn release_left_secs() -> Option<u64> {
+    let deadline = (*RELEASE_DEADLINE.lock())?;
+    Some(deadline.saturating_duration_since(Instant::now()).as_secs())
+}
+
+fn normalized_memory_mode(app: &AppHandle) -> &'static str {
+    let mode = state(app).with_settings(|s| s.clipboard.panel_memory_mode.clone());
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "keep_alive" => "keep_alive",
+        "release_on_close" => "release_on_close",
+        _ => "idle_5m",
+    }
+}
+
+/// 仅当用户显式选择了 `keep_alive` 模式时在启动期预热剪贴板面板；默认 `idle_5m` 启动 0 面板进程。
+pub fn prewarm_if_configured(app: &AppHandle) {
+    if normalized_memory_mode(app) == "keep_alive" {
+        prewarm(app);
+    }
+}
+
+/// 用户在设置里切换 `panel_memory_mode` 时即时生效。
+pub fn reconfigure_memory_mode(app: &AppHandle) {
+    let mode = normalized_memory_mode(app);
+    if mode == "keep_alive" {
+        SHOW_GEN.fetch_add(1, Ordering::SeqCst);
+        *RELEASE_DEADLINE.lock() = None;
+        prewarm(app);
+    } else if let Some(win) = app.get_webview_window(LABEL) {
+        if !win.is_visible().unwrap_or(false) {
+            let gen = SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            schedule_post_hide_release(app, gen);
+        }
+    }
+}
+
+fn schedule_post_hide_release(app: &AppHandle, hide_gen: u64) {
+    let delay = match normalized_memory_mode(app) {
+        "keep_alive" => {
+            *RELEASE_DEADLINE.lock() = None;
+            return;
+        }
+        "release_on_close" => Duration::from_millis(CLOSE_RELEASE_GRACE_MS),
+        _ => Duration::from_secs(IDLE_RELEASE_SECS),
+    };
+    *RELEASE_DEADLINE.lock() = Some(Instant::now() + delay);
+    let app_bg = app.clone();
+    std::thread::Builder::new()
+        .name("clip-panel-release".into())
+        .spawn(move || {
+            // 按 200ms 步进检查代次，避免提前退出或配置切换时长时间无谓等待
+            let deadline = Instant::now() + delay;
+            while Instant::now() < deadline {
+                if SHOW_GEN.load(Ordering::SeqCst) != hide_gen {
+                    return;
+                }
+                let step = deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(500));
+                std::thread::sleep(step);
+            }
+            if SHOW_GEN.load(Ordering::SeqCst) != hide_gen {
+                return;
+            }
+            let ui = app_bg.clone();
+            let _ = app_bg.run_on_main_thread(move || {
+                try_destroy_if_idle(&ui, hide_gen);
+            });
+        })
+        .ok();
+}
+
+fn try_destroy_if_idle(app: &AppHandle, hide_gen: u64) {
+    if SHOW_GEN.load(Ordering::SeqCst) != hide_gen {
+        return;
+    }
+    if normalized_memory_mode(app) == "keep_alive" {
+        *RELEASE_DEADLINE.lock() = None;
+        return;
+    }
+    // 拖拽影子或悬浮预览仍在活跃时严禁销毁面板
+    if super::ghost::is_active() || super::peek::is_active() {
+        schedule_post_hide_release(app, hide_gen);
+        return;
+    }
+    let Some(window) = app.get_webview_window(LABEL) else {
+        *RELEASE_DEADLINE.lock() = None;
+        return;
+    };
+    if window.is_visible().unwrap_or(false) {
+        *RELEASE_DEADLINE.lock() = None;
+        return;
+    }
+    DESTROYING.store(true, Ordering::SeqCst);
+    *RELEASE_DEADLINE.lock() = None;
+    crate::lifecycle::forget(LABEL);
+    crate::web_watch::clear(LABEL);
+    let res = window.destroy();
+    DESTROYING.store(false, Ordering::SeqCst);
+    if let Err(err) = res {
+        tracing::warn!("释放闲置剪贴板面板失败：{err}");
+    } else {
+        tracing::info!("剪贴板面板已按内存策略自动释放");
+    }
+    if REOPEN_AFTER_DESTROY.swap(false, Ordering::SeqCst) {
+        toggle(app);
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct YabAnchor {
@@ -214,6 +330,10 @@ pub fn apply_material(app: &AppHandle) {
 pub fn toggle(app: &AppHandle) {
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {
+        if DESTROYING.load(Ordering::SeqCst) {
+            REOPEN_AFTER_DESTROY.store(true, Ordering::SeqCst);
+            return;
+        }
         if app
             .get_webview_window(LABEL)
             .is_some_and(|w| w.is_visible().unwrap_or(false))
@@ -221,9 +341,11 @@ pub fn toggle(app: &AppHandle) {
             dismiss(&app);
             return;
         }
+        // 热键意图到达即推进代次并取消任何排队中的自动销毁
+        SHOW_GEN.fetch_add(1, Ordering::SeqCst);
+        *RELEASE_DEADLINE.lock() = None;
         let started = std::time::Instant::now();
         let cold = app.get_webview_window(LABEL).is_none();
-        // 面板启动时就预建好、常驻（现建要两三百毫秒，快捷键按下去会顿一下）；万一不在了再现建
         crate::lifecycle::when_ready(&app, LABEL, prewarm, move |app, _| {
             if let Err(err) = show(app) {
                 tracing::error!("打开剪贴板面板失败：{err}");
@@ -449,9 +571,12 @@ pub fn hide(app: &AppHandle) {
     *SLID.lock() = None;
     *SHOWN_AT.lock() = None;
     *YAB_ANCHOR.lock() = None;
+    crate::web_watch::clear(LABEL);
     if let Some(window) = app.get_webview_window(LABEL) {
         platform::hide_window(&window);
         platform::set_exclude_from_capture(&window, true);
+        let hide_gen = SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        schedule_post_hide_release(app, hide_gen);
     }
 }
 

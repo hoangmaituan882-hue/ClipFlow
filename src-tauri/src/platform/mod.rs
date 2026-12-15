@@ -275,8 +275,10 @@ pub fn foreground_window() -> Option<WindowHandle> {
     sys::window_enum::foreground_window()
 }
 
-/// 按需挂载的前台窗口切换监听（仅当存在待触发 `@软件` 便签提醒时启动，drop 即卸载）。
-pub use sys::foreground_watch::{watch_foreground_changes, ForegroundWatchGuard};
+/// 按需挂载的前台窗口切换监听（支持多订阅者共享，drop 即卸载）。
+pub use sys::foreground_watch::{
+    watch_foreground_and_title, watch_foreground_changes, ForegroundWatchGuard,
+};
 
 /// 诊断用：窗口所属的应用现在键盘焦点在哪（macOS；其他平台 None）
 pub fn focused_element(window: WindowHandle) -> Option<String> {
@@ -452,14 +454,18 @@ pub fn unlock_frame_rate(window: &WebviewWindow) {
 
 /// 结束这个窗口的网页进程（页面卡死时用，见 web_watch.rs）。结束了返回 true；macOS 之后系统会通知
 /// 网页进程没了、页面自动重新加载，Windows 要上层自己重新加载。做不到返回 false，由上层直接重新加载页面。
-pub fn kill_web_content(window: &WebviewWindow) -> bool {
+/// 若传入 `expected_gen`，Windows 异步 COM 回调会在真正执行 `TerminateProcess` 前复核窗口代次未变化（P1-A）。
+pub fn kill_web_content(window: &WebviewWindow, expected_gen: Option<u64>) -> bool {
     #[cfg(target_os = "macos")]
-    return sys::effects::kill_web_content(window);
+    {
+        let _ = expected_gen;
+        return sys::effects::kill_web_content(window);
+    }
     #[cfg(windows)]
-    return sys::webview_idle::kill_renderer(window);
+    return sys::webview_idle::kill_renderer(window, expected_gen);
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        let _ = window;
+        let _ = (window, expected_gen);
         false
     }
 }
@@ -918,6 +924,37 @@ pub fn set_webview_memory_low(window: &WebviewWindow, low: bool) {
     #[cfg(not(windows))]
     {
         let _ = (window, low);
+    }
+}
+
+/// 查询指定进程的内存占用（工作集 / 私有提交量）。非 Windows 平台暂返回 `None`。
+pub fn process_memory(pid: u32) -> Option<ProcessMemoryBytes> {
+    #[cfg(windows)]
+    {
+        sys::webview_idle::process_memory(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// 异步盘点当前所有存活 WebView 窗口与底层进程归因（禁止在 UI 线程调用）。
+pub fn collect_webview_inventory(app: &AppHandle) -> WebviewInventory {
+    #[cfg(windows)]
+    {
+        sys::webview_idle::collect_webview_inventory(app)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut labels: Vec<String> = app.webview_windows().keys().cloned().collect();
+        labels.sort();
+        WebviewInventory {
+            windows: labels.into_iter().map(|l| (l, None, false)).collect(),
+            processes: Vec::new(),
+            process_attribution_supported: false,
+        }
     }
 }
 

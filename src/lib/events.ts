@@ -188,6 +188,8 @@ export interface EventMap {
   'screen-record-island': import('./types').IslandScreenTimePayload;
   /** 屏幕时间动态 AI 归纳实时流式进度 */
   'screen-record-dynamics-progress': import('./types').DynamicsBatchStatus;
+  /** 屏幕时间延迟按需本地 OCR 补识进度 */
+  'screen-record-local-ocr-progress': import('./types').LocalOcrBackfillStatus;
 }
 
 export type EventName = keyof EventMap;

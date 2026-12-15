@@ -512,21 +512,7 @@ mod imp {
         (battery_pct, power_state)
     }
 
-    fn read_audio_peak_pct(flow: EDataFlow) -> Option<f64> {
-        // SAFETY: COM 已在采样线程初始化；仅获取默认端点的标量峰值接口，不打开捕获流
-        unsafe {
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-            let device = enumerator.GetDefaultAudioEndpoint(flow, eConsole).ok()?;
-            let meter: IAudioMeterInformation = device.Activate(CLSCTX_ALL, None).ok()?;
-            let peak = meter.GetPeakValue().ok()?;
-            if peak.is_finite() {
-                Some((f64::from(peak) * 100.0).clamp(0.0, 100.0))
-            } else {
-                None
-            }
-        }
-    }
+    // 旧版无缓存读函数已由 `NativeSensorReader::read_cached_audio_peak` 替代（B3）。
 
     struct DxgiGpuHandle {
         name: String,
@@ -842,6 +828,13 @@ mod imp {
         gpu_pdh_next_retry: Option<Instant>,
         gpu_pdh_fail_streak: u8,
         gpu_pdh_missing_streak: u8,
+        /// 复用持久 WASAPI 枚举器与标量峰值接口，避免每 2 秒重复 `CoCreateInstance` + `Activate`（B3）
+        audio_enumerator: Option<IMMDeviceEnumerator>,
+        audio_out_meter: Option<IAudioMeterInformation>,
+        audio_in_meter: Option<IAudioMeterInformation>,
+        audio_out_bound_at: Option<Instant>,
+        audio_in_bound_at: Option<Instant>,
+        seen_audio_device_gen: u64,
     }
 
     impl Default for NativeSensorReader {
@@ -861,13 +854,22 @@ mod imp {
                 gpu_pdh_next_retry: None,
                 gpu_pdh_fail_streak: 0,
                 gpu_pdh_missing_streak: 0,
+                audio_enumerator: None,
+                audio_out_meter: None,
+                audio_in_meter: None,
+                audio_out_bound_at: None,
+                audio_in_bound_at: None,
+                seen_audio_device_gen: 0,
             }
         }
     }
 
     impl Drop for NativeSensorReader {
         fn drop(&mut self) {
-            // 先释放持有 COM 接口的 DXGI 适配器，再按初始化结果成对调用 CoUninitialize（P2-11）
+            // 先释放持有 COM 接口的 DXGI/WASAPI 对象，再按初始化结果成对调用 CoUninitialize（P2-11 / B3）
+            self.audio_out_meter = None;
+            self.audio_in_meter = None;
+            self.audio_enumerator = None;
             self.gpu = None;
             self.disk_pdh = None;
             self.gpu_pdh = None;
@@ -881,6 +883,65 @@ mod imp {
     }
 
     impl NativeSensorReader {
+        fn read_cached_audio_peak(&mut self, flow: EDataFlow) -> Option<f64> {
+            // 感知默认音频设备热切换（OnDefaultDeviceChanged）时立即失效旧代理，避免继续读旧扬声器/麦克风（B3）
+            let cur_dev_gen = crate::island::live::default_audio_device_gen();
+            if cur_dev_gen != self.seen_audio_device_gen {
+                self.seen_audio_device_gen = cur_dev_gen;
+                self.audio_out_meter = None;
+                self.audio_in_meter = None;
+                self.audio_out_bound_at = None;
+                self.audio_in_bound_at = None;
+            }
+            // 输出电平优先复用灵动岛 500ms 内已采样的真实 WASAPI 峰值，零重复 COM 调用（B3）
+            if flow == eRender {
+                if let Some(shared_peak) =
+                    crate::island::live::recent_output_audio_peak(Duration::from_millis(500))
+                {
+                    return Some((f64::from(shared_peak) * 100.0).clamp(0.0, 100.0));
+                }
+            }
+            // SAFETY: COM 已在采样线程初始化；仅激活并复用默认端点的标量峰值接口，不打开捕获流。
+            // 每 15 秒亦做一次轻量兜底重绑，防止用户关闭灵动岛时未收到 OnDefaultDeviceChanged 回调。
+            unsafe {
+                if self.audio_enumerator.is_none() {
+                    self.audio_enumerator =
+                        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
+                }
+                let (meter_slot, bound_at_slot) = if flow == eRender {
+                    (&mut self.audio_out_meter, &mut self.audio_out_bound_at)
+                } else {
+                    (&mut self.audio_in_meter, &mut self.audio_in_bound_at)
+                };
+                if bound_at_slot.is_some_and(|t| t.elapsed() >= Duration::from_secs(15)) {
+                    *meter_slot = None;
+                    *bound_at_slot = None;
+                }
+                if meter_slot.is_none() {
+                    if let Some(ref enumerator) = self.audio_enumerator {
+                        if let Ok(device) = enumerator.GetDefaultAudioEndpoint(flow, eConsole) {
+                            *meter_slot = device.Activate(CLSCTX_ALL, None).ok();
+                            if meter_slot.is_some() {
+                                *bound_at_slot = Some(Instant::now());
+                            }
+                        }
+                    }
+                }
+                if let Some(ref meter) = meter_slot {
+                    match meter.GetPeakValue() {
+                        Ok(peak) if peak.is_finite() => {
+                            return Some((f64::from(peak) * 100.0).clamp(0.0, 100.0));
+                        }
+                        _ => {
+                            // 设备拔插或失效：释放旧代理，下次采样自动重新绑定
+                            *meter_slot = None;
+                            *bound_at_slot = None;
+                        }
+                    }
+                }
+            }
+            None
+        }
         fn ensure_com(&mut self) {
             if !self.com_ready {
                 // SAFETY: 采样线程独立 MTA 初始化，仅在返回 S_OK / S_FALSE 时记录需要配对释放
@@ -903,6 +964,10 @@ mod imp {
             self.gpu_pdh_next_retry = None;
             self.gpu_pdh_fail_streak = 0;
             self.gpu_pdh_missing_streak = 0;
+            self.audio_out_meter = None;
+            self.audio_in_meter = None;
+            self.audio_out_bound_at = None;
+            self.audio_in_bound_at = None;
         }
 
         pub fn sample(
@@ -1110,10 +1175,14 @@ mod imp {
             }
 
             if cfg.audio_out {
-                out.audio_out_pct = read_audio_peak_pct(eRender);
+                out.audio_out_pct = self.read_cached_audio_peak(eRender);
+            } else {
+                self.audio_out_meter = None;
             }
             if cfg.audio_in {
-                out.audio_in_pct = read_audio_peak_pct(eCapture);
+                out.audio_in_pct = self.read_cached_audio_peak(eCapture);
+            } else {
+                self.audio_in_meter = None;
             }
             if cfg.battery_power {
                 let (bat, pwr) = read_power_status();

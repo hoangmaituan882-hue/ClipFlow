@@ -512,7 +512,7 @@ export function ScreenTimeProvider({
   const sidebarQuery = useQuery({
     queryKey: ['sr-sidebar', dayKey],
     queryFn: () => screenRecord.sidebarSummary(dayKey),
-    refetchInterval: active ? 15_000 : false,
+    refetchInterval: active ? 30_000 : false,
     placeholderData: keepPreviousData,
   });
 
@@ -520,7 +520,7 @@ export function ScreenTimeProvider({
     queryKey: ['sr-live'],
     queryFn: () => screenRecord.liveTick(),
     enabled: active,
-    refetchInterval: active ? 10_000 : false,
+    refetchInterval: active ? 30_000 : false,
   });
 
   // 优先以实时 tick 为权威运行态，避免旧侧栏缓存遮盖刚刚切换的防窥/暂停状态（P0-04）
@@ -528,6 +528,9 @@ export function ScreenTimeProvider({
   const capturePaused = liveQuery.data?.capturePaused ?? sidebarQuery.data?.capturePaused ?? !settings?.screenRecord?.captureEnabled;
 
   const lastSidebarTickInvalidateRef = useRef<number>(0);
+  const lastDayTickInvalidateRef = useRef<number>(0);
+  const lastTickSessionRevRef = useRef<number | null>(null);
+  const lastTickSeqRef = useRef<number>(0);
   const invalidatorRef = useRef<ReturnType<typeof createScreenRecordInvalidator> | null>(null);
   // 在 effect 内成对创建与清理实例，确保 React 18 StrictMode 开发模式双挂载/清理重放后实例仍可用（R4）
   useEffect(() => {
@@ -548,13 +551,26 @@ export function ScreenTimeProvider({
 
   useEvent('screen-record-tick', (tick) => {
     if (!active || document.hidden) return;
+    if (tick.seq != null && tick.seq < lastTickSeqRef.current) return;
+    if (tick.seq != null) lastTickSeqRef.current = tick.seq;
     checkMidnightRollover();
     qc.setQueryData(['sr-live'], tick);
     if (dayKey === todayDayKey()) {
-      void qc.invalidateQueries({ queryKey: ['sr-day', dayKey] });
-      // 侧栏摘要含全库帧体积汇总，tick 高频切换时限频 >= 10s 刷新，避免每秒全库求和（P2-01）
       const now = Date.now();
-      if (now - lastSidebarTickInvalidateRef.current >= 10_000) {
+      const revChanged =
+        tick.sessionRev != null &&
+        lastTickSessionRevRef.current !== null &&
+        tick.sessionRev !== lastTickSessionRevRef.current;
+      if (tick.sessionRev != null) {
+        lastTickSessionRevRef.current = tick.sessionRev;
+      }
+      // B2 解耦：常规同段心跳只更新轻量 sr-live，仅在真实会话切换（sessionRev 变更）或低频 60s 校对时才重拉重型 sr-day
+      if (revChanged || now - lastDayTickInvalidateRef.current >= 60_000) {
+        lastDayTickInvalidateRef.current = now;
+        void qc.invalidateQueries({ queryKey: ['sr-day', dayKey] });
+      }
+      // 侧栏摘要含全库帧体积汇总，限频 >= 15s 刷新
+      if (revChanged || now - lastSidebarTickInvalidateRef.current >= 15_000) {
         lastSidebarTickInvalidateRef.current = now;
         void qc.invalidateQueries({ queryKey: ['sr-sidebar', dayKey] });
       }

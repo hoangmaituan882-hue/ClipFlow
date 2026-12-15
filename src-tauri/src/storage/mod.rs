@@ -125,6 +125,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (18, include_str!("../../migrations/018_screen_record_manual_override.sql")),
     (19, include_str!("../../migrations/019_screen_record_dynamics_retry.sql")),
     (20, include_str!("../../migrations/020_screen_record_dynamics_staging.sql")),
+    (21, include_str!("../../migrations/021_screen_record_deferred_ocr.sql")),
 ];
 
 pub struct Db {
@@ -213,6 +214,27 @@ fn apply_pragmas(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+fn ensure_sr_frames_v21_columns(conn: &Connection) -> AppResult<()> {
+    let mut existing = std::collections::HashSet::<String>::new();
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(sr_frames)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for r in rows {
+            existing.insert(r?);
+        }
+    }
+    if !existing.contains("ocr_status") {
+        conn.execute_batch("ALTER TABLE sr_frames ADD COLUMN ocr_status TEXT NOT NULL DEFAULT 'legacy';")?;
+    }
+    if !existing.contains("file_rev") {
+        conn.execute_batch("ALTER TABLE sr_frames ADD COLUMN file_rev INTEGER NOT NULL DEFAULT 1;")?;
+    }
+    if !existing.contains("ocr_error") {
+        conn.execute_batch("ALTER TABLE sr_frames ADD COLUMN ocr_error TEXT;")?;
+    }
+    Ok(())
+}
+
 /// 逐个应用未执行的迁移。升级 schema 前先把旧库备份一份（只保留最近一份）。
 fn migrate(conn: &Connection, existing_file: Option<&Path>) -> AppResult<()> {
     conn.execute_batch(
@@ -255,6 +277,9 @@ fn migrate(conn: &Connection, existing_file: Option<&Path>) -> AppResult<()> {
 
     for (version, sql) in pending {
         let tx = conn.unchecked_transaction()?;
+        if *version == 21 {
+            ensure_sr_frames_v21_columns(&tx)?;
+        }
         tx.execute_batch(sql)?;
         if *version == 14 {
             screen_record::rebuild_frames_fts(&tx)?;
@@ -477,13 +502,14 @@ mod tests {
         db.with(|c| {
             let max_ver: i64 =
                 c.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))?;
-            assert_eq!(max_ver, 20);
+            assert_eq!(max_ver, 21);
 
             for expected_idx in [
                 "idx_sr_sessions_end_ms",
                 "idx_sr_companion_end_ms",
                 "idx_sr_media_spans_end_ms",
                 "idx_sr_frames_ts_maint_cover",
+                "idx_sr_frames_ocr_status_ts",
             ] {
                 let exists: i64 = c.query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
@@ -501,6 +527,7 @@ mod tests {
             assert_eq!(page.matched_count, 1);
             assert_eq!(page.frames[0].rel_path, "screen_record/frames/2026-12-10/legacy.webp");
             assert!(!page.frames[0].starred);
+            assert_eq!(page.frames[0].ocr_status, "legacy");
 
             let wk = screen_record::query_week_overview(c, day_key)?;
             assert_eq!(wk.top_apps.len(), 1);

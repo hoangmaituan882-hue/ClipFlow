@@ -64,6 +64,7 @@ import { NoteFontSettings } from '@/views/notes/NoteFontSettings';
 import { AiSettingsGroups } from './AiSettings';
 import { MailCodesRows } from './MailCodesSettings';
 import { McpSettingsGroup } from './McpSettings';
+import { MemoryPerformancePanel } from './MemoryPerformancePanel';
 import { ORB_COLORS, WaterOrb } from '@/views/clipboard-panel/WaterOrb';
 import '@/views/clipboard-panel/orb.css';
 import { FrameStyleRows } from './FrameStyleRows';
@@ -77,7 +78,7 @@ import { UpdateBanner, UpdateDialog, useUpdate } from './UpdateDialog';
 /** 验证码保留时间的预设（秒）；0 = 不删 */
 const OTP_EXPIRE_PRESETS = ['30', '60', '300', '0'];
 
-const SECTIONS = ['general', 'permissions', 'capture', 'longshot', 'record', 'ocr', 'translate', 'selection', 'ai', 'mcp', 'network', 'clipboard', 'notes', 'inputStats', 'island', 'screenRecord', 'hotkeys', 'appearance', 'storage', 'update', 'developer', 'about'] as const;
+const SECTIONS = ['general', 'permissions', 'capture', 'longshot', 'record', 'ocr', 'translate', 'selection', 'ai', 'mcp', 'network', 'clipboard', 'notes', 'inputStats', 'island', 'screenRecord', 'hotkeys', 'appearance', 'storage', 'performance', 'update', 'developer', 'about'] as const;
 type Section = (typeof SECTIONS)[number];
 
 /** 左边栏每个分类的图标和底色（像 macOS 的系统设置：彩色圆角方块里一个白色图标） */
@@ -101,6 +102,7 @@ const SECTION_ICON: Record<Section, [LucideIcon, string]> = {
   hotkeys: [Keyboard, '#636366'],
   appearance: [Palette, '#ff2d55'],
   storage: [HardDrive, '#8e8e93'],
+  performance: [Gauge, '#34c759'],
   update: [RefreshCw, '#30b158'],
   developer: [SlidersHorizontal, '#5856d6'],
   about: [Info, '#8e8e93'],
@@ -724,6 +726,17 @@ export function SettingsPage({
             )}
             <Row title={t('settings.clipboard.animation')} desc={t('settings.clipboard.animationDesc')}>
               <Switch checked={cb.panelAnimation} onChange={(v) => set((d) => void (d.clipboard.panelAnimation = v))} />
+            </Row>
+            <Row title={t('settings.clipboard.memoryMode')} desc={t('settings.clipboard.memoryModeDesc')}>
+              <Select
+                value={cb.panelMemoryMode ?? 'idle_5m'}
+                options={[
+                  { value: 'idle_5m', label: t('settings.clipboard.memoryModeOpt.idle5m') },
+                  { value: 'release_on_close', label: t('settings.clipboard.memoryModeOpt.releaseOnClose') },
+                  { value: 'keep_alive', label: t('settings.clipboard.memoryModeOpt.keepAlive') },
+                ]}
+                onChange={(v) => set((d) => void (d.clipboard.panelMemoryMode = v))}
+              />
             </Row>
             {cb.panelStyle !== 'yabbistir' && (
               <Row title={t('settings.clipboard.peekSize')} desc={t('settings.clipboard.peekSizeDesc')}>
@@ -1873,6 +1886,8 @@ export function SettingsPage({
               </Button>
             </Row>
           </Group>
+
+          <MemoryPerformancePanel active={current === 'performance' && !searching} />
 
           <Group id="update" title={t('settings.section.update')}>
             <Row

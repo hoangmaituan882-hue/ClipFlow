@@ -47,6 +47,7 @@ impl RapidEngine {
                 "--rec=rec_ch_PP-OCRv4_infer.onnx",
                 "--keys=dict_chinese.txt",
                 "--ensureAscii=1",
+                "--numThread=2",
                 "--doAngle=1",
                 "--mostAngle=1",
                 // 默认 1024 会把 4K 截图里的小字缩没；2048 是速度和精度的折中
@@ -127,6 +128,10 @@ impl RapidEngine {
         Ok(engine)
     }
 
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
@@ -137,6 +142,8 @@ impl RapidEngine {
     }
 
     pub fn recognize(&mut self, image: &RgbaImage, temp: &Path) -> AppResult<Vec<OcrBlock>> {
+        // RAII 守卫：无论写入失败、超时、子进程崩溃还是 JSON 解析出错，退出作用域即清理临时未脱敏 BMP
+        let _temp_guard = TempFileGuard(temp);
         let request = request_json(image, temp)?;
         self.stdin.write_all(request.as_bytes())?;
         self.stdin.write_all(b"\n")?;
@@ -152,7 +159,6 @@ impl RapidEngine {
                 Err(RecvTimeoutError::Disconnected) => return Err(AppError::msg("识字引擎已退出")),
             }
         };
-        let _ = std::fs::remove_file(temp);
         let raw: RawResult = serde_json::from_str(&line)?;
         match raw.code {
             100 => Ok(serde_json::from_value(raw.data)?),
@@ -162,6 +168,14 @@ impl RapidEngine {
                 raw.data.as_str().unwrap_or("未知错误")
             ))),
         }
+    }
+}
+
+struct TempFileGuard<'a>(&'a Path);
+
+impl Drop for TempFileGuard<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
     }
 }
 
@@ -189,4 +203,29 @@ pub fn engine_dir(paths: &crate::paths::AppPaths) -> Option<PathBuf> {
     paths
         .resource("ocr")
         .filter(|d| d.join("RapidOCR-json.exe").exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temp_file_guard_cleans_up_on_early_error_return() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipflow-rapid-guard-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bmp = dir.join("frame.bmp");
+
+        let res: Result<(), &str> = (|| {
+            let _guard = TempFileGuard(&bmp);
+            std::fs::write(&bmp, b"unredacted-temp").unwrap();
+            assert!(bmp.exists());
+            Err("simulated timeout")
+        })();
+        assert!(res.is_err());
+        assert!(!bmp.exists(), "TempFileGuard must delete temp BMP on error");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

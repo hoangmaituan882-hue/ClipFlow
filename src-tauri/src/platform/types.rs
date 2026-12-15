@@ -538,6 +538,36 @@ pub struct ActiveAudioApp {
     pub is_call_like: bool,
 }
 
+/// 单个操作系统进程的内存统计（字节）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcessMemoryBytes {
+    /// 进程常驻工作集（Working Set）
+    pub working_set_bytes: u64,
+    /// 进程私有提交量（Private Usage / Commit）
+    pub private_bytes: u64,
+}
+
+/// WebView2 扩展进程条目（用于精确归因 Browser / GPU / Utility / Renderer 进程）。
+#[derive(Clone, Debug)]
+pub struct WebviewProcessEntry {
+    pub pid: u32,
+    /// browser | renderer | gpu | utility | plugin | ppapi | other
+    pub kind: String,
+    /// 仅 renderer 进程携带：关联的主框架 FrameId 列表
+    pub main_frame_ids: Vec<u32>,
+}
+
+/// WebView 窗口与底层浏览器进程的只读盘点结果。
+#[derive(Clone, Debug, Default)]
+pub struct WebviewInventory {
+    /// 每个当前存活窗口的 `(label, main_frame_id, is_low_memory)`
+    pub windows: Vec<(String, Option<u32>, bool)>,
+    /// 所有探测到的 WebView2 进程列表
+    pub processes: Vec<WebviewProcessEntry>,
+    /// 当前平台/运行时是否支持进程级细分归因
+    pub process_attribution_supported: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::PhysicalRect;

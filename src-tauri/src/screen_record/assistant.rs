@@ -905,13 +905,15 @@ pub(crate) fn verify_audit_sources_capture_clean(
     for &fid in &sources.frame_ids {
         let ok = conn
             .query_row(
-                "SELECT a.privacy_mode FROM sr_frames f JOIN sr_apps a ON a.id = f.app_id WHERE f.id = ?1",
+                "SELECT a.privacy_mode, COALESCE(f.ocr_status, 'legacy')
+                 FROM sr_frames f
+                 JOIN sr_apps a ON a.id = f.app_id
+                 WHERE f.id = ?1",
                 [fid],
-                |r| r.get::<_, String>(0),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
             .ok()
-            .as_deref()
-            == Some("capture");
+            .is_some_and(|(pm, st)| pm == "capture" && (st == "done" || st == "legacy"));
         if !ok {
             return false;
         }
@@ -928,13 +930,15 @@ pub(crate) fn filter_capture_clean_history(
 ) -> (Vec<Prepared>, SrAiAuditSources) {
     let frame_is_capture = |fid: i64| -> bool {
         conn.query_row(
-            "SELECT a.privacy_mode FROM sr_frames f JOIN sr_apps a ON a.id = f.app_id WHERE f.id = ?1",
+            "SELECT a.privacy_mode, COALESCE(f.ocr_status, 'legacy')
+             FROM sr_frames f
+             JOIN sr_apps a ON a.id = f.app_id
+             WHERE f.id = ?1",
             [fid],
-            |r| r.get::<_, String>(0),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )
         .ok()
-        .as_deref()
-            == Some("capture")
+        .is_some_and(|(pm, st)| pm == "capture" && (st == "done" || st == "legacy"))
     };
     let seg_is_capture = |seg_id: i64| -> bool {
         let row: Option<(i64, i64, String)> = conn
@@ -1118,13 +1122,15 @@ where
         if let Some(fid) = attached_frame_id {
             let ok = c
                 .query_row(
-                    "SELECT a.privacy_mode FROM sr_frames f JOIN sr_apps a ON a.id = f.app_id WHERE f.id = ?1",
+                    "SELECT a.privacy_mode, COALESCE(f.ocr_status, 'legacy')
+                     FROM sr_frames f
+                     JOIN sr_apps a ON a.id = f.app_id
+                     WHERE f.id = ?1",
                     [fid],
-                    |r| r.get::<_, String>(0),
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
                 )
                 .ok()
-                .as_deref()
-                == Some("capture");
+                .is_some_and(|(pm, st)| pm == "capture" && (st == "done" || st == "legacy"));
             if !ok {
                 return Ok(None);
             }

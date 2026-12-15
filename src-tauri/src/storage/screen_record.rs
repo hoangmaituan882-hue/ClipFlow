@@ -3460,10 +3460,18 @@ pub struct SrFrameItem {
     pub ocr_degraded: bool,
     #[serde(default)]
     pub ocr_upgraded_at: Option<i64>,
+    #[serde(default = "default_ocr_status")]
+    pub ocr_status: String,
+    #[serde(default)]
+    pub ocr_error: Option<String>,
 }
 
 fn default_ocr_engine() -> String {
     "system".into()
+}
+
+fn default_ocr_status() -> String {
+    "legacy".into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -3619,6 +3627,7 @@ pub fn insert_frame(conn: &Connection, p: &InsertFrameParams<'_>) -> AppResult<i
     insert_frame_with_ocr(conn, p, "system", None, false)
 }
 
+#[cfg(test)]
 pub fn insert_frame_with_ocr(
     conn: &Connection,
     p: &InsertFrameParams<'_>,
@@ -3626,13 +3635,25 @@ pub fn insert_frame_with_ocr(
     ocr_confidence: Option<f64>,
     ocr_degraded: bool,
 ) -> AppResult<i64> {
+    insert_frame_with_ocr_status(conn, p, ocr_engine, ocr_confidence, ocr_degraded, "done")
+}
+
+/// 写入一帧截屏并显式指定 `ocr_status`（`"pending"` | `"done"` | `"failed"` | `"legacy"`）。
+pub fn insert_frame_with_ocr_status(
+    conn: &Connection,
+    p: &InsertFrameParams<'_>,
+    ocr_engine: &str,
+    ocr_confidence: Option<f64>,
+    ocr_degraded: bool,
+    ocr_status: &str,
+) -> AppResult<i64> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO sr_frames (
            ts_ms, session_id, app_id, title_id, rel_path, width, height, bytes,
            dhash_hex, ocr_text, ocr_blocks_json, redactions_json, kpm,
-           ocr_engine, ocr_confidence, ocr_degraded
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+           ocr_engine, ocr_confidence, ocr_degraded, ocr_status, file_rev
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1)",
         params![
             p.ts_ms,
             p.session_id,
@@ -3649,7 +3670,8 @@ pub fn insert_frame_with_ocr(
             p.kpm,
             ocr_engine,
             ocr_confidence,
-            if ocr_degraded { 1i64 } else { 0i64 }
+            if ocr_degraded { 1i64 } else { 0i64 },
+            ocr_status
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -3676,7 +3698,9 @@ pub fn update_frame_ocr(
              ocr_engine = ?2,
              ocr_confidence = ?3,
              ocr_degraded = ?4,
-             ocr_upgraded_at = COALESCE(?5, ocr_upgraded_at)
+             ocr_upgraded_at = COALESCE(?5, ocr_upgraded_at),
+             ocr_status = 'done',
+             ocr_error = NULL
          WHERE id = ?6",
         params![
             ocr_text,
@@ -3883,7 +3907,8 @@ pub fn query_day_frames_page(
                 COALESCE(t.subwindow_name, ''), t.domain,
                 f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                 COALESCE(f.starred, 0), COALESCE(f.note, ''),
-                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
+                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
+                COALESCE(f.ocr_status, 'legacy'), f.ocr_error
          FROM sr_frames f
          JOIN sr_apps a ON a.id = f.app_id
          LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -3942,6 +3967,8 @@ fn row_to_frame(r: &rusqlite::Row<'_>) -> rusqlite::Result<SrFrameItem> {
         ocr_confidence: r.get::<_, Option<f64>>(20).unwrap_or(None),
         ocr_degraded: r.get::<_, i64>(21).unwrap_or(0) != 0,
         ocr_upgraded_at: r.get::<_, Option<i64>>(22).unwrap_or(None),
+        ocr_status: r.get::<_, String>(23).unwrap_or_else(|_| "legacy".into()),
+        ocr_error: r.get::<_, Option<String>>(24).unwrap_or(None),
     })
 }
 
@@ -3953,7 +3980,8 @@ pub fn get_frame_by_id(conn: &Connection, frame_id: i64) -> AppResult<Option<SrF
                     COALESCE(t.subwindow_name, ''), t.domain,
                     f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                     COALESCE(f.starred, 0), COALESCE(f.note, ''),
-                    COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
+                    COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
+                    COALESCE(f.ocr_status, 'legacy'), f.ocr_error
              FROM sr_frames f
              JOIN sr_apps a ON a.id = f.app_id
              LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -3962,6 +3990,237 @@ pub fn get_frame_by_id(conn: &Connection, frame_id: i64) -> AppResult<Option<SrF
             row_to_frame,
         )
         .optional()?)
+}
+
+/// 统一外发/文件导出前置核验：必须属于允许截帧的应用（`privacy_mode = 'capture'`）且已完成本地 OCR/脱敏（非 `pending`/`failed`）。
+pub fn assert_frame_export_ready(conn: &Connection, frame_id: i64) -> AppResult<SrFrameItem> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT a.privacy_mode, COALESCE(f.ocr_status, 'legacy')
+             FROM sr_frames f
+             JOIN sr_apps a ON a.id = f.app_id
+             WHERE f.id = ?1",
+            [frame_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((privacy_mode, ocr_status)) = row else {
+        return Err(AppError::msg("未找到对应的回溯截帧"));
+    };
+    if privacy_mode != "capture" {
+        return Err(AppError::msg("该应用已设为隐私排除，禁止导出截帧"));
+    }
+    if ocr_status == "pending" || ocr_status == "failed" {
+        return Err(AppError::msg(
+            "该截帧尚未完成本地文字识别与敏感涂黑检查，请先在画面中执行「立即补识」后再导出",
+        ));
+    }
+    get_frame_by_id(conn, frame_id)?.ok_or_else(|| AppError::msg("未找到对应的回溯截帧"))
+}
+
+/// 延迟 OCR 调度器短读事务快照：用于在不持锁状态下读盘、本地 OCR 与敏感像素涂黑。
+#[derive(Clone, Debug)]
+pub struct LocalOcrFrameSnapshot {
+    pub id: i64,
+    pub ts_ms: i64,
+    pub rel_path: String,
+    pub app_id: i64,
+    pub privacy_mode: String,
+    pub ocr_status: String,
+    pub file_rev: i64,
+    pub custom_enabled: bool,
+    pub custom_target_kb: Option<i64>,
+}
+
+pub fn load_frame_for_local_ocr(
+    conn: &Connection,
+    frame_id: i64,
+) -> AppResult<Option<LocalOcrFrameSnapshot>> {
+    Ok(conn
+        .query_row(
+            "SELECT f.id, f.ts_ms, f.rel_path, f.app_id, a.privacy_mode,
+                    COALESCE(f.ocr_status, 'legacy'),
+                    COALESCE(f.file_rev, 1),
+                    COALESCE(a.custom_enabled, 0), a.custom_target_kb
+             FROM sr_frames f
+             JOIN sr_apps a ON a.id = f.app_id
+             WHERE f.id = ?1",
+            [frame_id],
+            |r| {
+                Ok(LocalOcrFrameSnapshot {
+                    id: r.get(0)?,
+                    ts_ms: r.get(1)?,
+                    rel_path: r.get(2)?,
+                    app_id: r.get(3)?,
+                    privacy_mode: r.get(4)?,
+                    ocr_status: r.get(5)?,
+                    file_rev: r.get(6)?,
+                    custom_enabled: r.get::<_, i64>(7)? != 0,
+                    custom_target_kb: r.get(8)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// 统计待本地 OCR 补识（`pending`）与失败（`failed`）的截帧数量（仅计 `privacy_mode = 'capture'`）。
+pub fn pending_ocr_counts(conn: &Connection, day_key: Option<&str>) -> AppResult<(i64, i64)> {
+    let bounds = match day_key.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(dk) => Some(local_day_bounds(dk)?),
+        None => None,
+    };
+    let (lo, hi) = match bounds {
+        Some((s, e)) => (Some(s), Some(e)),
+        None => (None, None),
+    };
+    let (pending, failed) = conn.query_row(
+        "SELECT
+           COALESCE(SUM(CASE WHEN f.ocr_status = 'pending' THEN 1 ELSE 0 END), 0),
+           COALESCE(SUM(CASE WHEN f.ocr_status = 'failed' THEN 1 ELSE 0 END), 0)
+         FROM sr_frames f
+         JOIN sr_apps a ON a.id = f.app_id
+         WHERE a.privacy_mode = 'capture'
+           AND f.ocr_status IN ('pending', 'failed')
+           AND (?1 IS NULL OR f.ts_ms >= ?1)
+           AND (?2 IS NULL OR f.ts_ms < ?2)",
+        params![lo, hi],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    )?;
+    Ok((pending, failed))
+}
+
+/// 按 `(ts_ms DESC, id DESC)` 键集游标分页拉取待补识帧 ID（命中 `idx_sr_frames_ocr_status_ts` 索引）。
+pub fn list_pending_ocr_frame_ids_cursor(
+    conn: &Connection,
+    day_key: Option<&str>,
+    include_failed: bool,
+    cursor: Option<(i64, i64)>,
+    limit: i64,
+) -> AppResult<Vec<(i64, i64, i64)>> {
+    let lim = limit.clamp(1, 500);
+    let (lo, hi) = match day_key.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(dk) => {
+            let (s, e) = local_day_bounds(dk)?;
+            (Some(s), Some(e))
+        }
+        None => (None, None),
+    };
+    let status_clause = if include_failed {
+        "f.ocr_status IN ('pending', 'failed')"
+    } else {
+        "f.ocr_status = 'pending'"
+    };
+    let (c_ts, c_id) = cursor.unwrap_or((i64::MAX, i64::MAX));
+    let sql = format!(
+        "SELECT f.id, f.ts_ms, COALESCE(f.file_rev, 1)
+         FROM sr_frames f
+         JOIN sr_apps a ON a.id = f.app_id
+         WHERE {status_clause}
+           AND a.privacy_mode = 'capture'
+           AND (?1 IS NULL OR f.ts_ms >= ?1)
+           AND (?2 IS NULL OR f.ts_ms < ?2)
+           AND (f.ts_ms < ?3 OR (f.ts_ms = ?3 AND f.id < ?4))
+         ORDER BY f.ts_ms DESC, f.id DESC
+         LIMIT ?5"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![lo, hi, c_ts, c_id, lim], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// 标记单帧本地 OCR/脱敏失败并记录原因（条件匹配 `file_rev` 防止覆盖新结果，避免批量补识无限死循环）。
+pub fn mark_frame_local_ocr_failed(
+    conn: &Connection,
+    frame_id: i64,
+    expected_file_rev: i64,
+    error_reason: &str,
+) -> AppResult<bool> {
+    let reason: String = error_reason.trim().chars().take(240).collect();
+    let changed = conn.execute(
+        "UPDATE sr_frames
+         SET ocr_status = 'failed', ocr_error = ?1
+         WHERE id = ?2 AND COALESCE(file_rev, 1) = ?3",
+        params![reason, frame_id, expected_file_rev],
+    )?;
+    Ok(changed > 0)
+}
+
+/// 原子提交本地 OCR 与可选新脱敏文件：
+/// - 严格通过 `WHERE id = ? AND COALESCE(file_rev, 1) = ? AND rel_path = ?` 条件更新，绝不覆盖并发修改的 `starred` / `note`；
+/// - 在同一事务内更新 `sr_frames_fts`，并在替换了磁盘文件时登记旧文件到 `pending_unlink` 队列（崩溃安全）。
+#[allow(clippy::too_many_arguments)]
+pub fn commit_local_ocr_redaction_tx(
+    conn: &Connection,
+    frame_id: i64,
+    expected_file_rev: i64,
+    expected_rel_path: &str,
+    new_rel_path: Option<&str>,
+    new_bytes: Option<i64>,
+    ocr_text: &str,
+    ocr_engine: &str,
+    ocr_confidence: Option<f64>,
+    ocr_degraded: bool,
+    redactions_json: Option<&str>,
+    old_abs_to_unlink: Option<&std::path::Path>,
+) -> AppResult<Option<(SrFrameItem, Option<String>)>> {
+    let tx = conn.unchecked_transaction()?;
+    let target_rel = new_rel_path.unwrap_or(expected_rel_path);
+    let changed = tx.execute(
+        "UPDATE sr_frames
+         SET rel_path = ?1,
+             bytes = COALESCE(?2, bytes),
+             ocr_text = ?3,
+             ocr_engine = ?4,
+             ocr_confidence = ?5,
+             ocr_degraded = ?6,
+             redactions_json = ?7,
+             ocr_status = 'done',
+             ocr_error = NULL,
+             file_rev = COALESCE(file_rev, 1) + 1
+         WHERE id = ?8
+           AND COALESCE(file_rev, 1) = ?9
+           AND rel_path = ?10",
+        params![
+            target_rel,
+            new_bytes,
+            ocr_text,
+            ocr_engine,
+            ocr_confidence,
+            if ocr_degraded { 1i64 } else { 0i64 },
+            redactions_json,
+            frame_id,
+            expected_file_rev,
+            expected_rel_path,
+        ],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    let pending_key = if let Some(old_abs) = old_abs_to_unlink {
+        Some(crate::screen_record::storage_stats::enqueue_pending_unlink_tx(&tx, old_abs)?)
+    } else {
+        None
+    };
+    let Some(frame) = get_frame_by_id(&tx, frame_id)? else {
+        return Ok(None);
+    };
+    let index_text = format!(
+        "{} {} {}\n{}\n{}",
+        frame.app_name,
+        frame.subwindow_name,
+        frame.domain.as_deref().unwrap_or(""),
+        frame.ocr_text,
+        frame.note,
+    );
+    fts_upsert(&tx, "sr_frames_fts", frame_id, &index_text)?;
+    tx.commit()?;
+    Ok(Some((frame, pending_key)))
 }
 
 /// ⌘K 瞬间搜画面：中英文走 `sr_frames_fts`（bigram），空关键词返回最新帧；支持仅看收藏帧。
@@ -4072,7 +4331,7 @@ fn search_frames_fts_bounds(
     let lim = limit.clamp(1, 200);
     let star_flag: i64 = if starred_only { 1 } else { 0 };
     let cap_clause = if capture_only {
-        "AND a.privacy_mode = 'capture'"
+        "AND a.privacy_mode = 'capture' AND COALESCE(f.ocr_status, 'legacy') IN ('done', 'legacy')"
     } else {
         ""
     };
@@ -4089,7 +4348,8 @@ fn search_frames_fts_bounds(
                     COALESCE(t.subwindow_name, ''), t.domain,
                     f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                     COALESCE(f.starred, 0), COALESCE(f.note, ''),
-                    COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
+                    COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
+                    COALESCE(f.ocr_status, 'legacy'), f.ocr_error
              FROM sr_frames_fts
              JOIN sr_frames f ON f.id = sr_frames_fts.rowid
              JOIN sr_apps a ON a.id = f.app_id
@@ -4121,7 +4381,8 @@ fn search_frames_fts_bounds(
                 COALESCE(t.subwindow_name, ''), t.domain,
                 f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                 COALESCE(f.starred, 0), COALESCE(f.note, ''),
-                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
+                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
+                COALESCE(f.ocr_status, 'legacy'), f.ocr_error
          FROM sr_frames f
          JOIN sr_apps a ON a.id = f.app_id
          LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -4203,7 +4464,8 @@ pub fn list_frames_in_range_sampled(
                     COALESCE(t.subwindow_name, ''), t.domain,
                     f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                     COALESCE(f.starred, 0), COALESCE(f.note, ''),
-                    COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
+                    COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
+                    COALESCE(f.ocr_status, 'legacy'), f.ocr_error
              FROM sr_frames f
              JOIN sr_apps a ON a.id = f.app_id
              LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -4263,7 +4525,7 @@ fn list_frames_in_range_inner(
 ) -> AppResult<Vec<SrFrameItem>> {
     let lim = limit.clamp(1, 2000);
     let cap_clause = if capture_only {
-        "AND a.privacy_mode = 'capture'"
+        "AND a.privacy_mode = 'capture' AND COALESCE(f.ocr_status, 'legacy') IN ('done', 'legacy')"
     } else {
         ""
     };
@@ -4274,7 +4536,8 @@ fn list_frames_in_range_inner(
                 COALESCE(t.subwindow_name, ''), t.domain,
                 f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                 COALESCE(f.starred, 0), COALESCE(f.note, ''),
-                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
+                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
+                COALESCE(f.ocr_status, 'legacy'), f.ocr_error
          FROM sr_frames f
          JOIN sr_apps a ON a.id = f.app_id
          LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -4891,11 +5154,13 @@ pub fn sample_ambient_frames(
                 COALESCE(t.subwindow_name, ''), t.domain,
                 f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                 COALESCE(f.starred, 0), COALESCE(f.note, ''),
-                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
+                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
+                COALESCE(f.ocr_status, 'legacy'), f.ocr_error
          FROM sr_frames f
          JOIN sr_apps a ON a.id = f.app_id
          LEFT JOIN sr_title_dict t ON t.id = f.title_id
          WHERE a.privacy_mode = 'capture'
+           AND COALESCE(f.ocr_status, 'legacy') IN ('done', 'legacy')
          ORDER BY f.ts_ms DESC
          LIMIT ?1",
     )?;

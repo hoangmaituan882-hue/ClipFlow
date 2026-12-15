@@ -16,6 +16,7 @@ mod capture;
 mod cleanup;
 mod clipboard;
 mod commands;
+mod diagnostics;
 mod editor;
 mod error;
 mod events;
@@ -464,6 +465,8 @@ pub fn run() {
             commands::system::speak_voices,
             commands::system::mcp_status,
             commands::system::mcp_regenerate_token,
+            commands::system::system_memory_snapshot,
+            commands::system::system_reclaim_memory,
             commands::system::window_set_bounds,
             commands::system::window_backdrop,
             commands::system::window_backdrop_fade,
@@ -633,6 +636,9 @@ pub fn run() {
             commands::screen_record::screen_record_ocr_queue_stats,
             commands::screen_record::screen_record_enqueue_day_ocr_upgrade,
             commands::screen_record::screen_record_reocr_frame,
+            commands::screen_record::screen_record_local_ocr_status,
+            commands::screen_record::screen_record_local_ocr_backfill_start,
+            commands::screen_record::screen_record_local_ocr_backfill_cancel,
             commands::screen_record::screen_record_list_day_gaps,
             commands::screen_record::screen_record_parse_manual_backfill,
             commands::screen_record::screen_record_apply_manual_backfill,
@@ -787,7 +793,7 @@ fn on_ready(app: &AppHandle) {
     // 预建按下快捷键 / 选中文字就要立刻出来的：截图遮罩、剪贴板面板（划词小圆点在
     // `reconfigure` 里按设置建）。别的窗口用到才建、闲置一阵就释放，见 lifecycle.rs
     capture::overlay::prewarm(app);
-    clipboard::panel::prewarm(app);
+    clipboard::panel::prewarm_if_configured(app);
     lifecycle::start(app);
     translate::selection::reconfigure(app);
     notes::reconfigure(app);

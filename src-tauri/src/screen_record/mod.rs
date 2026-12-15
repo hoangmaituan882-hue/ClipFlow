@@ -75,6 +75,12 @@ pub struct ScreenRecordLiveTick {
     pub continuous_stage_ms: i64,
     pub today_active_ms: i64,
     pub today_focus_pct: f64,
+    /// 单调递增心跳序号（B2：防乱序覆盖）
+    pub seq: u64,
+    /// 会话边界版本号（仅在切应用/切分期/离开/手动编辑时递增，驱动前端按需刷新 `sr-day`）
+    pub session_rev: u64,
+    /// 本次快照生成时刻（Unix 毫秒）
+    pub as_of_ms: i64,
 }
 
 struct TrackerRuntime {
@@ -87,6 +93,8 @@ struct TrackerRuntime {
     app_cache_gen: AtomicU64,
     rules_projects_gen: AtomicU64,
     frames_bytes_gen: AtomicU64,
+    session_rev: AtomicU64,
+    tick_seq: AtomicU64,
     frames_bytes_cache: Mutex<Option<(u64, i64)>>,
     resume_pending: AtomicBool,
     stop: AtomicBool,
@@ -105,26 +113,36 @@ impl TrackerRuntime {
             || self.user_paused.load(Ordering::Relaxed)
     }
 
+    fn snapshot_wake_seq(&self) -> u64 {
+        *self.wake_seq.lock()
+    }
+
     fn wake_tracker(&self) {
         let mut seq = self.wake_seq.lock();
         *seq = seq.wrapping_add(1);
         self.wake_cv.notify_all();
     }
 
-    fn wait_until(&self, deadline: Instant) {
+    fn wait_until(&self, deadline: Instant, observed: u64) -> bool {
         let mut seq = self.wake_seq.lock();
         loop {
             if self.stop.load(Ordering::Relaxed) {
-                return;
+                return true;
+            }
+            if *seq != observed {
+                return true;
             }
             let now = Instant::now();
             if now >= deadline {
-                return;
+                return false;
             }
             let wait = deadline.saturating_duration_since(now);
             let res = self.wake_cv.wait_for(&mut seq, wait);
+            if *seq != observed {
+                return true;
+            }
             if res.timed_out() {
-                return;
+                return false;
             }
         }
     }
@@ -142,6 +160,16 @@ struct LiveState {
     last_flow_hwnd: u64,
     last_flow_exe: Option<String>,
     last_flow_app_name: Option<String>,
+    /// 轻量当日汇总内存缓存（避免 `live_tick()` 每次推送重复扫描 SQLite，B2）
+    cached_totals_day: String,
+    cached_active_ms: i64,
+    cached_focus_pct: f64,
+    cached_totals_at_ms: i64,
+    cached_totals_rev: u64,
+}
+
+pub(crate) fn bump_session_rev() {
+    rt().session_rev.fetch_add(1, Ordering::SeqCst);
 }
 
 static RUNTIME: OnceLock<TrackerRuntime> = OnceLock::new();
@@ -157,6 +185,8 @@ fn rt() -> &'static TrackerRuntime {
         app_cache_gen: AtomicU64::new(0),
         rules_projects_gen: AtomicU64::new(1),
         frames_bytes_gen: AtomicU64::new(1),
+        session_rev: AtomicU64::new(1),
+        tick_seq: AtomicU64::new(0),
         frames_bytes_cache: Mutex::new(None),
         resume_pending: AtomicBool::new(false),
         stop: AtomicBool::new(false),
@@ -378,22 +408,50 @@ pub fn focus_last_flow_window() -> bool {
 
 pub fn live_tick(app: &AppHandle) -> ScreenRecordLiveTick {
     let day_key = repo::today_day_key();
-    let (active_ms, focus_pct) = state(app)
-        .db
-        .with(|c| {
-            let (totals, fp) = repo::query_day_stage_totals(c, &day_key)?;
-            Ok((totals.active_ms, fp))
-        })
-        .unwrap_or((0, 0.0));
-
     let r = rt();
-    let l = r.live.lock();
     let now = now_ms();
+    let session_rev = r.session_rev.load(Ordering::Acquire);
+
+    // 优先复用 `tracker_loop` 刚算好的 5 秒内热缓存，杜绝每次广播重复扫库（B2）
+    let cached = {
+        let l = r.live.lock();
+        if l.cached_totals_day == day_key
+            && l.cached_totals_rev == session_rev
+            && now.saturating_sub(l.cached_totals_at_ms) < 5_000
+        {
+            Some((l.cached_active_ms, l.cached_focus_pct))
+        } else {
+            None
+        }
+    };
+
+    let (active_ms, focus_pct) = match cached {
+        Some(v) => v,
+        None => {
+            let fresh = state(app)
+                .db
+                .with(|c| {
+                    let (totals, fp) = repo::query_day_stage_totals(c, &day_key)?;
+                    Ok((totals.active_ms, fp))
+                })
+                .unwrap_or((0, 0.0));
+            let mut l = r.live.lock();
+            l.cached_totals_day = day_key.clone();
+            l.cached_active_ms = fresh.0;
+            l.cached_focus_pct = fresh.1;
+            l.cached_totals_at_ms = now;
+            l.cached_totals_rev = session_rev;
+            fresh
+        }
+    };
+
+    let l = r.live.lock();
     let continuous = if l.stage_started_ms > 0 {
         (now - l.stage_started_ms).max(0)
     } else {
         0
     };
+    let seq = r.tick_seq.fetch_add(1, Ordering::Relaxed) + 1;
 
     ScreenRecordLiveTick {
         day_key,
@@ -409,6 +467,9 @@ pub fn live_tick(app: &AppHandle) -> ScreenRecordLiveTick {
         continuous_stage_ms: continuous,
         today_active_ms: active_ms,
         today_focus_pct: focus_pct,
+        seq,
+        session_rev,
+        as_of_ms: now,
     }
 }
 
@@ -461,21 +522,47 @@ pub(crate) fn is_sleep_away_gap(resumed: bool, mono_elapsed: Duration, wall_gap_
         || wall_gap_ms > (SLEEP_GAP_SECS as i64 * 1000)
 }
 
+#[derive(Clone)]
+struct PrevActiveSegment {
+    hwnd: u64,
+    exe_key: String,
+    raw_title: String,
+    app_id: i64,
+    title_id: Option<i64>,
+    stage: String,
+    project_id: Option<String>,
+    rule_id: Option<i64>,
+    is_track_only: bool,
+    custom_interval_s: Option<u32>,
+}
+
 fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
     let r = rt();
+    // 订阅 Windows 多订阅者前台窗口/标题切换事件，切窗时 <5ms 立刻唤醒计时循环；
+    // 稳态驻留同窗期间自适应放宽心跳步长至 3–5 秒，显著降低空闲唤醒与 CPU（B1）。
+    let _fg_guard = platform::watch_foreground_and_title(Arc::new(|_| {
+        rt().wake_tracker();
+    }));
+    let has_fg_hook = _fg_guard.is_some();
+
     let mut last_mono = Instant::now();
     let mut next_tick_deadline = last_mono + POLL_INTERVAL;
     let mut last_wall_ms = now_ms();
     let mut last_companion_ms = last_wall_ms;
+    let mut last_companion_mono = last_mono;
+    let mut last_totals_sync_mono: Option<Instant> = None;
+    let mut last_tick_emit_mono = last_mono;
+    let mut last_cache_clear_mono = last_mono;
+    let mut last_dynamics_mono = last_mono;
     let mut last_keys = input_stats::today_tick(&app).today_keystrokes;
     let mut app_cache: HashMap<String, SrApp> = HashMap::new();
     let mut seen_cache_gen = r.app_cache_gen.load(Ordering::Relaxed);
-    let mut tick_count: u64 = 0;
     let mut last_emit_stage = String::new();
     let mut last_emit_app = String::new();
     let mut has_active_call = false;
     let mut prev_active_audio_keys: HashSet<String> = HashSet::new();
     let mut audio_silence_breaks: HashMap<String, i64> = HashMap::new();
+    let mut prev_active: Option<PrevActiveSegment> = None;
     // 隐私窗口 / 忽略应用 / 离线断档后阻断下一次活跃切片与伴随音轨合并，避免把中间空窗桥接进前一段时长（I2 / I1-1）
     let mut privacy_gap_broken = false;
     let mut last_privacy_break_ms: i64 = last_wall_ms;
@@ -486,22 +573,44 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
     let mut cached_focus_ms: i64 = 0;
     let mut cached_distract_ms: i64 = 0;
     let mut cached_focus_pct: f64 = 0.0;
-    let mut last_totals_sync_tick: u64 = 0;
 
     let mut cached_rules: Vec<SrRule> = Vec::new();
     let mut cached_projects: Vec<SrProject> = Vec::new();
     let mut seen_rules_gen: u64 = 0;
     let mut last_auto_session_id: Option<i64> = None;
+    let mut observed_wake_seq = r.snapshot_wake_seq();
 
     while !r.stop.load(Ordering::Relaxed) {
-        r.wait_until(next_tick_deadline);
+        let _woken_early = r.wait_until(next_tick_deadline, observed_wake_seq);
         if r.stop.load(Ordering::Relaxed) {
             break;
         }
-        tick_count = tick_count.wrapping_add(1);
+        // 在执行采样与 DB 写入前先拍摄 wake_seq：采样期间若到达切窗事件，下轮 wait_until 立即唤醒绝不丢信号
+        observed_wake_seq = r.snapshot_wake_seq();
 
         let now_mono = Instant::now();
-        next_tick_deadline = advance_monotonic_deadline(next_tick_deadline, now_mono);
+        let steady_step = if has_fg_hook {
+            if !r.enabled.load(Ordering::Relaxed) || r.is_capture_paused() {
+                Duration::from_secs(5)
+            } else {
+                let global_secs = state(&app)
+                    .with_settings(|s| s.screen_record.capture_interval_secs)
+                    .clamp(1, 5);
+                let effective_secs = prev_active
+                    .as_ref()
+                    .and_then(|p| p.custom_interval_s)
+                    .unwrap_or(global_secs)
+                    .clamp(1, 5);
+                Duration::from_secs(u64::from(effective_secs).min(3))
+            }
+        } else {
+            POLL_INTERVAL
+        };
+        next_tick_deadline = if has_fg_hook {
+            now_mono + steady_step
+        } else {
+            advance_monotonic_deadline(next_tick_deadline, now_mono)
+        };
         let now_wall = now_ms();
         let mono_elapsed = now_mono.saturating_duration_since(last_mono);
         let wall_gap = now_wall - last_wall_ms;
@@ -514,9 +623,11 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
         }
 
         if !r.enabled.load(Ordering::Relaxed) {
+            prev_active = None;
             privacy_gap_broken = true;
             last_privacy_break_ms = now_wall;
             last_companion_ms = now_wall;
+            last_companion_mono = now_mono;
             has_active_call = false;
             prev_active_audio_keys.clear();
             {
@@ -544,9 +655,11 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
 
         // 睡眠 / 合盖休眠 / 唤醒断档保护：中间断档显式记为 away，且重置伴随音轨基线不回填固定 10 秒（P1-02）
         if is_sleep_away_gap(resumed, mono_elapsed, wall_gap) {
+            prev_active = None;
             privacy_gap_broken = true;
             last_privacy_break_ms = now_wall;
             last_companion_ms = now_wall;
+            last_companion_mono = now_mono;
             has_active_call = false;
             prev_active_audio_keys.clear();
             let away_start = last_wall_ms;
@@ -570,6 +683,8 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                     )
                 }) {
                     tracing::warn!("写入睡眠/唤醒 away 断档失败：{err}");
+                } else {
+                    bump_session_rev();
                 }
             }
             last_mono = now_mono;
@@ -612,10 +727,53 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
         let idle_limit_ms = cfg.idle_away_secs.clamp(30, 3600) * 1000;
         let is_away = sample.is_locked_or_inactive || sample.idle_ms >= idle_limit_ms;
 
+        // 事件驱动唤醒时先结算上一已授权活动段（B1）：若本次已切窗/标题变化/离开/进隐私，
+        // 将 `seg_start..seg_end` 精确归属给刚刚离开的旧活动段，绝不把旧窗口停留时间误算到新窗口或吞掉。
+        let switched_away_from_prev = prev_active.as_ref().is_some_and(|prev| {
+            is_away
+                || !collect_activity
+                || sample.hwnd != prev.hwnd
+                || sample.exe_key != prev.exe_key
+                || (!prev.is_track_only && sample.title != prev.raw_title)
+        });
+        let mut keys_for_current = keys_delta;
+        let mut current_seg_start = seg_start;
+        if switched_away_from_prev {
+            if let Some(prev) = prev_active.take() {
+                if !is_away {
+                    let prev_keys = if prev.is_track_only { 0 } else { keys_delta };
+                    let _ = st.db.with(|c| {
+                        repo::record_session_slice_with_merge(
+                            c,
+                            &SessionSliceInput {
+                                start_ms: seg_start,
+                                end_ms: seg_end,
+                                app_id: Some(prev.app_id),
+                                title_id: prev.title_id,
+                                stage: &prev.stage,
+                                project_id: prev.project_id.as_deref(),
+                                rule_id: prev.rule_id,
+                                source: "auto",
+                                manual_note: None,
+                                keystrokes_delta: prev_keys,
+                            },
+                            !privacy_gap_broken,
+                        )
+                    });
+                    bump_session_rev();
+                    keys_for_current = 0;
+                    // 新窗口立即在 seg_end 启动，后续切片自然续写
+                    current_seg_start = seg_end.saturating_sub(1);
+                }
+            }
+        }
+
         if is_away {
+            prev_active = None;
             privacy_gap_broken = true;
             last_privacy_break_ms = seg_end;
             last_companion_ms = seg_end;
+            last_companion_mono = now_mono;
             has_active_call = false;
             prev_active_audio_keys.clear();
             if collect_idle {
@@ -642,6 +800,7 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
             let mut l = r.live.lock();
             if l.current_stage != "away" {
                 l.stage_started_ms = seg_start;
+                bump_session_rev();
             }
             l.current_app = None;
             l.current_exe = None;
@@ -658,9 +817,11 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                 cfg.island_sync,
             );
         } else if !collect_activity {
+            prev_active = None;
             privacy_gap_broken = true;
             last_privacy_break_ms = seg_end;
             last_companion_ms = seg_end;
+            last_companion_mono = now_mono;
             has_active_call = false;
             prev_active_audio_keys.clear();
             let mut l = r.live.lock();
@@ -680,15 +841,18 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
             &sample.title,
             cfg.skip_private_windows,
         ) {
+            prev_active = None;
             // 按 D1 / I2：隐私窗口（无痕浏览器 / 密码管理器）在 upsert_app 与伴随音轨写入之前即刻拦截，不留应用档案、会话、音轨、标题或截图
             privacy_gap_broken = true;
             last_privacy_break_ms = seg_end;
             last_companion_ms = seg_end;
+            last_companion_mono = now_mono;
             has_active_call = false;
             prev_active_audio_keys.clear();
             let mut l = r.live.lock();
             if l.current_stage != "privacy" {
                 l.stage_started_ms = seg_start;
+                bump_session_rev();
             }
             l.current_app = None;
             l.current_exe = None;
@@ -707,6 +871,7 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
             if last_emit_stage != "privacy" {
                 last_emit_stage = "privacy".into();
                 last_emit_app.clear();
+                last_tick_emit_mono = now_mono;
                 let tick = live_tick(&app);
                 let _ = app.emit(events::SCREEN_RECORD_TICK, &tick);
             }
@@ -766,10 +931,12 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
             };
 
             if app_row.privacy_mode == "ignore" {
+                    prev_active = None;
                     // 按 D1 / I2：完全忽略的应用不留活动、不留伴随音轨、不留标题/截图，并阻断前后会话合并
                     privacy_gap_broken = true;
                     last_privacy_break_ms = seg_end;
                     last_companion_ms = seg_end;
+                    last_companion_mono = now_mono;
                     has_active_call = false;
                     prev_active_audio_keys.clear();
                     let mut l = r.live.lock();
@@ -791,7 +958,10 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                     // 仅在非 away / 非隐私窗口 / 非 ignore 的活跃态下采集 WASAPI 伴随音频（I1-1）
                     // 直接实时查 DB 获取音频应用 privacy_mode（绝不依赖 app_cache），DB 异常保守跳过；
                     // 合并候选严格要求旧记录 end_ms >= last_privacy_break_ms，杜绝 A→隐私空窗→B→A 跨断点桥接。
-                    if tick_count % COMPANION_EVERY_TICKS == 0 {
+                    if now_mono.saturating_duration_since(last_companion_mono)
+                        >= Duration::from_secs(COMPANION_EVERY_TICKS)
+                    {
+                        last_companion_mono = now_mono;
                         let audio_apps = platform::list_active_audio_apps();
                         let mut allowed_audio: Vec<(platform::ActiveAudioApp, Option<i64>)> =
                             Vec::new();
@@ -901,7 +1071,7 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                             outcome.is_video_learn,
                         )
                     };
-                    let effective_keys_delta = if is_track_only { 0 } else { keys_delta };
+                    let effective_keys_delta = if is_track_only { 0 } else { keys_for_current };
                     let allow_merge = !privacy_gap_broken;
 
                     let session_write = st.db.with(|c| {
@@ -923,7 +1093,7 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                         let sid = repo::record_session_slice_with_merge(
                             c,
                             &SessionSliceInput {
-                                start_ms: seg_start,
+                                start_ms: current_seg_start,
                                 end_ms: seg_end,
                                 app_id: Some(app_row.id),
                                 title_id: tid,
@@ -938,6 +1108,7 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                         )?;
                         // 仅在新会话创建时按会话口径累计规则命中，与重算口径一致（P2-06）
                         if sid.is_some() && sid != last_auto_session_id {
+                            bump_session_rev();
                             for rid in &effective_rule_ids {
                                 if let Err(err) = repo::increment_rule_hit(c, *rid) {
                                     tracing::warn!(rule_id = *rid, "更新规则命中计数失败：{err}");
@@ -950,6 +1121,29 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                         Ok(pair) => {
                             privacy_gap_broken = false;
                             last_auto_session_id = pair.1;
+                            let app_custom_interval = if app_row.custom_enabled {
+                                app_row.custom_interval_s.map(|v| v.clamp(1, 300) as u32)
+                            } else {
+                                None
+                            };
+                            if has_fg_hook && !r.is_capture_paused() {
+                                if let Some(custom_s) = app_custom_interval {
+                                    let tight_step = Duration::from_secs(u64::from(custom_s.clamp(1, 3)));
+                                    next_tick_deadline = next_tick_deadline.min(now_mono + tight_step);
+                                }
+                            }
+                            prev_active = Some(PrevActiveSegment {
+                                hwnd: sample.hwnd,
+                                exe_key: sample.exe_key.clone(),
+                                raw_title: sample.title.clone(),
+                                app_id: app_row.id,
+                                title_id: pair.0,
+                                stage: effective_stage.clone(),
+                                project_id: effective_project_id.clone(),
+                                rule_id: effective_rule_id,
+                                is_track_only,
+                                custom_interval_s: app_custom_interval,
+                            });
                             pair
                         }
                         Err(err) => {
@@ -1037,8 +1231,8 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                     // 仅跨日或每 5 秒查一次轻量 `query_day_stage_totals`（绝不每秒扫描 `sr_frames` 全表体积，P2-01），中间 tick 按增量更新
                     let day_key = repo::today_day_key();
                     let need_totals_refresh = cached_totals_day != day_key
-                        || last_totals_sync_tick == 0
-                        || tick_count.saturating_sub(last_totals_sync_tick) >= 5;
+                        || last_totals_sync_mono
+                            .is_none_or(|t| now_mono.saturating_duration_since(t) >= Duration::from_secs(5));
                     if need_totals_refresh {
                         match st.db.with(|c| repo::query_day_stage_totals(c, &day_key)) {
                             Ok((totals, focus_pct)) => {
@@ -1047,7 +1241,7 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                                 cached_focus_ms = totals.flow_ms + totals.create_ms;
                                 cached_distract_ms = totals.distract_ms;
                                 cached_focus_pct = focus_pct;
-                                last_totals_sync_tick = tick_count;
+                                last_totals_sync_mono = Some(now_mono);
                             }
                             Err(err) => {
                                 tracing::warn!("刷新当日分期总计失败：{err}");
@@ -1071,6 +1265,17 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                     let today_focus_ms = cached_focus_ms;
                     let today_distract_ms = cached_distract_ms;
                     let today_focus_pct = cached_focus_pct;
+
+                    // 同步热缓存到 LiveState，供 `live_tick(&app)` 零查库复用（B2）
+                    {
+                        let rev = r.session_rev.load(Ordering::Acquire);
+                        let mut l = r.live.lock();
+                        l.cached_totals_day = day_key;
+                        l.cached_active_ms = today_active_ms;
+                        l.cached_focus_pct = today_focus_pct;
+                        l.cached_totals_at_ms = now_wall;
+                        l.cached_totals_rev = rev;
+                    }
 
                     let drift_nudge_ms = if cfg.drift_nudge_mins == 0 {
                         0
@@ -1113,26 +1318,29 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
 
                     if last_emit_stage != effective_stage
                         || last_emit_app != app_row.display_name
-                        || tick_count % 5 == 0
+                        || now_mono.saturating_duration_since(last_tick_emit_mono) >= Duration::from_secs(5)
                     {
                         last_emit_stage = effective_stage;
                         last_emit_app = app_row.display_name;
+                        last_tick_emit_mono = now_mono;
                         let tick = live_tick(&app);
                         let _ = app.emit(events::SCREEN_RECORD_TICK, &tick);
                     }
                 }
         }
 
-        if tick_count % 15 == 0 {
+        if now_mono.saturating_duration_since(last_cache_clear_mono) >= Duration::from_secs(15) {
+            last_cache_clear_mono = now_mono;
             app_cache.clear();
         }
 
         // 每 5 分钟异步触发后台自动动态归纳（脱离主计时线程，绝不在计时循环内同步进入 DB 规划，P1-01 / P1-10）
-        if tick_count % 150 == 0
+        if now_mono.saturating_duration_since(last_dynamics_mono) >= Duration::from_secs(300)
             && cfg.auto_summarize
             && cfg.allow_ai_moments
             && dynamics::effective_moments_model_spec(&app).is_some()
         {
+            last_dynamics_mono = now_mono;
             let app_dyn = app.clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = dynamics::start_auto_batch_run(app_dyn) {
@@ -1496,9 +1704,7 @@ pub fn delete_calendar_event(app: &AppHandle, id: &str) -> AppResult<bool> {
 pub fn copy_frame_image(app: &AppHandle, frame_id: i64) -> AppResult<()> {
     let st = state(app);
     let cfg = st.screen_record_settings();
-    let Some(frame) = st.db.with(|c| repo::get_frame_by_id(c, frame_id))? else {
-        return Err(AppError::msg("未找到对应的回溯截帧"));
-    };
+    let frame = st.db.with(|c| repo::assert_frame_export_ready(c, frame_id))?;
     let abs = storage_stats::resolve_frame_abs_path(&st.paths, &cfg, &frame.rel_path);
     if !abs.is_file() {
         return Err(AppError::msg("截帧图片文件不存在"));
@@ -1518,9 +1724,7 @@ pub fn copy_frame_image(app: &AppHandle, frame_id: i64) -> AppResult<()> {
 pub fn frame_to_note(app: &AppHandle, frame_id: i64) -> AppResult<NoteItem> {
     let st = state(app);
     let cfg = st.screen_record_settings();
-    let Some(frame) = st.db.with(|c| repo::get_frame_by_id(c, frame_id))? else {
-        return Err(AppError::msg("未找到对应的回溯截帧"));
-    };
+    let frame = st.db.with(|c| repo::assert_frame_export_ready(c, frame_id))?;
     let abs = storage_stats::resolve_frame_abs_path(&st.paths, &cfg, &frame.rel_path);
     if !abs.is_file() {
         return Err(AppError::msg("截帧图片文件不存在"));
@@ -1590,6 +1794,7 @@ pub fn reclassify_session(
     let ok = state(app)
         .db
         .with(|c| repo::reclassify_session(c, session_id, stage, project_id))?;
+    bump_session_rev();
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("sessions"));
     Ok(ok)
 }
@@ -4119,5 +4324,66 @@ mod stage1_tests {
         assert!(p95_ms <= 200, "60s real pacing P95 error must be <= 200ms, got {p95_ms}ms");
         assert!(drift_ms <= 2_000, "60s DB persisted vs wall drift must be <= 2000ms, got {drift_ms}ms");
         assert!(completed_maint_scans > 0, "concurrent 3000-row batched maintenance must complete scans");
+    }
+
+    #[test]
+    fn tracker_wait_until_wakes_immediately_on_wake_seq_increment() {
+        use std::sync::atomic::{AtomicBool, AtomicU64};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        use parking_lot::{Condvar, Mutex};
+
+        use super::{LiveState, TrackerRuntime};
+
+        let runtime = Arc::new(TrackerRuntime {
+            enabled: AtomicBool::new(true),
+            capture_enabled: AtomicBool::new(false),
+            user_paused: AtomicBool::new(false),
+            last_cfg_capture_enabled: AtomicBool::new(false),
+            last_cfg_privacy_blur: AtomicBool::new(false),
+            privacy_blur: AtomicBool::new(false),
+            app_cache_gen: AtomicU64::new(0),
+            rules_projects_gen: AtomicU64::new(1),
+            frames_bytes_gen: AtomicU64::new(1),
+            session_rev: AtomicU64::new(1),
+            tick_seq: AtomicU64::new(0),
+            frames_bytes_cache: Mutex::new(None),
+            resume_pending: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            wake_seq: Mutex::new(0),
+            wake_cv: Condvar::new(),
+            tracker_thread: Mutex::new(None),
+            visual: Mutex::new(None),
+            live: Mutex::new(LiveState::default()),
+        });
+
+        let rt_bg = Arc::clone(&runtime);
+        let observed = runtime.snapshot_wake_seq();
+        let t0 = Instant::now();
+        let waker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            rt_bg.wake_tracker();
+        });
+        let woken = runtime.wait_until(t0 + Duration::from_secs(30), observed);
+        let elapsed = t0.elapsed();
+        let _ = waker.join();
+        assert!(woken, "wait_until must return true when woken by wake_tracker");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "wait_until must wake promptly instead of sleeping to deadline, got {:?}",
+            elapsed
+        );
+
+        // 采样/写库期间到达的切窗唤醒绝不能在下一轮 wait_until 中丢失
+        let pre_sample_seq = runtime.snapshot_wake_seq();
+        runtime.wake_tracker();
+        let t1 = Instant::now();
+        let woken_after_work = runtime.wait_until(t1 + Duration::from_secs(30), pre_sample_seq);
+        assert!(woken_after_work, "pre-wait wake_tracker must wake wait_until immediately");
+        assert!(
+            t1.elapsed() < Duration::from_millis(200),
+            "pre-wait wake must not sleep to deadline"
+        );
     }
 }

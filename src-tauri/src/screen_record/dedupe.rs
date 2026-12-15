@@ -23,22 +23,79 @@ pub fn dedupe_threshold_for(sensitivity: &str) -> u32 {
     }
 }
 
-/// 计算一帧画面的 256-bit dHash（32 字节）：去 Alpha 灰度 → 17×16 Lanczos3 → 16×16 水平差分比较。
-pub fn compute_dhash256(img: &RgbaImage) -> [u8; 32] {
-    let gray = DynamicImage::ImageRgba8(img.clone()).into_luma8();
-    let resized = imageops::resize(&gray, 17, 16, FilterType::Lanczos3);
+/// 计算一帧画面的 17×16 网格平均亮度（栈上 `[u8; 272]`，零堆分配、零整图克隆）。
+///
+/// 对每个网格采用最多 8×8 分层等距采样直接读取 `&RgbaImage` 原始切片并用 BT.601 定点公式求灰度：
+/// `(77 * R + 150 * G + 29 * B) >> 8`。小图（宽 < 17 或高 < 16）自动退化为最近邻/全像素覆盖，永不越界或溢出。
+pub fn compute_luma_grid_17x16(img: &RgbaImage) -> [u8; 272] {
+    let mut grid = [0u8; 272];
+    let w = img.width() as usize;
+    let h = img.height() as usize;
+    if w == 0 || h == 0 {
+        return grid;
+    }
+    let raw = img.as_raw();
+    let row_stride = w.saturating_mul(4);
+
+    for row in 0..16usize {
+        let y0 = (row * h) / 16;
+        let y1 = (((row + 1) * h) / 16).max(y0 + 1).min(h);
+        let cell_h = y1 - y0;
+        let sy_count = cell_h.min(8);
+
+        for col in 0..17usize {
+            let x0 = (col * w) / 17;
+            let x1 = (((col + 1) * w) / 17).max(x0 + 1).min(w);
+            let cell_w = x1 - x0;
+            let sx_count = cell_w.min(8);
+
+            let mut sum: u32 = 0;
+            let mut count: u32 = 0;
+            for sy in 0..sy_count {
+                let y = y0 + (sy * cell_h + cell_h / (2 * sy_count)) / sy_count;
+                let y_clamped = y.min(h - 1);
+                let row_off = y_clamped * row_stride;
+                for sx in 0..sx_count {
+                    let x = x0 + (sx * cell_w + cell_w / (2 * sx_count)) / sx_count;
+                    let x_clamped = x.min(w - 1);
+                    let off = row_off + x_clamped * 4;
+                    if let Some(px) = raw.get(off..off + 3) {
+                        let luma = (77u32 * u32::from(px[0])
+                            + 150u32 * u32::from(px[1])
+                            + 29u32 * u32::from(px[2]))
+                            >> 8;
+                        sum += luma;
+                        count += 1;
+                    }
+                }
+            }
+            grid[row * 17 + col] = if count > 0 { (sum / count) as u8 } else { 0 };
+        }
+    }
+    grid
+}
+
+fn dhash_from_grid(grid: &[u8; 272]) -> [u8; 32] {
     let mut hash = [0u8; 32];
-    for row in 0..16u32 {
-        for col in 0..16u32 {
-            let left = resized.get_pixel(col, row).0[0];
-            let right = resized.get_pixel(col + 1, row).0[0];
+    for row in 0..16usize {
+        let base = row * 17;
+        for col in 0..16usize {
+            let left = grid[base + col];
+            let right = grid[base + col + 1];
             if left < right {
-                let bit = (row * 16 + col) as usize;
+                let bit = row * 16 + col;
                 hash[bit >> 3] |= 1u8 << (bit & 7);
             }
         }
     }
     hash
+}
+
+/// 计算一帧画面的 256-bit dHash（32 字节）：零拷贝 17×16 分层网格灰度 → 16×16 水平差分比较。
+#[cfg(test)]
+pub fn compute_dhash256(img: &RgbaImage) -> [u8; 32] {
+    let grid = compute_luma_grid_17x16(img);
+    dhash_from_grid(&grid)
 }
 
 pub fn dhash_to_hex(hash: &[u8; 32]) -> String {
@@ -58,8 +115,16 @@ pub fn hamming_distance(a: &[u8; 32], b: &[u8; 32]) -> u32 {
     dist
 }
 
+/// 候选帧指纹：先 `evaluate()` 判定变化，待真正落盘入库成功后再 `commit()` 推进基线，
+/// 避免 OCR 失败、脱敏跳帧或权限撤回污染上一帧基线导致后续有效画面被误判为重复。
+#[derive(Clone, Copy, Debug)]
+pub struct FrameFingerprint {
+    pub hash: [u8; 32],
+    grid: [u8; 272],
+}
+
 pub struct FrameDeduper {
-    previous: Option<[u8; 32]>,
+    previous: Option<FrameFingerprint>,
     threshold: u32,
 }
 
@@ -75,24 +140,58 @@ impl FrameDeduper {
         self.threshold = threshold;
     }
 
-    /// 若与上一帧的 Hamming 距离超过阈值则返回 `Some(hash)` 并推进状态；静止画面返回 `None`。
-    /// 当 `threshold == 0`（关闭去重）时每帧均保留。
-    pub fn accept_if_changed(&mut self, img: &RgbaImage) -> Option<[u8; 32]> {
-        let hash = compute_dhash256(img);
+    /// 仅评估当前帧相对已提交基线是否发生显著变化，不提前修改 `previous`。
+    /// - `threshold == 0`（关闭去重）时每帧均返回 `Some`；
+    /// - 除整体 256-bit dHash Hamming 距离外，额外检测局部网格显著亮度变化，避免小弹窗/局部文字翻页漏抓。
+    pub fn evaluate(&self, img: &RgbaImage) -> Option<FrameFingerprint> {
+        let grid = compute_luma_grid_17x16(img);
+        let hash = dhash_from_grid(&grid);
+        let fp = FrameFingerprint { hash, grid };
         if self.threshold == 0 {
-            self.previous = Some(hash);
-            return Some(hash);
+            return Some(fp);
         }
         let changed = match self.previous {
             None => true,
-            Some(prev) => hamming_distance(&prev, &hash) > self.threshold,
+            Some(prev) => {
+                if hamming_distance(&prev.hash, &hash) > self.threshold {
+                    true
+                } else {
+                    // 局部变化补偿：小弹窗/通知/侧边栏翻页往往只改少数网格
+                    let (delta_min, min_cells) = if self.threshold <= 6 {
+                        (32u8, 2usize)
+                    } else if self.threshold >= 24 {
+                        (64u8, 4usize)
+                    } else {
+                        (48u8, 3usize)
+                    };
+                    let mut changed_cells = 0usize;
+                    for i in 0..272 {
+                        if prev.grid[i].abs_diff(grid[i]) >= delta_min {
+                            changed_cells += 1;
+                            if changed_cells >= min_cells {
+                                break;
+                            }
+                        }
+                    }
+                    changed_cells >= min_cells
+                }
+            }
         };
-        if changed {
-            self.previous = Some(hash);
-            Some(hash)
-        } else {
-            None
-        }
+        changed.then_some(fp)
+    }
+
+    /// 仅在帧已成功持久化后调用，推进去重基线。
+    pub fn commit(&mut self, fp: FrameFingerprint) {
+        self.previous = Some(fp);
+    }
+
+    /// 若与上一帧相比发生变化则返回 `Some(hash)` 并推进状态；静止画面返回 `None`。
+    /// 当 `threshold == 0`（关闭去重）时每帧均保留。
+    #[cfg(test)]
+    pub fn accept_if_changed(&mut self, img: &RgbaImage) -> Option<[u8; 32]> {
+        let fp = self.evaluate(img)?;
+        self.commit(fp);
+        Some(fp.hash)
     }
 }
 
@@ -270,5 +369,85 @@ mod tests {
         let (capped, ext_c) = encode_frame_image(&img, "webp", true, 32).unwrap();
         assert_eq!(ext_c, "jpg");
         assert!(capped.len() <= 36 * 1024);
+    }
+
+    #[test]
+    fn zero_copy_dhash_handles_degenerate_and_small_dimensions() {
+        let empty = RgbaImage::new(0, 0);
+        assert_eq!(compute_dhash256(&empty), [0u8; 32]);
+
+        let tiny = RgbaImage::from_pixel(1, 1, Rgba([200, 100, 50, 255]));
+        assert_eq!(compute_dhash256(&tiny), [0u8; 32]);
+
+        let mut small = RgbaImage::new(9, 7);
+        for y in 0..7 {
+            for x in 0..9 {
+                small.put_pixel(x, y, Rgba([(x * 28) as u8, (y * 32) as u8, 80, 255]));
+            }
+        }
+        let h = compute_dhash256(&small);
+        assert_ne!(h, [0u8; 32]);
+    }
+
+    #[test]
+    fn evaluate_does_not_mutate_baseline_until_commit_and_catches_small_popup() {
+        let base = RgbaImage::from_pixel(1920, 1080, Rgba([24, 28, 36, 255]));
+        let mut with_popup = base.clone();
+        // 角落弹出 360x220 亮色通知弹窗（仅占全屏 ~3.8% 面积）
+        for y in 780..1000 {
+            for x in 1500..1860 {
+                with_popup.put_pixel(x, y, Rgba([245, 247, 250, 255]));
+            }
+        }
+
+        let mut deduper = FrameDeduper::new(dedupe_threshold_for("balanced"));
+        let fp1 = deduper.evaluate(&base).unwrap();
+        // 未 commit 前再次 evaluate 相同帧仍应放行（说明未提前污染基线）
+        assert!(deduper.evaluate(&base).is_some());
+        deduper.commit(fp1);
+        // commit 后静止帧被去重
+        assert!(deduper.evaluate(&base).is_none());
+        // 小弹窗帧被局部网格亮度变化捕获
+        let fp2 = deduper.evaluate(&with_popup);
+        assert!(fp2.is_some(), "small bright popup should not be dropped");
+    }
+
+    #[test]
+    fn bench_zero_copy_dhash_4k_vs_legacy_lanczos3() {
+        let mut img = RgbaImage::new(3840, 2160);
+        let raw = img.as_mut();
+        for (idx, chunk) in raw.chunks_exact_mut(4).enumerate() {
+            let x = (idx % 3840) as u8;
+            let y = ((idx / 3840) % 256) as u8;
+            chunk[0] = x.wrapping_add(y);
+            chunk[1] = x ^ y;
+            chunk[2] = y.wrapping_mul(3);
+            chunk[3] = 255;
+        }
+
+        let t0 = std::time::Instant::now();
+        let h_fast = compute_dhash256(&img);
+        let fast_us = t0.elapsed().as_micros();
+
+        let t1 = std::time::Instant::now();
+        let gray = DynamicImage::ImageRgba8(img.clone()).into_luma8();
+        let resized = imageops::resize(&gray, 17, 16, FilterType::Lanczos3);
+        let mut h_legacy = [0u8; 32];
+        for row in 0..16u32 {
+            for col in 0..16u32 {
+                if resized.get_pixel(col, row).0[0] < resized.get_pixel(col + 1, row).0[0] {
+                    let bit = (row * 16 + col) as usize;
+                    h_legacy[bit >> 3] |= 1u8 << (bit & 7);
+                }
+            }
+        }
+        let legacy_us = t1.elapsed().as_micros();
+        let dist = hamming_distance(&h_fast, &h_legacy);
+        eprintln!(
+            "[A2 bench 4K] zero_copy={fast_us}us, legacy_lanczos3={legacy_us}us, speedup={:.1}x, hamming_vs_legacy={dist}",
+            (legacy_us as f64) / (fast_us.max(1) as f64)
+        );
+        assert_ne!(h_fast, [0u8; 32]);
+        assert!(fast_us < legacy_us, "zero-copy dHash should beat Lanczos3 on 4K");
     }
 }

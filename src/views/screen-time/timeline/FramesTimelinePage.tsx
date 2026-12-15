@@ -3,7 +3,7 @@
 // - 筛选与统计条：全部 / 收藏 / 有备注 + 叠层应用图标下拉（默认全部应用混排）+ 记录时段 / 本机存储与今日占用 / 时段数与排序
 // - 按小时分组的自适应缩略图网格：跨应用连续浏览、右键原生菜单、悬停标星、单帧备注行内可读预览、详情定位高亮回跳
 
-import { keepPreviousData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
@@ -23,10 +23,11 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { useEvent } from '@/lib/events';
 import { clipboard, screenRecord } from '@/lib/ipc';
 import { assetUrl } from '@/lib/platform';
 import { useSettings, useSettingsStore } from '@/lib/settings';
-import type { SrFrameItem } from '@/lib/types';
+import type { LocalOcrBackfillStatus, SrFrameItem } from '@/lib/types';
 import { Button } from '@/ui/controls';
 import { ContextMenu, type MenuItemSpec, notify } from '@/ui/overlays';
 
@@ -603,8 +604,92 @@ export function FramesTimelinePage({
     [snapshot?.hours],
   );
 
+  // 方案 Y：延迟按需本地 OCR 补识状态与实时进度
+  const localOcrQuery = useQuery<LocalOcrBackfillStatus>({
+    queryKey: ['sr-local-ocr-status', st.dayKey],
+    queryFn: () => screenRecord.localOcrStatus(st.dayKey),
+    staleTime: 5_000,
+  });
+  const [liveLocalOcr, setLiveLocalOcr] = useState<LocalOcrBackfillStatus | null>(null);
+  useEvent('screen-record-local-ocr-progress', (payload) => {
+    setLiveLocalOcr(payload);
+    if (!payload.running) {
+      void qc.invalidateQueries({ queryKey: ['sr-local-ocr-status'] });
+      void qc.invalidateQueries({ queryKey: ['sr-day-frames'] });
+    }
+  });
+  const localOcr = liveLocalOcr && (!liveLocalOcr.dayKey || liveLocalOcr.dayKey === st.dayKey)
+    ? liveLocalOcr
+    : localOcrQuery.data;
+  const pendingCount = localOcr?.pendingCount ?? 0;
+  const failedOcrCount = localOcr?.failedCount ?? 0;
+  const backfillRunning = Boolean(localOcr?.running);
+
   return (
     <div className="st-ft-page">
+      {(backfillRunning || pendingCount > 0 || failedOcrCount > 0) && (
+        <div
+          className="st-ft-bar"
+          style={{
+            marginBottom: 8,
+            padding: '8px 12px',
+            borderRadius: 10,
+            background: 'color-mix(in oklab, var(--st-accent, #5e5ce6) 9%, var(--st-card-subtle, transparent))',
+            border: '0.5px solid color-mix(in oklab, var(--st-accent, #5e5ce6) 24%, transparent)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+            <RefreshCw size={13} className={backfillRunning ? 'cn-spin' : undefined} />
+            <span>
+              {backfillRunning
+                ? isZh
+                  ? `正在本地补识与脱敏：${localOcr?.processed ?? 0} / ${localOcr?.total ?? 0}（完成后自动释放 OCR 内存）`
+                  : `Local OCR & redaction: ${localOcr?.processed ?? 0} / ${localOcr?.total ?? 0} (auto-releases RAM after)`
+                : isZh
+                  ? `今日有 ${pendingCount} 帧待本地文字识别与脱敏${failedOcrCount > 0 ? `（另有 ${failedOcrCount} 帧失败）` : ''}；未补识帧仅保留本机，不上传云端/AI`
+                  : `${pendingCount} frames pending local OCR & redaction${failedOcrCount > 0 ? ` (${failedOcrCount} failed)` : ''}; pending frames stay local only`}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {backfillRunning ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void screenRecord.localOcrBackfillCancel().catch(notify.error)}
+              >
+                {isZh ? '取消' : 'Cancel'}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  void screenRecord
+                    .localOcrBackfillStart({
+                      scope: 'day',
+                      dayKey: st.dayKey,
+                      includeFailed: pendingCount === 0 && failedOcrCount > 0,
+                    })
+                    .then((s) =>
+                      setLiveLocalOcr((prev) =>
+                        prev && prev.jobId && prev.jobId === s.jobId && !prev.running ? prev : s,
+                      ),
+                    )
+                    .catch(notify.error)
+                }
+              >
+                {pendingCount > 0
+                  ? isZh
+                    ? '空闲补识'
+                    : 'Run Local OCR'
+                  : isZh
+                    ? '重试失败帧'
+                    : 'Retry Failed'}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       {/* 顶部吸顶 24 小时应用色堆叠标尺（00–23） */}
       <section className="st-ft-ruler" aria-label={isZh ? '24 小时截图分布标尺' : '24-hour frame ruler'}>
         <div className="st-ft-ruler__grid">

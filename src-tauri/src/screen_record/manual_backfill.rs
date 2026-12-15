@@ -742,6 +742,7 @@ pub fn apply_manual_backfill(
         tx.commit()?;
         Ok(ids)
     })?;
+    crate::screen_record::bump_session_rev();
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("sessions"));
     Ok(ApplyBackfillResult {
         inserted_count: created_ids.len(),
@@ -757,6 +758,7 @@ pub fn update_manual_session(
         .db
         .with(|c| repo::update_manual_session(c, &input))?;
     if ok {
+        crate::screen_record::bump_session_rev();
         let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("sessions"));
     }
     Ok(ok)
@@ -767,6 +769,7 @@ pub fn delete_manual_sessions(app: &AppHandle, session_ids: Vec<i64>) -> AppResu
         .db
         .with(|c| repo::delete_manual_sessions(c, &session_ids))?;
     if n > 0 {
+        crate::screen_record::bump_session_rev();
         let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("sessions"));
     }
     Ok(n)

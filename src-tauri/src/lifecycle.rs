@@ -43,6 +43,7 @@ static HIDDEN_SINCE: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
 /// 页面加载完了（前端调 `window_ready`）。
 pub fn mark_ready(label: &str) {
+    crate::web_watch::clear(label);
     READY
         .lock()
         .get_or_insert_with(HashSet::new)
@@ -64,6 +65,12 @@ pub fn is_ready(label: &str) -> bool {
 
 /// 窗口没了（销毁事件里调）。下次再建要重新等页面报到。
 pub fn forget(label: &str) {
+    crate::web_watch::clear(label);
+    forget_ready_only(label);
+}
+
+/// 仅清除页面报到态与隐藏计时，不推进 `web_watch` 代次（供 `web_watch` 恢复流程在已认领本轮恢复代次后调用，P1-A）。
+pub(crate) fn forget_ready_only(label: &str) {
     if let Some(ready) = READY.lock().as_mut() {
         ready.remove(label);
     }
@@ -141,25 +148,41 @@ pub fn start(app: &AppHandle) {
         .ok();
 }
 
+/// 查询指定隐藏窗口距离自动释放的剩余秒数（仅已进入倒计时的受管窗口返回 `Some`）。
+pub fn release_left_secs(label: &str) -> Option<u64> {
+    let (_, after) = RELEASE_AFTER.iter().find(|&&(l, _)| l == label)?;
+    let since = HIDDEN_SINCE.lock().as_ref().and_then(|m| m.get(label).copied())?;
+    Some(after.saturating_sub(since.elapsed()).as_secs())
+}
+
 fn sweep(app: &AppHandle) {
     reap_zombie_overlays(app);
     let now = Instant::now();
-    let mut hidden = HIDDEN_SINCE.lock();
-    let hidden = hidden.get_or_insert_with(HashMap::new);
-    for &(label, after) in RELEASE_AFTER {
-        let Some(window) = app.get_webview_window(label) else {
-            hidden.remove(label);
-            continue;
-        };
-        // 收进程序坞的窗口不算藏着：那是用户放着待会儿要用的。销毁的话程序坞里会留下一个没有页面的空窗口
-        if crate::platform::is_window_visible(&window) || window.is_minimized().unwrap_or(false) {
-            hidden.remove(label);
-            continue;
+    let mut to_destroy: Vec<WebviewWindow> = Vec::new();
+    {
+        let mut hidden = HIDDEN_SINCE.lock();
+        let hidden = hidden.get_or_insert_with(HashMap::new);
+        for &(label, after) in RELEASE_AFTER {
+            let Some(window) = app.get_webview_window(label) else {
+                hidden.remove(label);
+                continue;
+            };
+            // 收进程序坞的窗口不算藏着：那是用户放着待会儿要用的。销毁的话程序坞里会留下一个没有页面的空窗口
+            if crate::platform::is_window_visible(&window) || window.is_minimized().unwrap_or(false) {
+                hidden.remove(label);
+                continue;
+            }
+            let since = *hidden.entry(label.to_string()).or_insert(now);
+            if now.duration_since(since) >= after {
+                hidden.remove(label);
+                to_destroy.push(window);
+            }
         }
-        let since = *hidden.entry(label.to_string()).or_insert(now);
-        if now.duration_since(since) >= after {
-            hidden.remove(label);
-            tracing::debug!(label, "窗口闲置，释放");
+    }
+    // 锁外复核再销毁，避免同步触发 WindowEvent::Destroyed -> forget() 重入 HIDDEN_SINCE 死锁
+    for window in to_destroy {
+        if !crate::platform::is_window_visible(&window) && !window.is_minimized().unwrap_or(false) {
+            tracing::debug!(label = window.label(), "窗口闲置，释放");
             let _ = window.destroy();
         }
     }

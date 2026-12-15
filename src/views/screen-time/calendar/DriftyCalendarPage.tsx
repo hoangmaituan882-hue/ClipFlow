@@ -390,7 +390,7 @@ export function DriftyCalendarPage({
   const { data: dayData } = useQuery({
     queryKey: ['sr-day', st.dayKey],
     queryFn: () => screenRecord.dayOverview(st.dayKey),
-    refetchInterval: 20_000,
+    refetchInterval: 60_000,
   });
 
   // 周视图 7 天数组（周一至周日）

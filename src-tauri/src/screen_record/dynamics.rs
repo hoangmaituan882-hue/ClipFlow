@@ -1079,21 +1079,22 @@ fn verify_moments_dispatch_in(
                 }
             }
             for &fid in frame_ids {
-                let row: Option<(String, Option<String>)> = c
+                let row: Option<(String, Option<String>, String)> = c
                     .query_row(
-                        "SELECT a.privacy_mode, f.redactions_json
+                        "SELECT a.privacy_mode, f.redactions_json, COALESCE(f.ocr_status, 'legacy')
                          FROM sr_frames f
                          JOIN sr_apps a ON a.id = f.app_id
                          WHERE f.id = ?1",
                         [fid],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
-                let ok = row.is_some_and(|(pm, red)| {
-                    crate::screen_record::ocr_pipeline::frame_eligible_for_cloud_upload(
-                        &pm,
-                        red.as_deref(),
-                    )
+                let ok = row.is_some_and(|(pm, red, status)| {
+                    (status == "done" || status == "legacy")
+                        && crate::screen_record::ocr_pipeline::frame_eligible_for_cloud_upload(
+                            &pm,
+                            red.as_deref(),
+                        )
                 });
                 if !ok {
                     return Ok(Err(DispatchBlockReason::PrivacyExcluded(
@@ -1201,6 +1202,7 @@ fn plan_day_segments_into(
              JOIN sr_apps a ON a.id = f.app_id
              WHERE f.ts_ms >= ?1 AND f.ts_ms < ?2
                AND a.privacy_mode = 'capture'
+               AND COALESCE(f.ocr_status, 'legacy') IN ('done', 'legacy')
              ORDER BY f.ts_ms ASC",
         )?;
         let rows = stmt.query_map(params![day_start, frame_end], |r| {
@@ -1507,7 +1509,8 @@ fn compute_window_activity(
              JOIN sr_apps a ON a.id = f.app_id
              LEFT JOIN sr_title_dict t ON t.id = f.title_id
              WHERE f.ts_ms >= ?1 AND f.ts_ms < ?2
-               AND a.privacy_mode = 'capture'",
+               AND a.privacy_mode = 'capture'
+               AND COALESCE(f.ocr_status, 'legacy') IN ('done', 'legacy')",
         )?;
         let rows = stmt.query_map(params![start_ms, end_ms], |r| {
             Ok((
@@ -1637,12 +1640,14 @@ fn load_frames_by_ids(conn: &Connection, ids: &[i64]) -> AppResult<Vec<SrFrameIt
                 COALESCE(t.subwindow_name, t.raw_title, a.display_name), t.domain,
                 f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                 COALESCE(f.starred, 0), COALESCE(f.note, ''),
-                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at
+                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
+                COALESCE(f.ocr_status, 'legacy'), f.ocr_error
          FROM sr_frames f
          JOIN sr_apps a ON a.id = f.app_id
          LEFT JOIN sr_title_dict t ON t.id = f.title_id
          WHERE f.id IN ({placeholders})
            AND a.privacy_mode = 'capture'
+           AND COALESCE(f.ocr_status, 'legacy') IN ('done', 'legacy')
          ORDER BY f.ts_ms ASC"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -1672,6 +1677,8 @@ fn load_frames_by_ids(conn: &Connection, ids: &[i64]) -> AppResult<Vec<SrFrameIt
             ocr_confidence: r.get::<_, Option<f64>>(20).unwrap_or(None),
             ocr_degraded: r.get::<_, i64>(21).unwrap_or(0) != 0,
             ocr_upgraded_at: r.get::<_, Option<i64>>(22).unwrap_or(None),
+            ocr_status: r.get::<_, String>(23).unwrap_or_else(|_| "legacy".into()),
+            ocr_error: r.get::<_, Option<String>>(24).unwrap_or(None),
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -4332,6 +4339,8 @@ mod tests {
             ocr_confidence: Some(0.9),
             ocr_degraded: false,
             ocr_upgraded_at: None,
+            ocr_status: "done".into(),
+            ocr_error: None,
         };
         let frames = vec![
             mk_frame(101, 1000),
