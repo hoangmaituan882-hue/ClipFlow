@@ -459,7 +459,7 @@ export function extractNoteTriggerSpecs(
           .replace(/\s+/g, ' ')
           .trim();
       const afterSlice = rawLine.slice(span.end, nextSpan ? nextSpan.start : rawLine.length);
-      const trailingTask = stripMd(afterSlice.replace(/^[\s,，:：;；—\-]+/, ''));
+      const trailingTask = stripMd(afterSlice.replace(/^[\s,，:：;；—-]+/, ''));
       const fallbackText = stripMd(cleanLine.replace(p.rawToken, ''));
       const preview = trailingTask || fallbackText || stripMd(cleanLine);
 

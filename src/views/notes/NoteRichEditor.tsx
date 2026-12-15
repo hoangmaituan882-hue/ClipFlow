@@ -212,7 +212,7 @@ const SLASH_COMMANDS: SlashCommandDef[] = [
 ];
 
 const GHOST_AT_RE =
-  /(?:^|[\s(（\[【,，])(@(?:(?:番茄|明天|今晚|到明天|下午|晚上)\s+[^\s]*|[^\s]*))$/i;
+  /(?:^|[\s(（[【,，])(@(?:(?:番茄|明天|今晚|到明天|下午|晚上)\s+[^\s]*|[^\s]*))$/i;
 
 const TODO_MD_RE = /^(\s*)[-*+]\s+\[([ xX])\]\s?(.*)$/;
 const BULLET_MD_RE = /^(\s*)[-*+]\s+(.*)$/;
@@ -256,7 +256,7 @@ function inlineMdToHtml(escaped: string): string {
   const tokens: string[] = [];
   const stash = (html: string) => {
     const idx = tokens.push(html) - 1;
-    return `\u0000TOK${idx}\u0000`;
+    return `\uE000TOK${idx}\uE000`;
   };
 
   // 1) 行内代码
@@ -279,7 +279,7 @@ function inlineMdToHtml(escaped: string): string {
   out = out.replace(/&lt;u&gt;(.+?)&lt;\/u&gt;/gi, '<u>$1</u>');
   out = out.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
   // 还原暂存节点
-  out = out.replace(/\u0000TOK(\d+)\u0000/g, (_m, idx: string) => tokens[Number(idx)] ?? '');
+  out = out.replace(/\uE000TOK(\d+)\uE000/g, (_m, idx: string) => tokens[Number(idx)] ?? '');
   return out;
 }
 

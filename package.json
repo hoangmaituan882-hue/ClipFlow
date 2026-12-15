@@ -11,8 +11,16 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "build:mac": "tauri build --bundles app && node scripts/mac-sign.mjs",
-    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint --cache --cache-location node_modules/.cache/eslint.cache .",
     "test": "vitest run",
+    "check:i18n": "node scripts/check-i18n.mjs",
+    "check:l0": "node scripts/verify.mjs l0",
+    "check:l1": "node scripts/verify.mjs l1",
+    "check:l2": "node scripts/verify.mjs l2",
+    "check:l3:bench": "node scripts/verify.mjs l3 --suite bench",
+    "check:l3:hw": "node scripts/verify.mjs l3 --suite hw",
+    "check:l3:live": "node scripts/verify.mjs l3 --suite live",
     "fetch-ocr": "node scripts/fetch-ocr.mjs"
   },
   "dependencies": {

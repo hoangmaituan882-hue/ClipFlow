@@ -12,17 +12,25 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
 const load = async (name) => (await import(`file:///${join(root, 'i18n', name).replace(/\\/g, '/')}`)).default;
 const zh = await load('zh-CN.ts');
 const en = await load('en-US.ts');
+const ja = await load('ja-JP.ts');
 
 const flatten = (obj, prefix = '', out = new Set()) => {
   for (const [k, v] of Object.entries(obj)) {
     const key = prefix ? `${prefix}.${k}` : k;
-    if (v && typeof v === 'object') flatten(v, key, out);
-    else out.add(key);
+    if (Array.isArray(v)) {
+      out.add(key);
+      flatten(v, key, out);
+    } else if (v && typeof v === 'object') {
+      flatten(v, key, out);
+    } else {
+      out.add(key);
+    }
   }
   return out;
 };
 const zhKeys = flatten(zh);
 const enKeys = flatten(en);
+const jaKeys = flatten(ja);
 
 const files = [];
 const walk = (dir) => {
@@ -43,17 +51,22 @@ for (const file of files) {
     const has = (set) => set.has(key) || set.has(`${key}_one`) || set.has(`${key}_other`);
     if (!has(zhKeys)) problems.push(`zh 缺 ${key}  (${file.slice(root.length + 1)})`);
     if (!has(enKeys)) problems.push(`en 缺 ${key}  (${file.slice(root.length + 1)})`);
+    if (!has(jaKeys)) problems.push(`ja 缺 ${key}  (${file.slice(root.length + 1)})`);
   }
   for (const m of src.matchAll(/\bt\(\s*`([^`$]+)\$\{/g)) {
     const prefix = m[1];
     if (![...zhKeys].some((k) => k.startsWith(prefix))) problems.push(`zh 缺分组 ${prefix}*  (${file.slice(root.length + 1)})`);
   }
 }
-for (const k of zhKeys) if (!enKeys.has(k)) problems.push(`en 少了 zh 里有的 ${k}`);
+for (const k of zhKeys) {
+  if (!enKeys.has(k)) problems.push(`en 少了 zh 里有的 ${k}`);
+  if (!jaKeys.has(k)) problems.push(`ja 少了 zh 里有的 ${k}`);
+}
 for (const k of enKeys) if (!zhKeys.has(k)) problems.push(`zh 少了 en 里有的 ${k}`);
+for (const k of jaKeys) if (!zhKeys.has(k)) problems.push(`zh 少了 ja 里有的 ${k}`);
 
 if (problems.length) {
   console.log([...new Set(problems)].join('\n'));
   process.exit(1);
 }
-console.log(`i18n OK：${files.length} 个文件，${zhKeys.size} 个 key`);
+console.log(`i18n OK：${files.length} 个文件，三语各 ${zhKeys.size} 个 key`);

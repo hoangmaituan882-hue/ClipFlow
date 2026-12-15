@@ -68,8 +68,8 @@ export function InputHardwareSettingsPanel({ settings, set }: InputHardwareSetti
   );
 
   const hw = hwQuery.data;
-  const keyboards = hw?.keyboards ?? [];
-  const mice = hw?.mice ?? [];
+  const keyboards = useMemo(() => hw?.keyboards ?? [], [hw?.keyboards]);
+  const mice = useMemo(() => hw?.mice ?? [], [hw?.mice]);
 
   const activeKeyboard = useMemo<DetectedInputDevice | null>(() => {
     if (keyboards.length === 0) return null;

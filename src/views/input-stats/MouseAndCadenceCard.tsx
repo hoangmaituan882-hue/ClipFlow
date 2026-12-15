@@ -90,7 +90,11 @@ export const MouseDistanceCard = memo(function MouseDistanceCard({
     mode === 'distance' ? b.meters : b.clicks;
 
   const maxBar = useMemo(
-    () => Math.max(mode === 'distance' ? 0.01 : 1, ...bars.map(metricOf)),
+    () =>
+      Math.max(
+        mode === 'distance' ? 0.01 : 1,
+        ...bars.map((b) => (mode === 'distance' ? b.meters : b.clicks)),
+      ),
     [bars, mode],
   );
   const nonZeroBars = bars.filter((b) => metricOf(b) > 0);
@@ -102,7 +106,7 @@ export const MouseDistanceCard = memo(function MouseDistanceCard({
     let best = -1;
     let bestVal = 0;
     bars.forEach((b, i) => {
-      const v = metricOf(b);
+      const v = mode === 'distance' ? b.meters : b.clicks;
       if (v > bestVal) {
         bestVal = v;
         best = i;
