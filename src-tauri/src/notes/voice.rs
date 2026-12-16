@@ -71,10 +71,7 @@ pub fn delete_audio(app: &AppHandle, rel_path: &str) {
     if !norm.starts_with("notes/audio/") || norm.contains("..") {
         return;
     }
-    let abs = state(app).paths.abs(&norm);
-    if abs.is_file() {
-        let _ = std::fs::remove_file(abs);
-    }
+    cleanup_orphaned_media(app, &[norm]);
 }
 
 struct AsrTarget {
@@ -569,29 +566,23 @@ pub fn cleanup_orphaned_media(app: &AppHandle, candidate_paths: &[String]) {
     if candidate_paths.is_empty() {
         return;
     }
-    let remaining_bodies: Vec<String> = state(app)
-        .db
-        .with(|c| {
-            let all = crate::storage::notes::list(
-                c,
-                &crate::storage::notes::NoteQuery {
-                    status: None,
-                    keyword: None,
-                    folder_id: None,
-                },
-            )?;
-            Ok(all.into_iter().map(|n| n.body).collect())
-        })
-        .unwrap_or_default();
-
     for rel in candidate_paths {
-        let still_used = remaining_bodies.iter().any(|b| b.contains(rel));
-        if !still_used {
-            let abs = state(app).paths.abs(rel);
-            if abs.is_file() {
-                let _ = std::fs::remove_file(abs);
-            }
+        if !rel.starts_with("notes/") || rel.contains("..") {
+            continue;
         }
+        let _ = state(app).db.with(|c| {
+            let used: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM notes WHERE instr(body, ?1) > 0)",
+                [rel], |row| row.get(0),
+            )?;
+            if !used {
+                let abs = state(app).paths.abs(rel);
+                if abs.is_file() {
+                    std::fs::remove_file(abs)?;
+                }
+            }
+            Ok(())
+        });
     }
 }
 

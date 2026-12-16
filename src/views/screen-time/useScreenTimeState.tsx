@@ -489,6 +489,13 @@ export function ScreenTimeProvider({
     [setTimelineView],
   );
 
+  useEvent('screen-time-locate-frame', ({ frameId, tsMs }) => {
+    setDayKey(dayKeyOf(tsMs));
+    setTimelineView('frames');
+    setTab('timeline');
+    setLocatedFrameId(frameId);
+  });
+
   const setManualOpen = useCallback((open: boolean) => {
     setManualOpenState(open);
     if (!open) {

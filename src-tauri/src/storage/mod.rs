@@ -126,6 +126,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (19, include_str!("../../migrations/019_screen_record_dynamics_retry.sql")),
     (20, include_str!("../../migrations/020_screen_record_dynamics_staging.sql")),
     (21, include_str!("../../migrations/021_screen_record_deferred_ocr.sql")),
+    (22, include_str!("../../migrations/022_notes_appearance_and_desktop.sql")),
 ];
 
 pub struct Db {
@@ -279,6 +280,17 @@ fn migrate(conn: &Connection, existing_file: Option<&Path>) -> AppResult<()> {
         let tx = conn.unchecked_transaction()?;
         if *version == 21 {
             ensure_sr_frames_v21_columns(&tx)?;
+        }
+        if *version == 22 {
+            for (name, definition) in [("revision", "INTEGER NOT NULL DEFAULT 1"), ("appearance_json", "TEXT")] {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('notes') WHERE name = ?1)",
+                    [name], |row| row.get(0),
+                )?;
+                if !exists {
+                    tx.execute_batch(&format!("ALTER TABLE notes ADD COLUMN {name} {definition}"))?;
+                }
+            }
         }
         tx.execute_batch(sql)?;
         if *version == 14 {
@@ -444,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn stage6_legacy_v10_db_upgrades_to_v20_preserving_data_and_stage3_to_5_indexes() {
+    fn stage6_legacy_v10_db_upgrades_to_v22_preserving_data_and_stage3_to_5_indexes() {
         let dir = std::env::temp_dir().join(format!(
             "dato-ocr-s6-v10-upgrade-{}",
             uuid::Uuid::new_v4().simple()
@@ -502,7 +514,7 @@ mod tests {
         db.with(|c| {
             let max_ver: i64 =
                 c.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))?;
-            assert_eq!(max_ver, 21);
+            assert_eq!(max_ver, 22);
 
             for expected_idx in [
                 "idx_sr_sessions_end_ms",

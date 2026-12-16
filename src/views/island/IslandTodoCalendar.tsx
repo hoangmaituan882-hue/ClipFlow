@@ -7,6 +7,8 @@ import { Calendar as CalendarIcon, Check, ChevronLeft, ChevronRight, Plus, X } f
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { NoteStickerThumb } from '@/views/notes/NoteStickerLayer';
+
 import {
   eventsOnDay,
   formatRange,
@@ -266,7 +268,7 @@ export function TodoCalendarPanel({
                     <button
                       type="button"
                       className={`isl-todo__chk${td.done ? ' is-checked' : ''}`}
-                      style={{ '--chk-c': td.color } as React.CSSProperties}
+                      style={{ '--chk-c': td.paperBg ?? td.color } as React.CSSProperties}
                       aria-label={t('island.markDone')}
                       onClick={() => onToggleTodo(td)}
                     >
@@ -278,6 +280,13 @@ export function TodoCalendarPanel({
                       onClick={() => onOpenNote(td.noteId)}
                       title={td.text}
                     >
+                      {td.stickerId && (
+                        <NoteStickerThumb
+                          source={td.stickerSource}
+                          assetId={td.stickerId}
+                          size={13}
+                        />
+                      )}
                       <span>{td.text}</span>
                       {td.timeHint && <em className="cn-numeric">{td.timeHint}</em>}
                     </button>

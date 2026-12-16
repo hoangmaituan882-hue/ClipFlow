@@ -137,6 +137,11 @@ export interface EventMap {
   'record-edit': number;
   /** 边缘便签有增删改/归档/重排 */
   'notes-changed': unknown;
+  'notes-patched': { noteId: string; revision: number; changedFields: string[]; sourceWindow: string };
+  'notes-stack-changed': string;
+  'notes-collector-changed': import('./types').NoteCollectorState | null;
+  'notes-cutout-download': { stage: string; downloaded: number; total: number };
+  'screen-time-locate-frame': { frameId: number; tsMs: number };
   /** 光标进出边缘牌组有效命中区 */
   'notes-deck-hover': DeckHoverPayload;
   /** 通知「所有笔记」窗口选中某条便签 */

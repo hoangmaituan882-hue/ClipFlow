@@ -3,7 +3,13 @@
 //! - `notes-editor-{id}`：独立浮动贴纸编辑窗（边缘→居中 120Hz EaseOutQuint 共享元素形变飞行、拖拽撕离成桌面置顶小组件、向吸附边抛回惯性预测磁吸收纳）
 //! - `notes-manager`：macOS 风格「所有笔记」独立管理窗（按需建窗，闲置释放）
 
+pub mod collector;
+pub mod context;
+pub mod cutout;
+pub mod desktop;
 pub mod folder_sync;
+pub mod stacks;
+pub mod stickers;
 pub mod triggers;
 pub mod voice;
 
@@ -218,14 +224,14 @@ pub fn record_last_worked_note(note_id: &str) {
     }
 }
 
-fn bind_editor_window(label: &str, note_id: &str) {
+pub(super) fn bind_editor_window(label: &str, note_id: &str) {
     editor_bindings()
         .lock()
         .insert(label.to_string(), note_id.to_string());
     record_last_worked_note(note_id);
 }
 
-fn unbind_editor_window(label: &str) {
+pub(super) fn unbind_editor_window(label: &str) {
     editor_bindings().lock().remove(label);
 }
 
@@ -1152,7 +1158,7 @@ fn compute_dock_return_pos(
     }
 }
 
-fn build_hidden_editor(
+pub(super) fn build_hidden_editor(
     app: &AppHandle,
     label: &str,
     title: &str,
@@ -1166,7 +1172,7 @@ fn build_hidden_editor(
         .transparent(true)
         .shadow(false)
         .resizable(true)
-        .min_inner_size(316.0, 294.0)
+        .min_inner_size(210.0, 170.0)
         .always_on_top(pinned)
         // 贴纸编辑弹窗/桌面小组件与贴图一致不进任务栏，避免 Windows 任务栏缩略图出现透明空白窗口卡片
         .skip_taskbar(true)
@@ -1204,6 +1210,9 @@ fn close_other_unpinned_editors(app: &AppHandle, keep_label: &str) {
                 .cloned()
                 .or_else(|| lbl.strip_prefix(EDITOR_PREFIX).map(str::to_string))
                 .unwrap_or_default();
+            if lbl.starts_with(stacks::STACK_PREFIX) || desktop::resident(app, &note_id) {
+                return None;
+            }
             let visible = platform::is_window_visible(&win);
             Some((lbl, note_id, visible))
         })
@@ -1232,7 +1241,7 @@ pub fn open_editor(
     // 单击打开新编辑弹窗默认以“临时编辑态（未固定）”打开，点击空白处自动收回；
     // 若该便签已经作为常态小组件在桌面上打开，则保持其固定态并轻脉动聚焦。
     let mut pinned = note.pinned;
-    if existing_label.is_none() && pinned {
+    if existing_label.is_none() && pinned && !desktop::resident(app, note_id) {
         pinned = false;
         if let Ok(updated) = state(app).db.with(|c| {
             store::update(
@@ -1300,6 +1309,15 @@ pub fn open_editor(
             return;
         }
         bind_editor_window(&label, &nid);
+        if let Some(rect) = desktop::load(&ui, &nid).ok().flatten().and_then(|p| p.restore_rect()) {
+            if let Some(win) = build_hidden_editor(&ui, &label, &title, pinned) {
+                let _ = platform::place_window(&win, rect.x, rect.y, rect.width, rect.height);
+                crate::lifecycle::when_ready(&ui, &label, |_| {}, |_, win| {
+                    let _ = win.show();
+                });
+            }
+            return;
+        }
         create_and_animate_editor(&ui, &label, &title, pinned, origin, edge);
     });
     Ok(())
@@ -1317,10 +1335,13 @@ pub fn switch_editor_note(app: &AppHandle, label: &str, target_note_id: &str) ->
     } else {
         note.title.clone()
     };
+    let keep_window_pin = stacks::stack_id_from_label(label).is_some();
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = ui.get_webview_window(&lbl) {
             let _ = win.set_title(&title);
-            let _ = win.set_always_on_top(pinned);
+            if !keep_window_pin {
+                let _ = win.set_always_on_top(pinned);
+            }
         }
     });
     Ok(note)
@@ -1883,6 +1904,7 @@ fn run_drag_follow(
     if should_dock {
         // 仅将当前被拖回的这一条便签取消固定并收回边缘牌组，同时锁定边缘避免松手瞬间误触发整组扇开
         mark_editor_closing(&label);
+        desktop::release(&app, &note_id);
         unbind_editor_window(&label);
         suppress_deck_until_leave(&app);
         if let Ok(updated) = state(&app).db.with(|c| {
@@ -2017,6 +2039,7 @@ pub fn close_editor_window(
             .any(|(lbl, nid)| lbl != &label && nid == note_id && app.get_webview_window(lbl).is_some())
     };
     if !held_elsewhere {
+        desktop::release(app, note_id);
         if let Ok(cur) = state(app).db.with(|c| store::get(c, note_id)) {
             if cur.pinned {
                 if let Ok(updated) = state(app).db.with(|c| {
@@ -2106,15 +2129,16 @@ pub fn quick_create(
     open_window: bool,
     origin: Option<LaunchOrigin>,
 ) -> AppResult<NoteItem> {
-    let default_color = state(app).settings.read().notes.default_color.clone();
+    let defaults = state(app).settings.read().notes.clone();
     let note = state(app).db.with(|c| {
         store::create(
             c,
             &NewNoteInput {
                 title,
                 body,
-                color: color.or(Some(default_color)),
-                font: None,
+                color: color.or(Some(defaults.default_color)),
+                font: Some(defaults.default_note_font),
+                appearance: defaults.default_appearance,
                 folder_id: None,
                 insert_top: Some(true),
             },

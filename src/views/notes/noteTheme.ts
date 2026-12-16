@@ -85,6 +85,15 @@ function toHex(r: number, g: number, b: number): string {
   return `#${c(r)}${c(g)}${c(b)}`.toUpperCase();
 }
 
+export const PAPER_PRESETS = [
+  { color: '#C64A3D', ink: '#FFFDF8', pattern: 'grid', name: 'tomato' },
+  { color: '#2246B8', ink: '#FFFFFF', pattern: 'grid', name: 'sea' },
+  { color: '#174E3D', ink: '#F7FAF7', pattern: 'dots', name: 'pine' },
+  { color: '#F5E79B', ink: '#2B2112', pattern: 'ruled', name: 'cream' },
+  { color: '#D5E8C5', ink: '#173123', pattern: 'grid', name: 'matcha' },
+  { color: '#F1D5D1', ink: '#351F1E', pattern: 'plain', name: 'sakura' },
+] as const;
+
 export function paletteOf(color: string | undefined): NotePalette {
   if (color && color in NOTE_PALETTES) {
     return NOTE_PALETTES[color as NotePresetColor];
@@ -101,7 +110,7 @@ export function paletteOf(color: string | undefined): NotePalette {
       bg: hex,
       bar,
       tabInk: isDark ? 'rgba(255, 255, 255, 0.76)' : 'rgba(24, 24, 28, 0.68)',
-      ink: isDark ? '#F5F5F7' : '#1b1b1d',
+      ink: PAPER_PRESETS.find((p) => p.color === hex)?.ink ?? (isDark ? '#F5F5F7' : '#1b1b1d'),
       mutedInk: isDark ? 'rgba(245, 245, 247, 0.62)' : 'rgba(27, 27, 29, 0.5)',
       isDark,
     };

@@ -425,11 +425,43 @@ export const ai = {
 };
 
 export const notes = {
+  desktop: (id: string, action: 'read' | 'card' | 'remember' | 'square' | 'wide' | 'tall' | 'edit' | 'return' | 'detach') =>
+    call<boolean>('notes_desktop', { id, action }),
+  stackList: () => call<import('./types').NoteDesktopStack[]>('notes_stack_list'),
+  stackGet: (id: string) => call<import('./types').NoteDesktopStack | null>('notes_stack_get', { id }),
+  stackCreate: (input: import('./types').CreateNoteStackInput) =>
+    call<import('./types').NoteDesktopStack>('notes_stack_create', { input }),
+  stackUpdate: (input: import('./types').UpdateNoteStackInput) =>
+    call<import('./types').NoteDesktopStack>('notes_stack_update', { input }),
+  stackDelete: (id: string) => call<void>('notes_stack_delete', { id }),
+  collectorStatus: () => call<import('./types').NoteCollectorState | null>('notes_collector_status'),
+  collectorStart: (noteId: string, mode: import('./types').NoteCollectorMode) =>
+    call<import('./types').NoteCollectorState>('notes_collector_start', { noteId, mode }),
+  collectorStop: () => call<void>('notes_collector_stop'),
+  collectorUndo: () => call<import('./types').NoteCollectorState | null>('notes_collector_undo'),
+  stickerList: () => call<import('./types').CustomStickerAsset[]>('notes_sticker_list'),
+  stickerImportFile: (applyCutout?: boolean) =>
+    call<import('./types').CustomStickerAsset | null>('notes_sticker_import_file', {
+      applyCutout: applyCutout ?? false,
+    }),
+  stickerImportClipboard: (applyCutout?: boolean) =>
+    call<import('./types').CustomStickerAsset>('notes_sticker_import_clipboard', {
+      applyCutout: applyCutout ?? false,
+    }),
+  stickerCutout: (assetId: string) =>
+    call<import('./types').CustomStickerAsset>('notes_sticker_cutout', { assetId }),
+  stickerDelete: (assetId: string) =>
+    call<boolean>('notes_sticker_delete', { assetId }),
+  cutoutStatus: () => call<import('./types').NoteCutoutStatus>('notes_cutout_status'),
+  cutoutDownload: () => call<import('./types').NoteCutoutStatus>('notes_cutout_download'),
+  openSourceFrame: (frameId: number, tsMs: number) =>
+    call<void>('notes_open_source_frame', { frameId, tsMs }),
   list: (query?: NoteQuery) => call<NoteItem[]>('notes_list', { query: query ?? null }),
   get: (id: string) => call<NoteItem>('notes_get', { id }),
   stats: () => call<NoteStats>('notes_stats'),
   create: (input?: NewNoteInput) => call<NoteItem>('notes_create', { input: input ?? null }),
   update: (input: UpdateNoteInput) => call<NoteItem>('notes_update', { input }),
+  setTodo: (input: import('./types').SetNoteTodoInput) => call<NoteItem>('notes_set_todo', { input }),
   setStatus: (ids: string[], status: 'active' | 'archived') => call<number>('notes_set_status', { ids, status }),
   reorder: (orderedIds: string[]) => call<void>('notes_reorder', { orderedIds }),
   remove: (ids: string[]) => call<number>('notes_delete', { ids }),
@@ -469,8 +501,8 @@ export const notes = {
   exportNotes: (ids: string[], format: NotesExportFormat) => call<number>('notes_export', { ids, format }),
   importNotes: () => call<NoteImportResult>('notes_import'),
   listTriggers: (noteId?: string) => call<NoteTrigger[]>('notes_triggers_list', { noteId: noteId ?? null }),
-  syncTriggers: (noteId: string, specs: NoteTriggerSpec[]) =>
-    call<NoteTrigger[]>('notes_triggers_sync', { noteId, specs }),
+  syncTriggers: (noteId: string, specs: NoteTriggerSpec[], expectedRevision: number) =>
+    call<NoteTrigger[]>('notes_triggers_sync', { noteId, specs, expectedRevision }),
   triggerAction: (
     id: string,
     action: 'pause' | 'resume' | 'snooze' | 'complete' | 'rearm' | 'dismiss',

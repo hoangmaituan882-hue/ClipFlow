@@ -52,7 +52,7 @@ import {
   noteBodyWeight,
   resolveNoteFont,
 } from '@/views/notes/noteTheme';
-import { extractNoteTriggerSpecs } from '@/views/notes/noteTriggers';
+import { useNoteDraft } from '@/views/notes/useNoteDraft';
 import type { RecordedVoiceClip } from '@/views/notes/voiceRecorder';
 
 import { swatchOfFolder } from './folderTheme';
@@ -116,70 +116,19 @@ export function NotesCanvasEditor({ noteId }: { noteId: string }) {
   const titleRef = useRef<HTMLInputElement>(null);
   const bodyWrapRef = useRef<HTMLDivElement>(null);
   const lastNoteIdRef = useRef<string | null>(null);
-  const saveTimerRef = useRef<number | null>(null);
-  const triggerTimerRef = useRef<number | null>(null);
-  const pendingRef = useRef<{ id: string; title: string; body: string } | null>(null);
   const knownAppsFetchedRef = useRef(0);
 
-  const flushDraft = useCallback(async () => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const pending = pendingRef.current;
-    pendingRef.current = null;
-    if (!pending) return;
-    try {
-      await notesApi.update(pending);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const knownAppsRef = useRef<KnownAppEntry[]>([]);
-  knownAppsRef.current = knownApps;
-
-  const syncTriggersFor = useCallback((id: string, body: string) => {
-    if (triggerTimerRef.current !== null) {
-      window.clearTimeout(triggerTimerRef.current);
-    }
-    triggerTimerRef.current = window.setTimeout(() => {
-      triggerTimerRef.current = null;
-      const specs = extractNoteTriggerSpecs(body, knownAppsRef.current);
-      void notesApi
-        .syncTriggers(id, specs)
-        .then((list) => setTriggers(list))
-        .catch(() => undefined);
-    }, 360);
-  }, []);
-
-  const scheduleSave = useCallback(
-    (id: string, title: string, body: string) => {
-      pendingRef.current = { id, title, body };
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-      }
-      saveTimerRef.current = window.setTimeout(() => {
-        saveTimerRef.current = null;
-        const p = pendingRef.current;
-        pendingRef.current = null;
-        if (p) {
-          void notesApi.update(p).catch(() => undefined);
-        }
-      }, 240);
-      syncTriggersFor(id, body);
+  const { schedule: scheduleSave, flush: flushDraft, current: session } = useNoteDraft(
+    activeNote, 'shelf', (_, text) => {
+      setDraftTitle(text.title);
+      setDraftBody(text.body);
     },
-    [syncTriggersFor],
   );
 
-  // 切换笔记时同步草稿与触发器
   useEffect(() => {
     if (!activeNote) return;
     if (lastNoteIdRef.current !== activeNote.id) {
-      void flushDraft();
       lastNoteIdRef.current = activeNote.id;
-      setDraftTitle(activeNote.title);
-      setDraftBody(activeNote.body);
       setVoiceOpen(false);
       if (folderMenuRef.current?.matches(':popover-open')) {
         folderMenuRef.current.hidePopover();
@@ -195,19 +144,7 @@ export function NotesCanvasEditor({ noteId }: { noteId: string }) {
       }
       return;
     }
-    // 外部更新（如边缘贴片同步修改）在没有本地未保存变更时跟进
-    if (!pendingRef.current) {
-      if (activeNote.title !== draftTitle) setDraftTitle(activeNote.title);
-      if (activeNote.body !== draftBody) setDraftBody(activeNote.body);
-    }
-  }, [activeNote, draftBody, draftTitle, flushDraft]);
-
-  useEffect(() => {
-    return () => {
-      void flushDraft();
-      if (triggerTimerRef.current !== null) window.clearTimeout(triggerTimerRef.current);
-    };
-  }, [flushDraft]);
+  }, [activeNote]);
 
   useEvent('notes-triggers-changed', () => {
     if (!activeNote) return;
@@ -329,14 +266,15 @@ export function NotesCanvasEditor({ noteId }: { noteId: string }) {
       });
       try {
         const res = await notesApi.transcribeAudio(relPath);
-        const latest = pendingRef.current?.body ?? draftBody;
+        if (session.current?.base.id !== activeNote.id) return;
+        const latest = session.current.draft.body;
         const { bodyWithoutAudio: tNoA, audios: curAudios } = splitNoteBodyAndAudio(latest);
         const updatedAudios = curAudios.map((a) =>
           a.relPath === relPath ? { ...a, transcript: res.text } : a,
         );
         const merged = composeNoteBodyWithAudio(tNoA, updatedAudios);
         setDraftBody(merged);
-        scheduleSave(activeNote.id, draftTitle, merged);
+        scheduleSave(activeNote.id, session.current.draft.title, merged);
         setAutoExpandVoice(relPath);
       } catch (err) {
         setTranscribeErrors((prev) => ({
@@ -352,7 +290,7 @@ export function NotesCanvasEditor({ noteId }: { noteId: string }) {
         });
       }
     },
-    [activeNote, draftBody, draftTitle, scheduleSave],
+    [activeNote, scheduleSave, session],
   );
 
   const handleCommitVoice = useCallback(
@@ -658,7 +596,9 @@ export function NotesCanvasEditor({ noteId }: { noteId: string }) {
                   onRemove={(relPath) => {
                     const next = images.filter((i) => i.relPath !== relPath);
                     applyBodyParts(textBody, next, placement, audios);
-                    void notesApi.deleteImage(relPath).catch(() => undefined);
+                    void flushDraft().then((ok) => {
+                      if (ok) void notesApi.deleteImage(relPath).catch(notify.error);
+                    });
                   }}
                   onReorder={(fromIdx, toIdx) => {
                     const list = [...images];
@@ -752,7 +692,9 @@ export function NotesCanvasEditor({ noteId }: { noteId: string }) {
                   onDeleteAudio={(relPath) => {
                     const next = audios.filter((a) => a.relPath !== relPath);
                     applyBodyParts(textBody, images, placement, next);
-                    void notesApi.deleteAudio(relPath).catch(() => undefined);
+                    void flushDraft().then((ok) => {
+                      if (ok) void notesApi.deleteAudio(relPath).catch(notify.error);
+                    });
                   }}
                   onRetryTranscribe={(relPath) => void runTranscribe(relPath)}
                   onInsertText={appendLines}

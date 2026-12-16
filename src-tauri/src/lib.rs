@@ -485,9 +485,28 @@ pub fn run() {
             commands::system::report_error,
             commands::notes::notes_list,
             commands::notes::notes_get,
+            notes::desktop::notes_desktop,
+            notes::stacks::notes_stack_list,
+            notes::stacks::notes_stack_get,
+            notes::stacks::notes_stack_create,
+            notes::stacks::notes_stack_update,
+            notes::stacks::notes_stack_delete,
+            notes::collector::notes_collector_status,
+            notes::collector::notes_collector_start,
+            notes::collector::notes_collector_stop,
+            notes::collector::notes_collector_undo,
+            notes::stickers::notes_sticker_list,
+            notes::stickers::notes_sticker_import_file,
+            notes::stickers::notes_sticker_import_clipboard,
+            notes::stickers::notes_sticker_cutout,
+            notes::stickers::notes_sticker_delete,
+            notes::stickers::notes_cutout_status,
+            notes::stickers::notes_cutout_download,
+            notes::context::notes_open_source_frame,
             commands::notes::notes_stats,
             commands::notes::notes_create,
             commands::notes::notes_update,
+            commands::notes::notes_set_todo,
             commands::notes::notes_set_status,
             commands::notes::notes_reorder,
             commands::notes::notes_delete,
@@ -797,6 +816,7 @@ fn on_ready(app: &AppHandle) {
     lifecycle::start(app);
     translate::selection::reconfigure(app);
     notes::reconfigure(app);
+    notes::desktop::restore(app);
     notes::triggers::start(app);
     island::reconfigure(app);
     input_stats::start(app);

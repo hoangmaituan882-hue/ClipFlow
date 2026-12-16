@@ -155,6 +155,7 @@ describe('islandData', () => {
 
   it('extracts and toggles checkbox todos from active sticky notes', () => {
     const note: NoteItem = {
+      revision: 1,
       id: 'n1',
       title: 'Today',
       body: 'Header\n- [ ] Write specs @14:30\n- [x] Ship build\n- [ ] Buy coffee',

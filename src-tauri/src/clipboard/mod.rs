@@ -313,6 +313,9 @@ fn ingest(app: &AppHandle, snap: ClipboardSnapshot) -> AppResult<()> {
     let id = st.db.with(|c| repo::insert(c, &item))?;
     tracing::debug!(id, kind = %item.kind, chars = item.char_count, "剪贴板新记录");
     let _ = app.emit(events::CLIPBOARD_CHANGED, ClipChanged { id, is_new: true });
+    if let Some(text) = item.content_text.as_deref() {
+        crate::notes::collector::on_clipboard_text(app, text);
+    }
     crate::sync::on_local(app, id);
 
     if st.clipboard.inserts.fetch_add(1, Ordering::Relaxed) % 50 == 0 {

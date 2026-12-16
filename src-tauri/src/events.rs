@@ -74,6 +74,11 @@ pub const AI_CONTEXT: &str = "ai-context";
 pub const EDITOR_OPEN: &str = "editor-open";
 /// 边缘便签数据有增删改/排序/归档变化，通知牌组、编辑窗与管理页同步刷新
 pub const NOTES_CHANGED: &str = "notes-changed";
+pub const NOTES_PATCHED: &str = "notes-patched";
+pub const NOTES_STACK_CHANGED: &str = "notes-stack-changed";
+pub const NOTES_COLLECTOR_CHANGED: &str = "notes-collector-changed";
+pub const NOTES_CUTOUT_DOWNLOAD: &str = "notes-cutout-download";
+pub const SCREEN_TIME_LOCATE_FRAME: &str = "screen-time-locate-frame";
 /// 光标进出边缘牌组有效命中区（Rust 侧感知，绕开 WebView2 切换穿透时丢失 mouseenter/leave 的问题）
 pub const NOTES_DECK_HOVER: &str = "notes-deck-hover";
 /// 要求「所有笔记」管理窗选中某条便签

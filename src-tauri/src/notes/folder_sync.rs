@@ -145,6 +145,9 @@ pub fn format_obsidian_markdown(note: &NoteItem) -> String {
     if !note.font.trim().is_empty() {
         out.push_str(&format!("font: {}\n", yaml_escape(&note.font)));
     }
+    if let Some(appearance) = &note.appearance {
+        out.push_str(&format!("appearance: {}\n", yaml_escape(&appearance.to_string())));
+    }
     if note.status == "archived" {
         out.push_str("status: archived\n");
     }
@@ -163,6 +166,7 @@ pub struct ParsedMarkdownNote {
     pub body: String,
     pub color: Option<String>,
     pub font: Option<String>,
+    pub appearance: Option<serde_json::Value>,
     pub status: Option<String>,
     pub updated_at: Option<i64>,
 }
@@ -174,6 +178,7 @@ pub fn parse_obsidian_markdown(raw: &str, fallback_title: &str) -> ParsedMarkdow
     let mut title: Option<String> = None;
     let mut color = None;
     let mut font = None;
+    let mut appearance = None;
     let mut status = None;
     let mut updated_at = None;
     let mut body = normalized.as_str();
@@ -201,6 +206,10 @@ pub fn parse_obsidian_markdown(raw: &str, fallback_title: &str) -> ParsedMarkdow
                                 color = Some(parse_yaml_color(&val));
                             }
                         }
+                        "appearance" => {
+                            appearance = serde_json::from_str::<serde_json::Value>(&val)
+                                .ok().filter(|v| v.is_object());
+                        }
                         "font" => {
                             font = Some(store::normalize_font(&val));
                         }
@@ -227,6 +236,7 @@ pub fn parse_obsidian_markdown(raw: &str, fallback_title: &str) -> ParsedMarkdow
         body: final_body,
         color,
         font,
+        appearance,
         status,
         updated_at,
     }
@@ -383,9 +393,15 @@ pub fn on_note_changed(app: &AppHandle, note: &NoteItem) {
     let Some(dir) = configured_dir(app) else {
         return;
     };
-    let note = note.clone();
+    let app = app.clone();
+    let id = note.id.clone();
     std::thread::spawn(move || {
-        if let Err(err) = write_note_to_dir(&dir, &note) {
+        let _io = IO_LOCK.lock();
+        // Workers can arrive out of order. Never resurrect a deleted note or export an older body.
+        let Ok(note) = state(&app).db.with(|c| store::get(c, &id)) else {
+            return;
+        };
+        if let Err(err) = write_note_to_dir_locked(&dir, &note) {
             tracing::warn!(note_id = %note.id, "同步便签到 .md 文件夹失败：{err}");
         }
     });
@@ -528,7 +544,8 @@ fn poll_dir_once_locked(app: &AppHandle, dir: &Path) -> usize {
                 let body_diff = parsed.body != local.body;
                 let color_diff = parsed.color.as_ref().is_some_and(|c| *c != local.color);
                 let font_diff = parsed.font.as_ref().is_some_and(|f| *f != local.font);
-                if title_diff || body_diff || color_diff || font_diff {
+                let appearance_diff = parsed.appearance.is_some() && parsed.appearance != local.appearance;
+                if title_diff || body_diff || color_diff || font_diff || appearance_diff {
                     if let Ok(updated) = state(app).db.with(|c| {
                         store::update(
                             c,
@@ -539,12 +556,16 @@ fn poll_dir_once_locked(app: &AppHandle, dir: &Path) -> usize {
                                 color: color_diff.then(|| parsed.color.clone()).flatten(),
                                 font: font_diff.then(|| parsed.font.clone()).flatten(),
                                 pinned: None,
+                                expected_revision: Some(local.revision),
+                                appearance: parsed.appearance.clone(),
                             },
                         )
                     }) {
                         crate::sync::on_note_changed(app, &updated);
                         let _ = app.emit(events::NOTES_CHANGED, &updated.id);
                         changed_count += 1;
+                    } else {
+                        continue;
                     }
                 }
                 if let Some(st_val) = parsed.status {
@@ -573,6 +594,8 @@ fn poll_dir_once_locked(app: &AppHandle, dir: &Path) -> usize {
                 // 文件夹里有带 ID 但本地尚未存在的 .md（如换设备同步过来的 Vault）→ 导入
                 let now = parsed.updated_at.unwrap_or_else(crate::storage::now_ms);
                 let item = NoteItem {
+                    revision: 1,
+                    appearance: parsed.appearance,
                     id: note_id.clone(),
                     title: parsed.title,
                     body: parsed.body,
@@ -616,6 +639,7 @@ fn poll_dir_once_locked(app: &AppHandle, dir: &Path) -> usize {
                         body: Some(parsed.body),
                         color: parsed.color.or(Some(default_color)),
                         font: parsed.font,
+                        appearance: parsed.appearance,
                         folder_id: None,
                         insert_top: Some(true),
                     },
@@ -652,6 +676,8 @@ mod tests {
 
     fn sample_note(id: &str, title: &str, body: &str) -> NoteItem {
         NoteItem {
+            revision: 1,
+            appearance: None,
             id: id.to_string(),
             title: title.to_string(),
             body: body.to_string(),
@@ -669,11 +695,12 @@ mod tests {
 
     #[test]
     fn obsidian_frontmatter_roundtrip_preserves_metadata_and_markdown() {
-        let note = sample_note(
+        let mut note = sample_note(
             "AC64EF88-A02F-4451-8DDC-96B77382BC36",
             "Syncs with Obsidian",
             "## This is heading 2\n\n[This is link to google](https://google.com)\n\n- [x] Apple\n- [ ] Ginger",
         );
+        note.appearance = Some(serde_json::json!({"version":1,"paper":{"pattern":"grid"}}));
         let md = format_obsidian_markdown(&note);
         assert!(md.contains("title: Syncs with Obsidian"));
         assert!(md.contains("clipflow-note-id: AC64EF88-A02F-4451-8DDC-96B77382BC36"));
@@ -683,6 +710,7 @@ mod tests {
         assert!(md.contains("[This is link to google](https://google.com)"));
 
         let parsed = parse_obsidian_markdown(&md, "fallback");
+        assert_eq!(parsed.appearance, note.appearance);
         assert_eq!(parsed.id.as_deref(), Some(note.id.as_str()));
         assert_eq!(parsed.title, "Syncs with Obsidian");
         assert_eq!(parsed.color.as_deref(), Some("green"));

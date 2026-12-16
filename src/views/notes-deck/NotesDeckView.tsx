@@ -4,6 +4,7 @@
 // - State 03: 移动滑过任意选项卡时，该卡片立刻置顶并基于胡克定律真实弹簧滑出，其余选项卡同步向边缘收缩为 25px 窄标签让出视觉焦点
 
 import '../notes/notes-fonts.css';
+import '../notes/notePaper.css';
 import '../notes/note-voice.css';
 import './notes-deck.css';
 
@@ -33,13 +34,16 @@ import type {
 } from '@/lib/types';
 
 import { NoteLivingPreview } from '../notes/NoteLivingPreview';
+import { NoteStickerThumb } from '../notes/NoteStickerLayer';
+import { normalizeSticker } from '../notes/noteStickers';
 import { formatAudioDuration, splitNoteBodyAndAudio } from '../notes/noteAudio';
 import { extractNoteImages } from '../notes/noteImages';
+import { setNoteTodo } from '../notes/noteTodoActions';
 import { parseTodoStats, toggleTodoLine } from '../notes/noteMarkdown';
+import { paperStyle } from '../notes/notePaper';
 import { playNoteReminderChime } from '../notes/noteSound';
 import { formatTabLabel, noteBodySizePx, noteBodyWeight, paletteOf, resolveNoteFont } from '../notes/noteTheme';
 import {
-  extractNoteTriggerSpecs,
   formatCountdownDigits,
   formatOverdueElapsed,
 } from '../notes/noteTriggers';
@@ -224,10 +228,21 @@ export default function NotesDeckView() {
     }
   }, [edge, stopSpringLoop]);
 
+  const listRequest = useRef(0);
   const loadActive = useCallback(() => {
+    const request = ++listRequest.current;
     void notes
       .list({ status: 'active' })
-      .then((list) => setItems(list))
+      .then((list) => {
+        if (request !== listRequest.current) return;
+        setItems((previous) => {
+          const current = new Map(previous.map((item) => [item.id, item]));
+          return list.map((item) => {
+            const existing = current.get(item.id);
+            return existing && existing.revision > item.revision ? existing : item;
+          });
+        });
+      })
       .catch(() => undefined);
   }, []);
 
@@ -239,7 +254,21 @@ export default function NotesDeckView() {
       .catch(() => undefined);
   }, [loadActive]);
 
-  useEvent('notes-changed', () => {
+  const patchEcho = useRef<string | null>(null);
+  useEvent('notes-patched', ({ noteId, revision }) => {
+    patchEcho.current = noteId;
+    const item = itemsRef.current.find((entry) => entry.id === noteId);
+    if (!item || item.revision >= revision) return;
+    void notes.get(noteId).then((updated) => {
+      setItems((previous) => previous.map((entry) =>
+        entry.id === noteId && entry.revision < updated.revision ? updated : entry,
+      ));
+    }).catch(loadActive);
+  });
+  useEvent('notes-changed', (payload) => {
+    const patched = patchEcho.current === payload;
+    patchEcho.current = null;
+    if (patched) return;
     loadActive();
   });
 
@@ -383,14 +412,9 @@ export default function NotesDeckView() {
       setItems((prev) =>
         prev.map((it) => (it.id === note.id ? { ...it, body: nextBody } : it)),
       );
-      const specs = nextBody.includes('@') ? extractNoteTriggerSpecs(nextBody, knownApps) : [];
-      void notes
-        .update({ id: note.id, body: nextBody })
-        .then(() => notes.syncTriggers(note.id, specs))
-        .then(() => loadTriggers())
-        .catch(() => undefined);
+      void setNoteTodo(note, origLineIndex, inlineIndex).catch(loadActive);
     },
-    [knownApps, loadTriggers],
+    [loadActive],
   );
 
   const handleNudgeAction = useCallback(
@@ -1564,8 +1588,7 @@ export default function NotesDeckView() {
                 top: isBottom ? undefined : pos,
                 left: isBottom ? pos : undefined,
                 zIndex,
-                backgroundColor: pal.bg,
-                color: pal.ink,
+                ...paperStyle(note, bodySize),
               }}
               onPointerEnter={(e) => {
                 if (isNudged) {
@@ -1608,6 +1631,17 @@ export default function NotesDeckView() {
                 }}
                 className="hmn-card__content"
               >
+                {isPeeked && normalizeSticker(note.appearance?.sticker) && (
+                  <span className="hmn-mini-sticker" aria-hidden="true">
+                    <NoteStickerThumb
+                      source={note.appearance!.sticker!.source}
+                      assetId={note.appearance!.sticker!.assetId}
+                      frame={note.appearance!.sticker!.frame}
+                      size={24}
+                      outline={note.appearance!.sticker!.outline}
+                    />
+                  </span>
+                )}
                 <div className="hmn-card__head">
                   <div className="hmn-card__title" style={{ color: pal.ink }}>
                     {note.title.trim() || t('notes.untitled')}

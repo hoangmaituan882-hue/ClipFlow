@@ -18,7 +18,7 @@ import { notes as notesApi } from '@/lib/ipc';
 import { useNoteFolders, useNotes } from '@/lib/queries';
 import type { NoteFolder, NoteFolderColor, NoteItem } from '@/lib/types';
 import { notify } from '@/ui/overlays';
-import { toggleTodoLine } from '@/views/notes/noteMarkdown';
+import { setNoteTodo } from '@/views/notes/noteTodoActions';
 
 import { formatTodaysNoteTitle, isDailyNoteForToday, swatchOfFolder } from './folderTheme';
 
@@ -166,7 +166,7 @@ export interface NotesShelfController {
   deleteFolder: (folder: NoteFolder) => Promise<void>;
   reorderFolders: (orderedIds: string[]) => Promise<void>;
   moveNotesToFolder: (ids: string[], folderId: string | null) => Promise<void>;
-  toggleCardTodo: (note: NoteItem, lineIndex: number) => Promise<void>;
+  toggleCardTodo: (note: NoteItem, lineIndex: number, inlineIndex?: number) => Promise<void>;
   archiveNotes: (ids: string[], archived: boolean) => Promise<void>;
   deleteNotes: (ids: string[]) => Promise<void>;
   popOutToDesktop: (noteId: string) => Promise<void>;
@@ -649,16 +649,10 @@ export function NotesShelfProvider({
     [folderMap, t],
   );
 
-  const toggleCardTodo = useCallback(async (note: NoteItem, lineIndex: number) => {
-    try {
-      const nextBody = toggleTodoLine(note.body, lineIndex);
-      if (nextBody !== note.body) {
-        await notesApi.update({ id: note.id, body: nextBody });
-      }
-    } catch (err) {
-      notify.error(err);
-    }
-  }, []);
+  const { refetch: refreshNotes } = notesQuery;
+  const toggleCardTodo = useCallback(async (note: NoteItem, lineIndex: number, inlineIndex?: number) => {
+    await setNoteTodo(note, lineIndex, inlineIndex).catch(() => refreshNotes());
+  }, [refreshNotes]);
 
   const archiveNotes = useCallback(
     async (ids: string[], archived: boolean) => {

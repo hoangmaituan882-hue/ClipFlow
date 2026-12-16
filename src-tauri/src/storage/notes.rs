@@ -1,5 +1,8 @@
 //! 边缘便签存储层：SQLite CRUD、中文/日文/英文 FTS5 全文检索、排序与 4 种格式导入导出。
 
+mod todo;
+pub use todo::{complete_reminder, set_todo, SetTodoInput};
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -98,6 +101,10 @@ pub struct UpdateFolderInput {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteItem {
+    #[serde(default, skip_deserializing)]
+    pub revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<serde_json::Value>,
     pub id: String,
     pub title: String,
     pub body: String,
@@ -135,6 +142,7 @@ pub struct NoteStats {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NewNoteInput {
+    pub appearance: Option<serde_json::Value>,
     pub title: Option<String>,
     pub body: Option<String>,
     pub color: Option<String>,
@@ -147,6 +155,8 @@ pub struct NewNoteInput {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UpdateNoteInput {
+    pub expected_revision: Option<i64>,
+    pub appearance: Option<serde_json::Value>,
     pub id: String,
     pub title: Option<String>,
     pub body: Option<String>,
@@ -186,6 +196,8 @@ fn map_note(row: &Row<'_>) -> rusqlite::Result<NoteItem> {
         updated_at: row.get(9)?,
         archived_at: row.get(10)?,
         folder_id: row.get(11)?,
+        revision: row.get(12)?,
+        appearance: row.get::<_, Option<String>>(13)?.and_then(|raw| serde_json::from_str(&raw).ok()),
     })
 }
 
@@ -219,7 +231,7 @@ fn next_bottom_sort_order(conn: &Connection) -> AppResult<i64> {
 
 pub fn get(conn: &Connection, id: &str) -> AppResult<NoteItem> {
     conn.query_row(
-        "SELECT id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id
+        "SELECT id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id, revision, appearance_json
          FROM notes WHERE id = ?1",
         [id],
         map_note,
@@ -300,7 +312,7 @@ pub fn list(conn: &Connection, q: &NoteQuery) -> AppResult<Vec<NoteItem>> {
         }
     };
     let sql = format!(
-        "SELECT id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id
+        "SELECT id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id, revision, appearance_json
          FROM notes {where_sql} {order_sql}"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -329,13 +341,15 @@ pub fn create(conn: &Connection, input: &NewNoteInput) -> AppResult<NoteItem> {
         next_bottom_sort_order(conn)?
     };
     conn.execute(
-        "INSERT INTO notes(id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, 0, ?7, ?7, NULL, ?8)",
-        params![id, title, body, color, font, sort_order, now, folder_id],
+        "INSERT INTO notes(id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id, appearance_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, 0, ?7, ?7, NULL, ?8, ?9)",
+        params![id, title, body, color, font, sort_order, now, folder_id, input.appearance.as_ref().map(ToString::to_string)],
     )?;
     let rowid = conn.last_insert_rowid();
     fts_upsert(conn, "notes_fts", rowid, &fts_text(&title, &body))?;
     Ok(NoteItem {
+        revision: 1,
+        appearance: input.appearance.clone(),
         id,
         title,
         body,
@@ -356,35 +370,17 @@ pub fn update(conn: &Connection, input: &UpdateNoteInput) -> AppResult<NoteItem>
 }
 
 pub fn update_checked(conn: &Connection, input: &UpdateNoteInput) -> AppResult<(NoteItem, bool)> {
-    let existing: (i64, NoteItem) = conn
-        .query_row(
-            "SELECT rowid_id, id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id
-             FROM notes WHERE id = ?1",
-            [&input.id],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    NoteItem {
-                        id: r.get(1)?,
-                        title: r.get(2)?,
-                        body: r.get(3)?,
-                        color: r.get(4)?,
-                        font: r.get(5)?,
-                        status: r.get(6)?,
-                        sort_order: r.get(7)?,
-                        pinned: r.get::<_, i64>(8)? != 0,
-                        created_at: r.get(9)?,
-                        updated_at: r.get(10)?,
-                        archived_at: r.get(11)?,
-                        folder_id: r.get(12)?,
-                    },
-                ))
-            },
-        )
-        .optional()?
-        .ok_or_else(|| AppError::NotFound(format!("便签 {}", input.id)))?;
+    let tx = conn.unchecked_transaction()?;
+    let note = get(&tx, &input.id)?;
+    let result = apply_update(&tx, note, input)?;
+    tx.commit()?;
+    Ok(result)
+}
 
-    let (rowid, mut note) = existing;
+fn apply_update(tx: &Connection, mut note: NoteItem, input: &UpdateNoteInput) -> AppResult<(NoteItem, bool)> {
+    if input.expected_revision.is_some_and(|expected| expected != note.revision) {
+        return Err(AppError::msg("note_conflict"));
+    }
     let mut text_changed = false;
     let mut changed = false;
 
@@ -423,13 +419,20 @@ pub fn update_checked(conn: &Connection, input: &UpdateNoteInput) -> AppResult<(
         }
     }
 
+    if let Some(appearance) = &input.appearance {
+        if note.appearance.as_ref() != Some(appearance) {
+            note.appearance = Some(appearance.clone());
+            changed = true;
+        }
+    }
     if !changed {
         return Ok((note, false));
     }
 
-    note.updated_at = now_ms();
-    conn.execute(
-        "UPDATE notes SET title = ?1, body = ?2, color = ?3, font = ?4, pinned = ?5, updated_at = ?6 WHERE rowid_id = ?7",
+    note.updated_at = now_ms().max(note.updated_at.saturating_add(1));
+    let rowid: i64 = tx.query_row("SELECT rowid_id FROM notes WHERE id = ?1", [&note.id], |r| r.get(0))?;
+    tx.execute(
+        "UPDATE notes SET title = ?1, body = ?2, color = ?3, font = ?4, pinned = ?5, updated_at = ?6, appearance_json = ?8 WHERE rowid_id = ?7",
         params![
             note.title,
             note.body,
@@ -437,12 +440,14 @@ pub fn update_checked(conn: &Connection, input: &UpdateNoteInput) -> AppResult<(
             note.font,
             i64::from(note.pinned),
             note.updated_at,
-            rowid
+            rowid,
+            note.appearance.as_ref().map(ToString::to_string),
         ],
     )?;
     if text_changed {
-        fts_upsert(conn, "notes_fts", rowid, &fts_text(&note.title, &note.body))?;
+        fts_upsert(tx, "notes_fts", rowid, &fts_text(&note.title, &note.body))?;
     }
+    note.revision += 1;
     Ok((note, true))
 }
 
@@ -542,7 +547,7 @@ pub fn upsert_remote(conn: &Connection, remote: &NoteItem) -> AppResult<bool> {
         Some((rowid, _)) => {
             conn.execute(
                 "UPDATE notes SET title = ?1, body = ?2, color = ?3, font = ?4, status = ?5, sort_order = ?6,
-                 pinned = ?7, updated_at = ?8, archived_at = ?9, folder_id = COALESCE(?10, folder_id) WHERE rowid_id = ?11",
+                 pinned = ?7, updated_at = ?8, archived_at = ?9, folder_id = COALESCE(?10, folder_id), appearance_json = COALESCE(?12, appearance_json) WHERE rowid_id = ?11",
                 params![
                     remote.title,
                     remote.body,
@@ -555,6 +560,7 @@ pub fn upsert_remote(conn: &Connection, remote: &NoteItem) -> AppResult<bool> {
                     remote.archived_at,
                     remote.folder_id,
                     rowid,
+                    remote.appearance.as_ref().map(ToString::to_string),
                 ],
             )?;
             fts_upsert(conn, "notes_fts", rowid, &fts_text(&remote.title, &remote.body))?;
@@ -562,8 +568,8 @@ pub fn upsert_remote(conn: &Connection, remote: &NoteItem) -> AppResult<bool> {
         }
         None => {
             conn.execute(
-                "INSERT INTO notes(id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                "INSERT INTO notes(id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, folder_id, appearance_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     remote.id,
                     remote.title,
@@ -577,6 +583,7 @@ pub fn upsert_remote(conn: &Connection, remote: &NoteItem) -> AppResult<bool> {
                     remote.updated_at,
                     remote.archived_at,
                     remote.folder_id,
+                    remote.appearance.as_ref().map(ToString::to_string),
                 ],
             )?;
             let rowid = conn.last_insert_rowid();
@@ -912,7 +919,7 @@ pub fn import_from_paths(conn: &mut Connection, paths: &[PathBuf]) -> AppResult<
                     if item.updated_at >= old_updated {
                         tx.execute(
                             "UPDATE notes SET title = ?1, body = ?2, color = ?3, font = ?4, status = ?5, sort_order = ?6,
-                                pinned = ?7, created_at = ?8, updated_at = ?9, archived_at = ?10
+                                pinned = ?7, created_at = ?8, updated_at = ?9, archived_at = ?10, appearance_json = COALESCE(?12, appearance_json)
                              WHERE rowid_id = ?11",
                             params![
                                 item.title,
@@ -925,7 +932,8 @@ pub fn import_from_paths(conn: &mut Connection, paths: &[PathBuf]) -> AppResult<
                                 item.created_at,
                                 item.updated_at,
                                 item.archived_at,
-                                rowid
+                                rowid,
+                                item.appearance.as_ref().map(ToString::to_string),
                             ],
                         )?;
                         fts_upsert(&tx, "notes_fts", rowid, &fts_text(&item.title, &item.body))?;
@@ -936,8 +944,8 @@ pub fn import_from_paths(conn: &mut Connection, paths: &[PathBuf]) -> AppResult<
                     }
                 } else {
                     tx.execute(
-                        "INSERT INTO notes(id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        "INSERT INTO notes(id, title, body, color, font, status, sort_order, pinned, created_at, updated_at, archived_at, appearance_json)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                         params![
                             id,
                             item.title,
@@ -949,7 +957,8 @@ pub fn import_from_paths(conn: &mut Connection, paths: &[PathBuf]) -> AppResult<
                             i64::from(item.pinned),
                             item.created_at,
                             item.updated_at,
-                            item.archived_at
+                            item.archived_at,
+                            item.appearance.as_ref().map(ToString::to_string),
                         ],
                     )?;
                     let rowid = tx.last_insert_rowid();
@@ -1017,6 +1026,7 @@ mod tests {
                 create(
                     c,
                     &NewNoteInput {
+                        appearance: None,
                         title: Some("Office".into()),
                         body: Some("准备明天会议材料\n確認すること".into()),
                         color: Some("blue".into()),
@@ -1032,6 +1042,7 @@ mod tests {
                 create(
                     c,
                     &NewNoteInput {
+                        appearance: None,
                         title: Some("Groceries".into()),
                         body: Some("- apple\n- 4x banana".into()),
                         color: Some("green".into()),
@@ -1126,6 +1137,7 @@ mod tests {
                         color: Some("purple".into()),
                         font: Some("helvetica".into()),
                         pinned: Some(true),
+                        ..Default::default()
                     },
                 )
             })
@@ -1143,6 +1155,7 @@ mod tests {
                 create(
                     c,
                     &NewNoteInput {
+                        appearance: None,
                         title: Some("Side-projects".into()),
                         body: Some("- understand backend api".into()),
                         color: Some("yellow".into()),
@@ -1158,6 +1171,7 @@ mod tests {
                 create(
                     c,
                     &NewNoteInput {
+                        appearance: None,
                         title: Some("买菜清单".into()),
                         body: Some("りんご\nバナナ".into()),
                         color: Some("coral".into()),
@@ -1246,6 +1260,7 @@ mod tests {
                 create(
                     c,
                     &NewNoteInput {
+                        appearance: None,
                         title: Some("Kyoto".into()),
                         folder_id: Some(f1.id.clone()),
                         ..Default::default()
@@ -1258,6 +1273,7 @@ mod tests {
                 create(
                     c,
                     &NewNoteInput {
+                        appearance: None,
                         title: Some("Packing".into()),
                         ..Default::default()
                     },

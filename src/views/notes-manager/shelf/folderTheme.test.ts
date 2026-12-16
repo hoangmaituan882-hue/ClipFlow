@@ -13,6 +13,7 @@ import {
 
 function makeNote(partial: Partial<NoteItem>): NoteItem {
   return {
+    revision: 1,
     id: 'n1',
     title: '',
     body: '',

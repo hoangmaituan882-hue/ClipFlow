@@ -1,12 +1,13 @@
 // 杂志手账首页 + 文件夹详情 Hero 视图 + 原位实时搜索形变（1:1 复刻视频 1 的节奏与呼吸感）。
 
 import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronLeft, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { ChevronLeft, Layers, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { isMac } from '@/lib/platform';
-import { confirmDialog } from '@/ui/overlays';
+import { notes as notesApi } from '@/lib/ipc';
+import { confirmDialog, notify } from '@/ui/overlays';
 
 import { formatHeroDate } from './folderTheme';
 import { GlossyNotebookCover, NotebookShelf } from './NotebookShelf';
@@ -75,6 +76,22 @@ export function NotesShelfHome() {
               >
                 <Plus size={14} strokeWidth={2} />
                 <span>{t('notes.shelf.newNote')}</span>
+              </button>
+              <button
+                type="button"
+                className="ns-subtle-btn"
+                onClick={() => {
+                  void notesApi
+                    .stackCreate({
+                      title: folder.name,
+                      sourceFolderId: folder.id,
+                    })
+                    .then(() => notify.success(t('notes.stack.opened')))
+                    .catch(notify.error);
+                }}
+              >
+                <Layers size={13.5} strokeWidth={1.9} />
+                <span>{t('notes.stack.openFolderAsStack')}</span>
               </button>
               <button
                 type="button"

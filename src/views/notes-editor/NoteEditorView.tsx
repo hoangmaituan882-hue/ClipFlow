@@ -1,9 +1,11 @@
+import { useNoteDraft } from '@/views/notes/useNoteDraft';
 // Hold My Notes 1:1 独立浮动贴纸编辑窗（notes-editor-{id}）：
 // - 顶栏：双圆点 + 标题 + 上一条/下一条圆钮（Ctrl+[ / Ctrl+]）+ 网格/Markdown 预览/置顶
 // - 正文：实时富文本 + 标题（# / ## / ###）+ 可点击链接 + 圆角方框待办 + 选区深色气泡（H1 H2 H3 | B I U | 🔗）
 // - 底栏：紧凑色点循环/调色板弹层 + 待办 + 「Aa」展开式格式与单条便签字体工具栏 + 垃圾桶 / ✓ Complete / Close
 
 import '../notes/notes-fonts.css';
+import '../notes/notePaper.css';
 import './notes-editor.css';
 
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -22,7 +24,7 @@ import {
   Palette,
   Pencil,
   Pin,
-  Plus,
+  StickyNote,
   Trash2,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -35,14 +37,19 @@ import { useSettingsStore } from '@/lib/settings';
 import type {
   EditorMotionPayload,
   KnownAppEntry,
+  NoteCollectorState,
   NoteColor,
   NoteDockEdge,
   NoteItem,
-  NotePresetColor,
   NoteTrigger,
 } from '@/lib/types';
 
+import { NoteAppearancePopover } from '../notes/NoteAppearancePopover';
+import { NoteContextAppsSection } from '../notes/NoteContextAppsSection';
 import { NoteFormatToolbar } from '../notes/NoteFormatToolbar';
+import { NoteStickerLayer } from '../notes/NoteStickerLayer';
+import { NoteStickerPicker } from '../notes/NoteStickerPicker';
+import { withContextApps, withSticker } from '../notes/noteStickers';
 import { NoteMarkdown } from '../notes/NoteMarkdownView';
 import { NotePhotoDeck } from '../notes/NotePhotoDeck';
 import {
@@ -73,20 +80,24 @@ import {
 } from '../notes/notePretextWrap';
 import { playNoteReminderChime } from '../notes/noteSound';
 import {
-  extractNoteTriggerSpecs,
   formatCountdownDigits,
   formatOverdueElapsed,
 } from '../notes/noteTriggers';
 import {
+  paperStyle,
+  resolveNoteTypography,
+} from '../notes/notePaper';
+import {
   buildPaletteList,
-  isHexColor,
   noteBodySizePx,
   noteBodyWeight,
   paletteOf,
   resolveNoteFont,
 } from '../notes/noteTheme';
+import { NoteCardModeView } from './NoteCardModeView';
+import { useNoteDesktopCard } from './useNoteDesktopCard';
+import { stackIdFromWindowLabel, useNoteStack } from './useNoteStack';
 
-const AUTOSAVE_MS = 250;
 
 const EMPTY_FMT: RichFormatState = {
   blockType: 'body',
@@ -102,10 +113,16 @@ const EMPTY_FMT: RichFormatState = {
 export default function NoteEditorView() {
   const { t } = useTranslation();
   const settings = useSettingsStore((s) => s.settings);
-  const initialNoteId = useMemo(() => windowLabel().replace(/^notes-editor-/, ''), []);
+  const isStackWindow = useMemo(() => stackIdFromWindowLabel() !== null, []);
+  const initialNoteId = useMemo(
+    () => (isStackWindow ? '' : windowLabel().replace(/^notes-editor-/, '')),
+    [isStackWindow],
+  );
   const isMac = useMemo(() => navigator.userAgent.toLowerCase().includes('mac'), []);
 
   const [activeNoteId, setActiveNoteId] = useState<string>(initialNoteId);
+  const [collectorState, setCollectorState] = useState<NoteCollectorState | null>(null);
+  const [stackSlide, setStackSlide] = useState<{ dir: 1 | -1; seq: number } | null>(null);
   const [openNotes, setOpenNotes] = useState<NoteItem[]>([]);
   const [note, setNote] = useState<NoteItem | null>(null);
   const [title, setTitle] = useState('');
@@ -119,7 +136,6 @@ export default function NoteEditorView() {
     if (!markdownMode) setPreviewMode(false);
   }, [markdownMode]);
   const [formatBarOpen, setFormatBarOpen] = useState(false);
-  const [paletteOpen, setPaletteOpen] = useState(false);
   const [formatState, setFormatState] = useState<RichFormatState>(EMPTY_FMT);
   const [motion, setMotion] = useState<EditorMotionPayload | null>(null);
   const [focusPulse, setFocusPulse] = useState(false);
@@ -145,7 +161,6 @@ export default function NoteEditorView() {
 
   const titleRef = useRef<HTMLInputElement>(null);
   const richRef = useRef<NoteRichEditorHandle>(null);
-  const paletteWrapRef = useRef<HTMLDivElement>(null);
   const bodyWrapRef = useRef<HTMLDivElement>(null);
   const freshImgTimerRef = useRef<number | null>(null);
   const htmlDragDepthRef = useRef(0);
@@ -153,17 +168,12 @@ export default function NoteEditorView() {
   const audiosRef = useRef<NoteAudioItem[]>([]);
   const textBodyRef = useRef('');
   const placementRef = useRef<NoteImagePlacement>('bottom');
-  const dirtyRef = useRef(false);
-  const flushSaveRef = useRef<() => Promise<void>>(async () => undefined);
-  const saveTimerRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const widgetTapTimerRef = useRef<number | null>(null);
   const autoCloseTimerRef = useRef<number | null>(null);
   const closeWatchdogRef = useRef<number | null>(null);
   const motionRef = useRef<EditorMotionPayload | null>(null);
   motionRef.current = motion;
-  const knownAppsRef = useRef<KnownAppEntry[]>([]);
-  knownAppsRef.current = knownApps;
   const knownAppsRequestedRef = useRef(false);
   const openedAtRef = useRef(performance.now());
   const hasReceivedFocusRef = useRef(false);
@@ -171,10 +181,6 @@ export default function NoteEditorView() {
   const closingRef = useRef(false);
   const draggingRef = useRef(false);
   const pickingColorRef = useRef(false);
-  const selfSaveRef = useRef<{ id: string; at: number }>({ id: '', at: 0 });
-  const lastTriggerSigRef = useRef<string>('');
-  const triggersRef = useRef<NoteTrigger[]>(triggers);
-  triggersRef.current = triggers;
   const activeNoteIdRef = useRef(activeNoteId);
   activeNoteIdRef.current = activeNoteId;
   pinnedRef.current = pinned;
@@ -186,13 +192,8 @@ export default function NoteEditorView() {
     pinned: false,
   });
 
-  const bodyFont = resolveNoteFont(
-    noteFont,
-    settings?.notes?.fontStyle,
-    settings?.notes?.customFont,
-  );
-  const bodySize = noteBodySizePx(settings?.notes?.fontSize);
-  const bodyWeight = noteBodyWeight(settings?.notes?.fontWeight);
+  const globalBodySize = noteBodySizePx(settings?.notes?.fontSize);
+  const globalBodyWeight = noteBodyWeight(settings?.notes?.fontWeight);
   const handleWeightChange = useCallback((w: number) => {
     void useSettingsStore.getState().update((d) => {
       d.notes.fontWeight = w;
@@ -309,17 +310,6 @@ export default function NoteEditorView() {
     return () => window.clearInterval(id);
   }, [activeHeaderCountdown, firedBanner]);
 
-  useEffect(() => {
-    if (!paletteOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (paletteWrapRef.current && !paletteWrapRef.current.contains(e.target as Node)) {
-        setPaletteOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [paletteOpen]);
-
   const hydrateFromNote = useCallback((item: NoteItem, autoFocus: boolean) => {
     setNote(item);
     setTitle(item.title);
@@ -330,7 +320,6 @@ export default function NoteEditorView() {
     setPhotoPlacementHint(null);
     setPhotoFreeObstacle(null);
     setVoiceFreeObstacles([]);
-    lastTriggerSigRef.current = '';
     draftRef.current = {
       title: item.title,
       body: item.body,
@@ -351,6 +340,15 @@ export default function NoteEditorView() {
   }, []);
 
   useEffect(() => {
+    void notes.collectorStatus().then(setCollectorState).catch(() => undefined);
+  }, []);
+
+  useEvent('notes-collector-changed', (next) => {
+    setCollectorState(next);
+  });
+
+  useEffect(() => {
+    if (!initialNoteId) return;
     let active = true;
     void notes
       .get(initialNoteId)
@@ -367,6 +365,110 @@ export default function NoteEditorView() {
   }, [hydrateFromNote, initialNoteId]);
 
   const myWindowLabel = useMemo(() => windowLabel(), []);
+
+  const { schedule, flush: flushSave } = useNoteDraft(note, 'editor', (saved, text) => {
+    if (activeNoteIdRef.current !== saved.id) return;
+    setNote((previous) => previous && previous.revision > saved.revision ? previous : saved);
+    setTitle(text.title);
+    setBody(text.body);
+    setColor(saved.color);
+    setNoteFont(saved.font);
+    setPinned(saved.pinned);
+    draftRef.current = { ...text, color: saved.color, font: saved.font, pinned: saved.pinned };
+  });
+  const scheduleSave = useCallback(() => {
+    const { title, body } = draftRef.current;
+    schedule(activeNoteIdRef.current, title, body);
+  }, [schedule]);
+
+  const handleDesktopNoteUpdated = useCallback((saved: NoteItem) => {
+    if (activeNoteIdRef.current !== saved.id) return;
+    setNote((previous) => (previous && previous.revision > saved.revision ? previous : saved));
+    setTitle(saved.title);
+    setBody(saved.body);
+    setColor(saved.color);
+    setNoteFont(saved.font ?? '');
+    setPinned(saved.pinned);
+    draftRef.current = {
+      title: saved.title,
+      body: saved.body,
+      color: saved.color,
+      font: saved.font ?? '',
+      pinned: saved.pinned,
+    };
+  }, []);
+
+  const handleAfterEnterEdit = useCallback(() => {
+    if (!draftRef.current.title && !draftRef.current.body) {
+      titleRef.current?.focus();
+    } else {
+      richRef.current?.focus(true);
+    }
+  }, []);
+
+  const handleStackSelectNote = useCallback(
+    (nextId: string | null, dir?: 1 | -1) => {
+      if (!nextId) {
+        activeNoteIdRef.current = '';
+        setActiveNoteId('');
+        setNote(null);
+        setTitle('');
+        setBody('');
+        return;
+      }
+      if (dir) {
+        setStackSlide((prev) => ({ dir, seq: (prev?.seq ?? 0) + 1 }));
+      }
+      void notes
+        .switchEditor(nextId)
+        .then((switched) => {
+          activeNoteIdRef.current = switched.id;
+          setActiveNoteId(switched.id);
+          hydrateFromNote(switched, false);
+        })
+        .catch(() => {
+          void notes
+            .get(nextId)
+            .then((item) => {
+              activeNoteIdRef.current = item.id;
+              setActiveNoteId(item.id);
+              hydrateFromNote(item, false);
+            })
+            .catch(() => undefined);
+        });
+    },
+    [hydrateFromNote],
+  );
+
+  const noteStack = useNoteStack({
+    openNotes,
+    flushSave,
+    onSelectNote: handleStackSelectNote,
+  });
+
+  const desktopCard = useNoteDesktopCard({
+    activeNoteId,
+    isStack: noteStack.isStack,
+    note,
+    color,
+    noteFont,
+    bodySize: globalBodySize,
+    flushSave,
+    onNoteUpdated: handleDesktopNoteUpdated,
+    onAfterEnterEdit: handleAfterEnterEdit,
+  });
+
+  const typography = useMemo(
+    () => resolveNoteTypography(desktopCard.effectiveAppearance, globalBodySize, globalBodyWeight),
+    [desktopCard.effectiveAppearance, globalBodySize, globalBodyWeight],
+  );
+  const bodyFont = resolveNoteFont(
+    desktopCard.effectiveFont,
+    settings?.notes?.fontStyle,
+    settings?.notes?.customFont,
+  );
+  const bodySize = typography.fontSize;
+  const bodyWeight = typography.fontWeight;
 
   const clearAutoCloseTimer = useCallback(() => {
     if (autoCloseTimerRef.current !== null) {
@@ -449,97 +551,31 @@ export default function NoteEditorView() {
       closingRef.current = true;
       clearAutoCloseTimer();
       // Rust 主动发起退场（如切开另一张便签或热键收起）时，趁 230ms 飞回动画同步落盘未保存草稿
-      void flushSaveRef.current();
+      void flushSave();
     }
     setMotion(payload);
   });
 
-  useEvent('notes-changed', (payload) => {
-    const curId = activeNoteIdRef.current;
-    // 跳过自身 450ms 内落盘引起的回声广播，避免打字期间重复查询 SQLite 与触发整窗重渲染
-    const isSelfEcho =
-      typeof payload === 'string' &&
-      payload === curId &&
-      selfSaveRef.current.id === curId &&
-      performance.now() - selfSaveRef.current.at < 450;
-    if (isSelfEcho) return;
-
-    loadOpenNotes();
-    if (dirtyRef.current) return;
-    void notes
-      .get(curId)
-      .then((item) => {
-        if (activeNoteIdRef.current !== curId) return;
-        setNote(item);
-        setTitle(item.title);
-        setBody(item.body);
-        setColor(item.color);
-        setNoteFont(item.font ?? '');
-        setPinned(item.pinned);
-        draftRef.current = {
-          title: item.title,
-          body: item.body,
-          color: item.color,
-          font: item.font ?? '',
-          pinned: item.pinned,
-        };
-      })
-      .catch(() => undefined);
+  const patchEcho = useRef<string | null>(null);
+  useEvent('notes-patched', ({ noteId, revision, sourceWindow }) => {
+    patchEcho.current = noteId;
+    if (sourceWindow === myWindowLabel || activeNoteIdRef.current !== noteId ||
+      (note && note.revision >= revision)) return;
+    void refreshNote(noteId);
   });
-
-  const flushSave = useCallback(async () => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    if (!dirtyRef.current) return;
-    dirtyRef.current = false;
-    const id = activeNoteIdRef.current;
-    const d = draftRef.current;
-    try {
-      selfSaveRef.current = { id, at: performance.now() };
-      const updated = await notes.update({
-        id,
-        title: d.title,
-        body: d.body,
-        color: d.color,
-        font: d.font,
-        pinned: d.pinned,
-      });
-      if (activeNoteIdRef.current === id) {
-        setNote(updated);
-      }
-      const specs = d.body.includes('@') ? extractNoteTriggerSpecs(d.body, knownAppsRef.current) : [];
-      const specSig = `${id}:${specs
-        .map((s) => `${s.tokenKey}|${s.rawToken}|${s.linePreview}`)
-        .join('§')}`;
-      // 无 `@` 提醒且库里也没旧触发器，或触发器签名未变化时彻底跳过 IPC 与全局广播
-      if (
-        (specs.length > 0 || triggersRef.current.length > 0) &&
-        specSig !== lastTriggerSigRef.current
-      ) {
-        lastTriggerSigRef.current = specSig;
-        void notes
-          .syncTriggers(id, specs)
-          .then((synced) => {
-            if (activeNoteIdRef.current === id) setTriggers(synced);
-          })
-          .catch(() => undefined);
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
-  flushSaveRef.current = flushSave;
-
-  const scheduleSave = useCallback(() => {
-    dirtyRef.current = true;
-    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      saveTimerRef.current = null;
-      void flushSave();
-    }, AUTOSAVE_MS);
-  }, [flushSave]);
+  function refreshNote(id: string) {
+    return notes.get(id).then((item) => {
+      if (activeNoteIdRef.current !== id) return;
+      setNote((prev) => prev && prev.revision >= item.revision ? prev : item);
+    }).catch(() => undefined);
+  }
+  useEvent('notes-changed', (payload) => {
+    const patched = patchEcho.current === payload;
+    patchEcho.current = null;
+    if (patched) return;
+    loadOpenNotes();
+    void refreshNote(activeNoteIdRef.current);
+  });
 
   const { textBody, images, placement, audios } = useMemo(() => {
     const { bodyWithoutAudio, audios: parsedAudios } = splitNoteBodyAndAudio(body);
@@ -597,10 +633,10 @@ export default function NoteEditorView() {
       );
       setBody(merged);
       draftRef.current.body = merged;
-      dirtyRef.current = true;
+      scheduleSave();
       void flushSave();
     },
-    [composeFullBody, flushSave],
+    [composeFullBody, scheduleSave, flushSave],
   );
 
   const commitAudiosUpdate = useCallback(
@@ -613,10 +649,10 @@ export default function NoteEditorView() {
       );
       setBody(merged);
       draftRef.current.body = merged;
-      dirtyRef.current = true;
+      scheduleSave();
       void flushSave();
     },
-    [composeFullBody, flushSave],
+    [composeFullBody, scheduleSave, flushSave],
   );
 
   const runTranscribe = useCallback(
@@ -747,12 +783,13 @@ export default function NoteEditorView() {
       const merged = composeFullBody(nextText, imagesRef.current, placementRef.current, nextAudios);
       setBody(merged);
       draftRef.current.body = merged;
-      dirtyRef.current = true;
-      void flushSave();
+      scheduleSave();
       handleDismissTranscribeError(relPath);
-      void notes.deleteAudio(relPath).catch(() => undefined);
+      void flushSave().then((ok) => {
+        if (ok) void notes.deleteAudio(relPath).catch(() => undefined);
+      });
     },
-    [composeFullBody, flushSave, handleDismissTranscribeError],
+    [composeFullBody, scheduleSave, flushSave, handleDismissTranscribeError],
   );
 
   const appendLinesToBody = useCallback(
@@ -769,10 +806,10 @@ export default function NoteEditorView() {
       );
       setBody(merged);
       draftRef.current.body = merged;
-      dirtyRef.current = true;
+      scheduleSave();
       void flushSave();
     },
-    [composeFullBody, flushSave],
+    [composeFullBody, scheduleSave, flushSave],
   );
 
   // 录音/试听确认期间锁定失焦自动收回，防止未固定弹窗误关丢掉录音
@@ -819,9 +856,11 @@ export default function NoteEditorView() {
     (relPath: string) => {
       const nextImages = imagesRef.current.filter((img) => img.relPath !== relPath);
       commitImagesUpdate(nextImages, placementRef.current);
-      void notes.deleteImage(relPath).catch(() => undefined);
+      void flushSave().then((ok) => {
+        if (ok) void notes.deleteImage(relPath).catch(() => undefined);
+      });
     },
-    [commitImagesUpdate],
+    [commitImagesUpdate, flushSave],
   );
 
   const handleReorderImages = useCallback(
@@ -1047,10 +1086,10 @@ export default function NoteEditorView() {
       );
       setBody(merged);
       draftRef.current.body = merged;
-      dirtyRef.current = true;
+      scheduleSave();
       void flushSave();
     },
-    [composeFullBody, flushSave],
+    [composeFullBody, scheduleSave, flushSave],
   );
 
   const ensureEditThen = useCallback(
@@ -1071,7 +1110,7 @@ export default function NoteEditorView() {
 
   const cycleNote = useCallback(
     async (dir: 1 | -1) => {
-      await flushSave();
+      if (!(await flushSave())) return;
       let list = openNotes;
       if (list.length <= 1) {
         try {
@@ -1097,7 +1136,6 @@ export default function NoteEditorView() {
         const switched = await notes.switchEditor(target.id);
         activeNoteIdRef.current = switched.id;
         setActiveNoteId(switched.id);
-        setPaletteOpen(false);
         setVoiceRecorderOpen(false);
         setCycleSlide((prev) => ({ dir, seq: (prev?.seq ?? 0) + 1 }));
         hydrateFromNote(switched, false);
@@ -1109,13 +1147,7 @@ export default function NoteEditorView() {
   );
 
   useEffect(() => {
-    const onBeforeUnload = () => {
-      void flushSave();
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
-      window.removeEventListener('beforeunload', onBeforeUnload);
-      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
       if (widgetTapTimerRef.current !== null) window.clearTimeout(widgetTapTimerRef.current);
       if (freshImgTimerRef.current !== null) window.clearTimeout(freshImgTimerRef.current);
@@ -1139,7 +1171,7 @@ export default function NoteEditorView() {
       setMotion((prev) => (prev?.phase === 'morph-out' ? null : prev));
     }, 1400);
     try {
-      await flushSave();
+      if (!(await flushSave())) return;
       // 若落盘等待期间被重新点击唤醒（focus-pulse / pop-in），中止过期的关闭请求
       if (!closingRef.current) return;
       await notes.closeEditor(activeNoteIdRef.current, true);
@@ -1167,6 +1199,7 @@ export default function NoteEditorView() {
       if (
         !hasReceivedFocusRef.current ||
         pinnedRef.current ||
+        desktopCard.residentRef.current ||
         closingRef.current ||
         draggingRef.current ||
         pickingColorRef.current
@@ -1190,6 +1223,7 @@ export default function NoteEditorView() {
           !alive ||
           !hasReceivedFocusRef.current ||
           pinnedRef.current ||
+          desktopCard.residentRef.current ||
           closingRef.current ||
           draggingRef.current ||
           pickingColorRef.current ||
@@ -1208,6 +1242,7 @@ export default function NoteEditorView() {
               document.hasFocus() ||
               !alive ||
               pinnedRef.current ||
+              desktopCard.residentRef.current ||
               closingRef.current ||
               draggingRef.current ||
               pickingColorRef.current
@@ -1265,7 +1300,7 @@ export default function NoteEditorView() {
       window.removeEventListener('pointerup', onPointerEnd);
       window.removeEventListener('pointercancel', onPointerEnd);
     };
-  }, [clearAutoCloseTimer, handleClose, syncInitialFocusFlag]);
+  }, [clearAutoCloseTimer, desktopCard.residentRef, handleClose, syncInitialFocusFlag]);
 
   const handleTogglePin = useCallback(async () => {
     const next = !pinned;
@@ -1278,22 +1313,25 @@ export default function NoteEditorView() {
     }
     try {
       const updated = await notes.update({ id: activeNoteIdRef.current, pinned: next });
-      setNote(updated);
+      setNote((previous) => previous?.id === updated.id && previous.revision < updated.revision ? updated : previous);
     } catch {
       // ignore
     }
   }, [pinned]);
 
   const handleColorPick = useCallback(async (next: NoteColor) => {
+    if (next.toUpperCase() !== draftRef.current.color.toUpperCase()) {
+      desktopCard.triggerPeelFrom(draftRef.current.color, note?.appearance);
+    }
     setColor(next);
     draftRef.current.color = next;
     try {
       const updated = await notes.update({ id: activeNoteIdRef.current, color: next });
-      setNote(updated);
+      setNote((previous) => previous?.id === updated.id && previous.revision < updated.revision ? updated : previous);
     } catch {
       // ignore
     }
-  }, []);
+  }, [desktopCard, note?.appearance]);
 
   const handleCycleColor = useCallback(() => {
     const idx = paletteChoices.indexOf(color);
@@ -1306,48 +1344,31 @@ export default function NoteEditorView() {
     draftRef.current.font = nextFont;
     try {
       const updated = await notes.update({ id: activeNoteIdRef.current, font: nextFont });
-      setNote(updated);
+      setNote((previous) => previous?.id === updated.id && previous.revision < updated.revision ? updated : previous);
     } catch {
       // ignore
     }
   }, []);
 
-  const handleCustomHexPick = useCallback(
-    async (rawHex: string) => {
-      if (!isHexColor(rawHex)) return;
-      const hex = rawHex.toUpperCase();
-      await handleColorPick(hex);
-      void useSettingsStore
-        .getState()
-        .update((d) => {
-          const list = d.notes.customPalette ?? [];
-          if (!list.includes(hex)) {
-            d.notes.customPalette = [...list.slice(-5), hex];
-          }
-        })
-        .catch(() => undefined);
-    },
-    [handleColorPick],
-  );
-
   const handleMarkComplete = useCallback(async () => {
-    await flushSave();
+    if (!(await flushSave())) return;
     const curId = activeNoteIdRef.current;
+    if (!curId) return;
     const nextStatus = note?.status === 'archived' ? 'active' : 'archived';
     await notes.setStatus([curId], nextStatus);
     if (nextStatus === 'archived') {
-      await notes.closeEditor(curId, true);
+      if (noteStack.isStack) {
+        noteStack.reloadStack();
+      } else {
+        await notes.closeEditor(curId, true);
+      }
     }
-  }, [flushSave, note?.status]);
+  }, [flushSave, note?.status, noteStack]);
 
   const handleDelete = useCallback(async () => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    dirtyRef.current = false;
+    if (!(await flushSave())) return;
     await notes.remove([activeNoteIdRef.current]);
-  }, []);
+  }, [flushSave]);
 
   const handleDragPointerDown = useCallback((e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
@@ -1355,22 +1376,34 @@ export default function NoteEditorView() {
     if (target?.closest('button, input, textarea, label, [contenteditable="true"], dialog')) return;
     e.preventDefault();
     draggingRef.current = true;
-    void notes.startEditorDrag(activeNoteIdRef.current).catch(() => {
+    const targetId = activeNoteIdRef.current;
+    if (!targetId) {
+      void getCurrentWindow().startDragging().finally(() => {
+        draggingRef.current = false;
+      });
+      return;
+    }
+    void notes.startEditorDrag(targetId).catch(() => {
       draggingRef.current = false;
     });
   }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       // 若原生 <dialog>（如链接弹窗）正打开，不截获 Escape
       if (document.querySelector('dialog[open]')) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (voiceRecorderOpen) {
+        if (desktopCard.stickerEditing) {
+          desktopCard.cancelStickerEdit();
+        } else if (desktopCard.appearanceOpen) {
+          desktopCard.cancelAppearance();
+        } else if (voiceRecorderOpen) {
           setVoiceRecorderOpen(false);
-        } else if (paletteOpen) {
-          setPaletteOpen(false);
-        } else {
+        } else if (desktopCard.residentRef.current && !desktopCard.cardModeRef.current) {
+          void desktopCard.returnToCardMode();
+        } else if (!desktopCard.cardModeRef.current) {
           void handleClose();
         }
       } else if (
@@ -1396,20 +1429,28 @@ export default function NoteEditorView() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cycleNote, flushSave, handleClose, handleMarkComplete, markdownMode, paletteOpen, voiceRecorderOpen]);
+  }, [cycleNote, desktopCard, flushSave, handleClose, handleMarkComplete, markdownMode, voiceRecorderOpen]);
 
-  const pal = paletteOf(color);
+  const pal = paletteOf(desktopCard.effectiveColor);
+  const paperCss = useMemo(
+    () =>
+      paperStyle(
+        {
+          color: desktopCard.effectiveColor,
+          font: desktopCard.effectiveFont,
+          appearance: desktopCard.effectiveAppearance,
+        },
+        bodySize,
+      ),
+    [bodySize, desktopCard.effectiveAppearance, desktopCard.effectiveColor, desktopCard.effectiveFont],
+  );
   const todoStats = useMemo(() => parseTodoStats(body), [body]);
   const canCycle = openNotes.length > 1;
   const prevShortcut = isMac ? '⌘[' : 'Ctrl+[';
   const nextShortcut = isMac ? '⌘]' : 'Ctrl+]';
 
   const cardMotionStyle = useMemo<React.CSSProperties>(() => {
-    const base = {
-      backgroundColor: pal.bg,
-      color: pal.ink,
-      '--hmn-paper-bg': pal.bg,
-    } as React.CSSProperties;
+    const base = paperCss;
     if (!motion) return base;
 
     const easeQuint = 'cubic-bezier(0.22, 1, 0.36, 1)';
@@ -1525,7 +1566,7 @@ export default function NoteEditorView() {
       default:
         return base;
     }
-  }, [motion, pal.bg, pal.ink]);
+  }, [motion, paperCss]);
 
   const isLifted = motion?.phase === 'dragging' || motion?.phase === 'tear-off';
   const isDockHover = motion?.phase === 'dock-hover';
@@ -1545,7 +1586,7 @@ export default function NoteEditorView() {
 
   return (
     <div
-      className="hmn-editor-shell"
+      className={`hmn-editor-shell${noteStack.isStack ? ' is-stack-shell' : ''}`}
       onPointerDown={(e) => {
         // 点击卡片外围 24px 透明投影留白时，对未固定弹窗同样视为点击外部空白立即收回；
         // 入场形变期间卡片本身处于缩放态、壳层透明区较大，忽略保护期内的误触以免刚弹出就收回
@@ -1554,17 +1595,33 @@ export default function NoteEditorView() {
           performance.now() - openedAtRef.current < 480 ||
           phase === 'morph-prep' ||
           phase === 'pop-prep';
-        if (e.target === e.currentTarget && !pinnedRef.current && !inOpenGrace) {
+        if (e.target === e.currentTarget && !pinnedRef.current && !desktopCard.residentRef.current && !inOpenGrace) {
           void handleClose();
         }
       }}
     >
+      {noteStack.backingColors[1] && (
+        <div
+          className="hmn-stack-edge hmn-stack-edge--2"
+          style={{ backgroundColor: noteStack.backingColors[1] }}
+          aria-hidden="true"
+        />
+      )}
+      {noteStack.backingColors[0] && (
+        <div
+          className="hmn-stack-edge hmn-stack-edge--1"
+          style={{ backgroundColor: noteStack.backingColors[0] }}
+          aria-hidden="true"
+        />
+      )}
       <div
         className={`hmn-editor-card${pinned ? ' is-widget' : ''}${isLifted ? ' is-lifted' : ''}${
           isDockHover ? ' is-dock-hover' : ''
         }${isMorphing ? ' is-morphing' : ''}${focusPulse ? ' is-focus-pulse' : ''}${
           widgetTap ? ' is-paper-tap' : ''
-        }${dropVeil.active ? ' is-drop-hover' : ''}${pal.isDark ? ' is-dark-card' : ''}`}
+        }${dropVeil.active ? ' is-drop-hover' : ''}${pal.isDark ? ' is-dark-card' : ''}${
+          desktopCard.effectiveAppearance?.sticker?.textHalo ? ' has-text-halo' : ''
+        }`}
         style={cardMotionStyle}
         onPointerDown={() => {
           hasReceivedFocusRef.current = true;
@@ -1610,6 +1667,104 @@ export default function NoteEditorView() {
           }
         }}
       >
+        {noteStack.isStack && noteStack.stack && noteStack.stack.noteIds.length === 0 ? (
+          <div className="hmn-stack-empty" onPointerDown={handleDragPointerDown}>
+            <h3 className="hmn-stack-empty__title">
+              {noteStack.stack.title || t('notes.stack.emptyTitle')}
+            </h3>
+            <p className="hmn-stack-empty__desc">{t('notes.stack.emptyDesc')}</p>
+            <div
+              className="hmn-stack-empty__actions"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                className="hmn-stack-empty__btn"
+                onClick={() => void noteStack.addNewNoteToStack()}
+              >
+                {t('notes.stack.addNote')}
+              </button>
+              <button
+                type="button"
+                className="hmn-stack-empty__btn"
+                onClick={() => void noteStack.closeStack()}
+              >
+                {t('notes.stack.closeStack')}
+              </button>
+            </div>
+          </div>
+        ) : desktopCard.cardMode && note ? (
+          <NoteCardModeView
+            note={{ ...note, title, body, color: desktopCard.effectiveColor, font: desktopCard.effectiveFont, appearance: desktopCard.effectiveAppearance }}
+            fontFamily={bodyFont}
+            fontSize={bodySize}
+            fontWeight={bodyWeight}
+            lineHeight={typography.lineHeight}
+            pinned={noteStack.isStack ? Boolean(noteStack.stack?.alwaysOnTop) : pinned}
+            contentMode={desktopCard.contentMode}
+            doneOrder={desktopCard.doneOrder}
+            canUndo={desktopCard.canUndo}
+            hasSticker={Boolean(desktopCard.effectiveAppearance?.sticker)}
+            stackControls={
+              noteStack.isStack && noteStack.stack
+                ? {
+                    title: noteStack.stack.title,
+                    index: noteStack.stack.activeIndex,
+                    total: noteStack.stack.noteIds.length,
+                    slideDir: stackSlide?.dir,
+                    slideSeq: stackSlide?.seq,
+                    onStep: (dir) => void noteStack.stepCard(dir),
+                    onAddNote: () => void noteStack.addNewNoteToStack(),
+                    onCloseStack: () => void noteStack.closeStack(),
+                  }
+                : undefined
+            }
+            collectorControls={{
+              isCurrent: Boolean(collectorState?.active && collectorState.noteId === activeNoteId),
+              mode: collectorState?.mode,
+              onStart: (mode) => void notes.collectorStart(activeNoteId, mode).catch(() => undefined),
+              onStop: () => void notes.collectorStop().catch(() => undefined),
+            }}
+            onOpenAsStack={
+              !noteStack.isStack
+                ? () => {
+                    const ids = note.folderId
+                      ? undefined
+                      : [note.id, ...openNotes.filter((n) => n.id !== note.id).slice(0, 7).map((n) => n.id)];
+                    void notes
+                      .stackCreate({
+                        title: note.title.trim() || t('notes.stack.defaultTitle'),
+                        sourceFolderId: note.folderId ?? undefined,
+                        noteIds: ids,
+                        alwaysOnTop: pinned,
+                      })
+                      .catch(() => undefined);
+                  }
+                : undefined
+            }
+            triggers={triggers}
+            knownApps={knownApps}
+            nowMs={tickerNow}
+            mutedInk={pal.mutedInk}
+            onDragPointerDown={handleDragPointerDown}
+            onEnterEdit={desktopCard.enterEditMode}
+            onOpenAppearance={desktopCard.openAppearance}
+            onStartStickerEdit={desktopCard.startStickerEdit}
+            onChangeContentMode={desktopCard.setContentMode}
+            onChangeDoneOrder={desktopCard.setDoneOrder}
+            onBatchAction={desktopCard.handleBatchAction}
+            onResizePreset={(preset) => void desktopCard.resizePreset(preset)}
+            onTogglePin={() =>
+              void (noteStack.isStack ? noteStack.toggleStackAlwaysOnTop() : handleTogglePin())
+            }
+            onOpenManager={() => void notes.openManager(activeNoteId)}
+            onDockBack={() => void (noteStack.isStack ? noteStack.closeStack() : handleClose())}
+            onArchive={() => void handleMarkComplete()}
+            onDelete={() => void handleDelete()}
+            onToggleTodo={desktopCard.handleCardToggleTodo}
+          />
+        ) : (
+        <>
         {/* 顶栏 */}
         <header className="hmn-editor-header" onPointerDown={handleDragPointerDown}>
           <div className="hmn-editor-dots">
@@ -1720,6 +1875,27 @@ export default function NoteEditorView() {
                 )}
               </button>
             )}
+            <button
+              type="button"
+              className={`hmn-editor-icon-btn${desktopCard.resident ? ' is-active' : ''}`}
+              data-tip={
+                desktopCard.resident
+                  ? t('notes.cardMode.returnToCard')
+                  : t('notes.cardMode.stickToDesktop')
+              }
+              aria-label={
+                desktopCard.resident
+                  ? t('notes.cardMode.returnToCard')
+                  : t('notes.cardMode.stickToDesktop')
+              }
+              onClick={() =>
+                void (desktopCard.resident
+                  ? desktopCard.returnToCardMode()
+                  : desktopCard.enterCardMode())
+              }
+            >
+              <StickyNote size={13.5} strokeWidth={1.9} aria-hidden="true" />
+            </button>
             <button
               type="button"
               className={`hmn-editor-pin${pinned ? ' is-pinned' : ''}`}
@@ -1961,7 +2137,7 @@ export default function NoteEditorView() {
         {/* 底栏（1:1 复刻新版视频：紧凑色点循环 + 调色板弹层 + 待办 + Aa 开关 | 垃圾桶 + ✓ Complete + Close） */}
         <footer className="hmn-editor-footer" onPointerDown={handleDragPointerDown}>
           <div className="hmn-footer-left">
-            <div className="hmn-palette-wrap" ref={paletteWrapRef}>
+            <div className="hmn-palette-wrap">
               <button
                 type="button"
                 className="hmn-color-cycle-dot"
@@ -1973,64 +2149,15 @@ export default function NoteEditorView() {
               />
               <button
                 type="button"
-                className={`hmn-editor-icon-btn${paletteOpen ? ' is-active' : ''}`}
-                data-tip={t('notes.color')}
+                className={`hmn-editor-icon-btn${desktopCard.appearanceOpen ? ' is-active' : ''}`}
+                data-tip={t('notes.appearance.title')}
                 data-tip-side="top"
-                aria-label={t('notes.color')}
-                aria-expanded={paletteOpen}
-                onClick={() => setPaletteOpen((v) => !v)}
+                aria-label={t('notes.appearance.title')}
+                aria-expanded={desktopCard.appearanceOpen}
+                onClick={desktopCard.openAppearance}
               >
                 <Palette size={13.5} strokeWidth={1.9} aria-hidden="true" />
               </button>
-
-              {paletteOpen && (
-                <div className="hmn-palette-popover" role="radiogroup" aria-label={t('notes.color')}>
-                  {paletteChoices.map((cid) => {
-                    const selected = cid === color;
-                    const p = paletteOf(cid);
-                    const label = isHexColor(cid) ? cid : t(`notes.colors.${cid as NotePresetColor}`);
-                    return (
-                      <button
-                        key={cid}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        aria-label={label}
-                        data-tip={label}
-                        data-tip-side="top"
-                        className={`hmn-swatch${selected ? ' is-selected' : ''}`}
-                        style={{ backgroundColor: p.bg }}
-                        onClick={() => {
-                          void handleColorPick(cid);
-                          setPaletteOpen(false);
-                        }}
-                      />
-                    );
-                  })}
-                  <label
-                    className="hmn-swatch-add"
-                    data-tip={t('notes.pickCustomColor')}
-                    data-tip-side="top"
-                    aria-label={t('notes.pickCustomColor')}
-                    onPointerDown={() => {
-                      pickingColorRef.current = true;
-                    }}
-                  >
-                    <Plus size={10.5} strokeWidth={2.4} aria-hidden="true" />
-                    <input
-                      type="color"
-                      value={isHexColor(color) ? color : pal.bg}
-                      onChange={(e) => {
-                        pickingColorRef.current = false;
-                        void handleCustomHexPick(e.target.value);
-                      }}
-                      onBlur={() => {
-                        pickingColorRef.current = false;
-                      }}
-                    />
-                  </label>
-                </div>
-              )}
             </div>
 
             <button
@@ -2110,6 +2237,89 @@ export default function NoteEditorView() {
             </button>
           </div>
         </footer>
+        </>
+        )}
+
+        {/* 独立角落贴纸装饰层（普通态 pointer-events: none 不挡勾选；编辑态支持拖拽/缩放/旋转/键盘微调） */}
+        <NoteStickerLayer
+          sticker={desktopCard.effectiveAppearance?.sticker}
+          editing={desktopCard.stickerEditing}
+          onDraftChange={desktopCard.setStickerDraft}
+          onCommitEdit={(next) => void desktopCard.commitStickerEdit(next)}
+          onCancelEdit={desktopCard.cancelStickerEdit}
+        />
+
+        {/* 纸角掀开换肤瞬态层 */}
+        {desktopCard.peelVeil && (
+          <div
+            key={desktopCard.peelVeil.seq}
+            className="hmn-paper-peel-veil"
+            style={desktopCard.peelVeil.style}
+            aria-hidden="true"
+          />
+        )}
+
+        {/* 统一「纸张与装饰」轻量弹出卡（实时预览，取消零写入） */}
+        <NoteAppearancePopover
+          open={desktopCard.appearanceOpen}
+          value={
+            desktopCard.stylePreview ?? {
+              color: desktopCard.effectiveColor,
+              font: desktopCard.effectiveFont,
+              appearance: desktopCard.effectiveAppearance ?? { version: 1 },
+            }
+          }
+          globalFontSize={globalBodySize}
+          globalFontWeight={globalBodyWeight}
+          paletteChoices={paletteChoices}
+          onPreviewChange={desktopCard.previewAppearance}
+          onApply={desktopCard.applyAppearance}
+          onCancel={desktopCard.cancelAppearance}
+          onSetAsDefault={desktopCard.setDefaultAppearance}
+          onPickingColorChange={(picking) => {
+            pickingColorRef.current = picking;
+          }}
+          extraSection={
+            <>
+              <NoteStickerPicker
+                value={
+                  (desktopCard.stylePreview?.appearance ?? desktopCard.effectiveAppearance)?.sticker
+                }
+                onChange={(nextSticker) => {
+                  const curDraft = desktopCard.stylePreview ?? {
+                    color: desktopCard.effectiveColor,
+                    font: desktopCard.effectiveFont,
+                    appearance: desktopCard.effectiveAppearance ?? { version: 1 },
+                  };
+                  desktopCard.previewAppearance({
+                    ...curDraft,
+                    appearance: withSticker(curDraft.appearance, nextSticker),
+                  });
+                }}
+                onStartDirectEdit={desktopCard.startStickerEdit}
+              />
+              <NoteContextAppsSection
+                selectedApps={
+                  (desktopCard.stylePreview?.appearance ?? desktopCard.effectiveAppearance)
+                    ?.contextApps ?? []
+                }
+                knownApps={knownApps}
+                onRequestKnownApps={handleRequestKnownApps}
+                onChange={(nextApps) => {
+                  const curDraft = desktopCard.stylePreview ?? {
+                    color: desktopCard.effectiveColor,
+                    font: desktopCard.effectiveFont,
+                    appearance: desktopCard.effectiveAppearance ?? { version: 1 },
+                  };
+                  desktopCard.previewAppearance({
+                    ...curDraft,
+                    appearance: withContextApps(curDraft.appearance, nextApps),
+                  });
+                }}
+              />
+            </>
+          }
+        />
 
         {/* 拖近吸附边缘磁吸接纳时的松手提示胶囊 */}
         <div className={`hmn-dock-hint${isDockHover ? ' is-visible' : ''}`} aria-hidden={!isDockHover}>

@@ -4,6 +4,7 @@
 // - 悬停右上角轻浮「贴到桌面」「归档」微按钮；支持按住直接拖到笔记本封面归档。
 
 import { motion } from 'framer-motion';
+import '@/views/notes/notePaper.css';
 import { Archive, ArchiveRestore, Check, ExternalLink, Eye, Image as ImageIcon, Mic } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -11,59 +12,22 @@ import { useTranslation } from 'react-i18next';
 import type { NoteFolder, NoteItem } from '@/lib/types';
 import { splitNoteBodyAndAudio } from '@/views/notes/noteAudio';
 import { splitNoteBodyAndImages } from '@/views/notes/noteImages';
-import { formatRelativeCompact } from '@/views/notes/noteTheme';
+import { formatRelativeCompact, paletteOf } from '@/views/notes/noteTheme';
+import { paperStyle } from '@/views/notes/notePaper';
+import { NoteStickerThumb } from '@/views/notes/NoteStickerLayer';
+import { normalizeSticker } from '@/views/notes/noteStickers';
 
 import { swatchOfFolder } from './folderTheme';
 import { useNotesShelf } from './useNotesShelfState';
 
-const TODO_LINE_RE = /^\s*[-*+]\s+\[([ xX])\]\s?(.*)$/;
-const BULLET_LINE_RE = /^\s*[-*+]\s+(.*)$/;
-const HEADING_LINE_RE = /^#{1,3}\s+(.*)$/;
+import { previewLines } from '@/views/notes/notePreviewModel';
 
-interface PreviewLine {
-  lineIndex: number;
-  kind: 'todo' | 'bullet' | 'text';
-  checked?: boolean;
-  text: string;
-}
-
-function parsePreviewLines(body: string): {
-  lines: PreviewLine[];
-  imageCount: number;
-  audioCount: number;
-} {
-  const { bodyWithoutAudio: noAudio, audios } = splitNoteBodyAndAudio(body);
-  const { textBody: plain, images } = splitNoteBodyAndImages(noAudio);
-  const rawLines = plain.split('\n');
-  const out: PreviewLine[] = [];
-
-  for (let i = 0; i < rawLines.length && out.length < 4; i++) {
-    const raw = rawLines[i]!;
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    const todoM = raw.match(TODO_LINE_RE);
-    if (todoM) {
-      out.push({
-        lineIndex: i,
-        kind: 'todo',
-        checked: todoM[1] === 'x' || todoM[1] === 'X',
-        text: todoM[2]!.trim(),
-      });
-      continue;
-    }
-    const bulletM = raw.match(BULLET_LINE_RE);
-    if (bulletM) {
-      out.push({ lineIndex: i, kind: 'bullet', text: bulletM[1]!.trim() });
-      continue;
-    }
-    const headM = trimmed.match(HEADING_LINE_RE);
-    out.push({
-      lineIndex: i,
-      kind: 'text',
-      text: (headM ? headM[1]! : trimmed).replace(/\*\*|__|~~|`/g, ''),
-    });
-  }
-  return { lines: out, imageCount: images.length, audioCount: audios.length };
+function parsePreviewLines(body: string) {
+  return {
+    lines: previewLines(body, 4),
+    imageCount: splitNoteBodyAndImages(body).images.length,
+    audioCount: splitNoteBodyAndAudio(body).audios.length,
+  };
 }
 
 interface NotePreviewCardProps {
@@ -97,21 +61,30 @@ export function NotePreviewCard({
 
   const parsed = useMemo(() => parsePreviewLines(note.body), [note.body]);
   const swatch = folder ? swatchOfFolder(folder.color) : null;
+  const pal = paletteOf(note.color);
+  const sticker = normalizeSticker(note.appearance?.sticker);
+  const paper = useMemo(
+    () => paperStyle({ color: note.color, font: note.font, appearance: note.appearance }, 12),
+    [note.color, note.font, note.appearance],
+  );
   const title = note.title.trim() || t('notes.shelf.untitled');
   const timeText = formatRelativeCompact(note.updatedAt, isZh);
 
   // stagger 仅作用于前 8 张，后续同步进场（遵循 2h 动效规范）
   const staggerDelay = Math.min(index, 7) * 0.028;
 
-  const cardStyle = swatch
-    ? ({
-        '--ns-card-border-light': swatch.cardBorder,
-        '--ns-card-border-dark': swatch.cardBorderDark,
-        '--ns-pill-bg-light': swatch.pillBg,
-        '--ns-pill-bg-dark': swatch.pillBgDark,
-        '--ns-pill-ink': swatch.accent,
-      } as React.CSSProperties)
-    : undefined;
+  const cardStyle = {
+    ...paper,
+    ...(swatch
+      ? {
+          '--ns-card-border-light': swatch.cardBorder,
+          '--ns-card-border-dark': swatch.cardBorderDark,
+          '--ns-pill-bg-light': swatch.pillBg,
+          '--ns-pill-bg-dark': swatch.pillBgDark,
+          '--ns-pill-ink': swatch.accent,
+        }
+      : {}),
+  } as React.CSSProperties;
 
   return (
     <motion.article
@@ -125,7 +98,7 @@ export function NotePreviewCard({
         y: { type: 'spring', stiffness: 460, damping: 34, delay: sharedLayoutId ? 0 : staggerDelay },
         layout: { type: 'spring', stiffness: 390, damping: 32, mass: 0.86 },
       }}
-      className={`ns-card${mini ? ' is-mini' : ''}${swatch && accentBorder ? ' is-accent-border' : ''}`}
+      className={`ns-card has-paper${pal.isDark ? ' is-dark-paper' : ''}${mini ? ' is-mini' : ''}${swatch && accentBorder ? ' is-accent-border' : ''}`}
       style={cardStyle}
       role="button"
       tabIndex={0}
@@ -145,6 +118,7 @@ export function NotePreviewCard({
         }
       }}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           onOpen();
@@ -207,7 +181,7 @@ export function NotePreviewCard({
             if (line.kind === 'todo') {
               return (
                 <div
-                  key={line.lineIndex}
+                  key={`${line.lineIndex}:${line.inlineIndex ?? "row"}`}
                   className={`ns-card__todo${line.checked ? ' is-done' : ''}`}
                 >
                   <button
@@ -216,7 +190,7 @@ export function NotePreviewCard({
                     aria-label={line.text || 'todo'}
                     onClick={(e) => {
                       e.stopPropagation();
-                      void shelf.toggleCardTodo(note, line.lineIndex);
+                      void shelf.toggleCardTodo(note, line.lineIndex, line.inlineIndex);
                     }}
                   >
                     {line.checked && <Check size={9} strokeWidth={3} />}
@@ -264,6 +238,18 @@ export function NotePreviewCard({
           </span>
         )}
       </footer>
+
+      {!mini && sticker && (
+        <span className="hmn-mini-sticker" aria-hidden="true">
+          <NoteStickerThumb
+            source={sticker.source}
+            assetId={sticker.assetId}
+            frame={sticker.frame}
+            size={22}
+            outline={sticker.outline}
+          />
+        </span>
+      )}
     </motion.article>
   );
 }

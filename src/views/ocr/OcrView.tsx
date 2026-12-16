@@ -8,7 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { LogicalPosition, LogicalSize } from '@tauri-apps/api/dpi';
 import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window';
 import clsx from 'clsx';
-import { ChevronDown, Copy, FileSearch, Languages, RotateCw, ScanText, Sparkles, StickyNote } from 'lucide-react';
+import { ChevronDown, Copy, FileSearch, Languages, ListTodo, RotateCw, ScanText, Sparkles, StickyNote } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -25,6 +25,7 @@ import { AiChat } from '@/views/ai/AiChat';
 import { TranslateBox } from '@/views/translate/TranslateBox';
 
 import { ImageViewer } from './ImageViewer';
+import { OcrChecklistDialog } from './OcrChecklistDialog';
 import { StructuredResult, type StructuredKind, type StructuredState } from './StructuredResult';
 
 /** AI 对话那一列的默认宽度和可调范围（逻辑像素） */
@@ -85,6 +86,7 @@ export default function OcrView() {
   const [texts, setTexts] = useState<string[]>([]);
   const [hover, setHover] = useState<number | null>(null);
   const [showTranslate, setShowTranslate] = useState(false);
+  const [checklistOpen, setChecklistOpen] = useState(false);
   const [ai, setAi] = useState<AiPhase>('closed');
   const showAi = ai !== 'closed';
   /** 网格里给 AI 列留着地方（关的时候面板先滑出去，再收这一列） */
@@ -494,6 +496,13 @@ export default function OcrView() {
         >
           {t('notes.saveAsNote')}
         </Button>
+        <Button
+          icon={ListTodo}
+          disabled={job?.status !== 'done' || !fullText}
+          onClick={() => setChecklistOpen(true)}
+        >
+          {t('notes.ocrChecklist.trigger')}
+        </Button>
         <DropdownMenu
           align="start"
           items={[
@@ -538,6 +547,11 @@ export default function OcrView() {
           {t('ocr.keepBreaks')}
         </label>
       </footer>
+      <OcrChecklistDialog
+        open={checklistOpen}
+        rawText={fullText}
+        onClose={() => setChecklistOpen(false)}
+      />
     </div>
   );
 }

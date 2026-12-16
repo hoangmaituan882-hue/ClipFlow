@@ -1,3 +1,4 @@
+import { parseInlineTodoSegments } from './noteMarkdown';
 // 边缘便签行内 `@` 自然语言解析、幽灵联想补全与活字格式化引擎。
 //
 // 语法约定（基于常识、定点与倒计时明确区分）：
@@ -421,7 +422,7 @@ function matchLongestTokenAtStart(
   return null;
 }
 
-const TODO_DONE_RE = /^\s*[-*+]\s+\[[xX]\]\s/;
+const TODO_DONE_RE = /^\s*(?:[-*+]\s+)?\[[xX\u2713\u2714]\]/;
 const LINE_PREFIX_RE = /^\s*(?:[-*+]\s+\[[ xX]\]\s*|[-*+]\s+|#{1,3}\s+)/;
 
 /** 从完整便签 Markdown 中抽取全部需要同步到 Rust 调度器的触发器（已勾选 `[x]` 的行自动排除）。 */
@@ -434,10 +435,10 @@ export function extractNoteTriggerSpecs(
   const occurrence = new Map<string, number>();
 
   for (const rawLine of markdown.split(/\r?\n/)) {
-    if (TODO_DONE_RE.test(rawLine)) continue;
     const spans = findInlineTriggerSpans(rawLine, knownApps, nowMs);
     if (spans.length === 0) continue;
 
+    const inlineTasks = parseInlineTodoSegments(rawLine).filter((part) => part.kind === 'todo').reverse();
     const cleanLine = rawLine.replace(LINE_PREFIX_RE, '').trim();
     for (let sIdx = 0; sIdx < spans.length; sIdx += 1) {
       const span = spans[sIdx]!;
@@ -446,6 +447,9 @@ export function extractNoteTriggerSpecs(
       const baseKey = `${p.kind}:${p.rawToken.toLowerCase()}`;
       const idx = occurrence.get(baseKey) ?? 0;
       occurrence.set(baseKey, idx + 1);
+      // Completed tasks still reserve their occurrence so later timers retain their identity.
+      const owner = inlineTasks.find((task) => task.bracketPos < span.start);
+      if (TODO_DONE_RE.test(rawLine) || owner?.done) continue;
 
       // 优先联动时间块紧随其后的事项文字（如 `haji但，@12点30 吃饭` → `吃饭`），并清洗 Markdown 修饰符
       const stripMd = (s: string) =>

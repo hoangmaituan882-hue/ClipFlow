@@ -34,6 +34,7 @@ impl AppError {
 
     fn code(&self) -> &'static str {
         match self {
+            Self::Msg(message) if message == "note_conflict" => "note_conflict",
             Self::Msg(_) => "error",
             Self::Io(_) => "io",
             Self::Db(_) => "db",

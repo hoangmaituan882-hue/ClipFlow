@@ -1,3 +1,4 @@
+import { useNoteDraft } from '@/views/notes/useNoteDraft';
 // Hold My Notes 1:1「所有内容一个列表搞定」管理面板。
 // 独立 macOS 浮窗（NotesManagerWindow）与 ClipFlow 主窗口「笔记」侧栏页共用此组件。
 
@@ -200,60 +201,23 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
   const mgrBodyWrapRef = useRef<HTMLDivElement>(null);
   const draftIdRef = useRef<string | null>(null);
   const draftValueRef = useRef({ title: '', body: '' });
-  const dirtyRef = useRef(false);
-  const saveTimerRef = useRef<number | null>(null);
   const exportWrapRef = useRef<HTMLDivElement>(null);
 
-  const flushDraft = useCallback(async () => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    if (!dirtyRef.current || !draftIdRef.current) return;
-    dirtyRef.current = false;
-    const id = draftIdRef.current;
-    const { title, body } = draftValueRef.current;
-    try {
-      await notes.update({ id, title, body });
-    } catch (err) {
-      notify.error(err);
-    }
-  }, []);
+  const { schedule, flush: flushDraft } = useNoteDraft(activeNote, 'classic', (_, text) => {
+    draftValueRef.current = text;
+    setDraftTitle(text.title);
+    setDraftBody(text.body);
+  });
 
   useEffect(() => {
-    if (activeNote?.id !== draftIdRef.current) {
-      // 切换条目之前先落盘前一条
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      if (dirtyRef.current && draftIdRef.current) {
-        dirtyRef.current = false;
-        const { title, body } = draftValueRef.current;
-        void notes.update({ id: draftIdRef.current, title, body });
-      }
-      draftIdRef.current = activeNote?.id ?? null;
-      setMgrVoiceOpen(false);
-      setMgrPhotoHint(null);
-      setMgrPhotoObstacle(null);
-      setMgrVoiceObstacles([]);
-      const nextT = activeNote?.title ?? '';
-      const nextB = activeNote?.body ?? '';
-      draftValueRef.current = { title: nextT, body: nextB };
-      setDraftTitle(nextT);
-      setDraftBody(nextB);
-    } else if (activeNote && !dirtyRef.current) {
-      draftValueRef.current = { title: activeNote.title, body: activeNote.body };
-      setDraftTitle(activeNote.title);
-      setDraftBody(activeNote.body);
-    }
+    if (activeNote?.id === draftIdRef.current) return;
+    draftIdRef.current = activeNote?.id ?? null;
+    setMgrVoiceOpen(false);
+    setMgrPhotoHint(null);
+    setMgrPhotoObstacle(null);
+    setMgrVoiceObstacles([]);
   }, [activeNote]);
 
-  useEffect(() => () => {
-    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-  }, []);
-
-  // 点击外部关闭导出弹层
   useEffect(() => {
     if (!exportMenuOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -270,17 +234,9 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
     setSelectedId(id);
   });
 
-  const scheduleDraftSave = (id: string, nextTitle: string, nextBody: string) => {
-    dirtyRef.current = true;
-    draftIdRef.current = id;
-    draftValueRef.current = { title: nextTitle, body: nextBody };
-    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      saveTimerRef.current = null;
-      dirtyRef.current = false;
-      const cur = draftValueRef.current;
-      void notes.update({ id, title: cur.title, body: cur.body }).catch(notify.error);
-    }, 250);
+  const scheduleDraftSave = (id: string, title: string, body: string) => {
+    draftValueRef.current = { title, body };
+    schedule(id, title, body);
   };
 
   const toggleCheck = (id: string) => {
@@ -336,7 +292,7 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
 
   const handleSetStatus = async (ids: string[], status: 'active' | 'archived') => {
     if (ids.length === 0) return;
-    await flushDraft();
+    if (!(await flushDraft())) return;
     try {
       await notes.setStatus(ids, status);
       setCheckedIds((prev) => {
@@ -351,11 +307,7 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
 
   const handleDelete = async (ids: string[]) => {
     if (ids.length === 0) return;
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    dirtyRef.current = false;
+    if (!(await flushDraft())) return;
     try {
       await notes.remove(ids);
       setCheckedIds((prev) => {
@@ -1098,7 +1050,9 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                 };
                 const handleMgrRemoveImage = (relPath: string) => {
                   commitMgrImages(mgrImages.filter((i) => i.relPath !== relPath));
-                  void notes.deleteImage(relPath).catch(() => undefined);
+                  void flushDraft().then((ok) => {
+                    if (ok) void notes.deleteImage(relPath).catch(notify.error);
+                  });
                 };
                 const handleMgrReorder = (fromIdx: number, toIdx: number) => {
                   const list = [...mgrImages];
@@ -1295,7 +1249,9 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                               delete next[relPath];
                               return next;
                             });
-                            void notes.deleteAudio(relPath).catch(() => undefined);
+                            void flushDraft().then((ok) => {
+                              if (ok) void notes.deleteAudio(relPath).catch(notify.error);
+                            });
                           }}
                           onRetryTranscribe={runMgrTranscribe}
                           onInsertText={appendMgrLines}

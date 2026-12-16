@@ -602,6 +602,7 @@ mod tests {
                 note_store::create(
                     c,
                     &note_store::NewNoteInput {
+                        appearance: None,
                         title: Some("测试".into()),
                         body: Some("泡茶 @15min\n发周报 @微信".into()),
                         ..Default::default()

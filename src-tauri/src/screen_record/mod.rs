@@ -1764,7 +1764,36 @@ pub fn frame_to_note(app: &AppHandle, frame_id: i64) -> AppResult<NoteItem> {
         body.push_str(&excerpt);
     }
 
-    crate::notes::quick_create(app, Some(title), Some(body), None, true, None)
+    let note = crate::notes::quick_create(app, Some(title), Some(body), None, true, None)?;
+    // 写入截帧来源回链，使便签角落可直接跳回该录屏时刻
+    let mut appearance = note
+        .appearance
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({ "version": 1 }));
+    if let Some(obj) = appearance.as_object_mut() {
+        obj.insert("version".into(), serde_json::json!(1));
+        obj.insert(
+            "sourceFrame".into(),
+            serde_json::json!({
+                "frameId": frame.id,
+                "tsMs": frame.ts_ms,
+                "appName": frame.app_name,
+                "relPath": note_rel,
+            }),
+        );
+    }
+    let updated = st.db.with(|c| {
+        crate::storage::notes::update_checked(
+            c,
+            &crate::storage::notes::UpdateNoteInput {
+                id: note.id.clone(),
+                expected_revision: Some(note.revision),
+                appearance: Some(appearance),
+                ..Default::default()
+            },
+        )
+    });
+    Ok(updated.map(|(n, _)| n).unwrap_or(note))
 }
 
 pub fn update_app_config(app: &AppHandle, input: UpdateAppConfigInput) -> AppResult<SrApp> {

@@ -37,8 +37,15 @@ pub async fn notes_stats(app: AppHandle) -> AppResult<NoteStats> {
 #[tauri::command]
 pub async fn notes_create(app: AppHandle, input: Option<NewNoteInput>) -> AppResult<NoteItem> {
     let mut input = input.unwrap_or_default();
-    if input.color.is_none() {
-        input.color = Some(state(&app).settings.read().notes.default_color.clone());
+    {
+        let app_state = state(&app);
+        let settings = app_state.settings.read();
+        let defaults = &settings.notes;
+        input.color.get_or_insert_with(|| defaults.default_color.clone());
+        input.font.get_or_insert_with(|| defaults.default_note_font.clone());
+        if input.appearance.is_none() {
+            input.appearance = defaults.default_appearance.clone();
+        }
     }
     let app_bg = app.clone();
     let note = blocking(move || state(&app_bg).db.with(|c| store::create(c, &input))).await?;
@@ -49,7 +56,15 @@ pub async fn notes_create(app: AppHandle, input: Option<NewNoteInput>) -> AppRes
 }
 
 #[tauri::command]
-pub async fn notes_update(app: AppHandle, input: UpdateNoteInput) -> AppResult<NoteItem> {
+pub async fn notes_update(app: AppHandle, window: WebviewWindow, input: UpdateNoteInput) -> AppResult<NoteItem> {
+    if (input.body.is_some() || input.title.is_some() || input.appearance.is_some()) && input.expected_revision.is_none() {
+        return Err(AppError::msg("note_conflict"));
+    }
+    let fields = [
+        ("body", input.body.is_some()), ("title", input.title.is_some()),
+        ("color", input.color.is_some()), ("font", input.font.is_some()),
+        ("pinned", input.pinned.is_some()), ("appearance", input.appearance.is_some()),
+    ].into_iter().filter_map(|(name, present)| present.then_some(name)).collect::<Vec<_>>();
     let pinned_changed = input.pinned;
     let id = input.id.clone();
     let app_bg = app.clone();
@@ -59,10 +74,31 @@ pub async fn notes_update(app: AppHandle, input: UpdateNoteInput) -> AppResult<N
         notes::set_editor_pinned(&app, &id, pinned);
     }
     if changed {
-        notes::record_last_worked_note(&note.id);
-        crate::sync::on_note_changed(&app, &note);
-        notes::folder_sync::on_note_changed(&app, &note);
-        let _ = app.emit(events::NOTES_CHANGED, &note.id);
+        if fields.contains(&"appearance") {
+            notes::triggers::refresh_app_watcher(&app);
+        }
+        publish_patch(&app, window.label(), &note, &fields);
+    }
+    Ok(note)
+}
+
+fn publish_patch(app: &AppHandle, source: &str, note: &NoteItem, fields: &[&str]) {
+    notes::record_last_worked_note(&note.id);
+    crate::sync::on_note_changed(app, note);
+    notes::folder_sync::on_note_changed(app, note);
+    let _ = app.emit(events::NOTES_PATCHED, serde_json::json!({
+        "noteId": note.id, "revision": note.revision,
+        "changedFields": fields, "sourceWindow": source,
+    }));
+    let _ = app.emit(events::NOTES_CHANGED, &note.id);
+}
+
+#[tauri::command]
+pub async fn notes_set_todo(app: AppHandle, window: WebviewWindow, input: store::SetTodoInput) -> AppResult<NoteItem> {
+    let bg = app.clone();
+    let (note, changed) = blocking(move || state(&bg).db.with(|c| store::set_todo(c, &input))).await?;
+    if changed {
+        publish_patch(&app, window.label(), &note, &["body"]);
     }
     Ok(note)
 }
@@ -377,9 +413,10 @@ pub async fn notes_triggers_sync(
     app: AppHandle,
     note_id: String,
     specs: Vec<NoteTriggerSpec>,
+    expected_revision: i64,
 ) -> AppResult<Vec<NoteTrigger>> {
     let app_bg = app.clone();
-    blocking(move || notes::triggers::sync_note_triggers(&app_bg, &note_id, specs)).await
+    blocking(move || notes::triggers::sync_note_triggers(&app_bg, &note_id, specs, expected_revision)).await
 }
 
 #[tauri::command]
@@ -528,10 +565,7 @@ pub async fn notes_delete_image(app: AppHandle, rel_path: String) -> AppResult<(
     }
     let app_bg = app.clone();
     blocking(move || {
-        let abs = state(&app_bg).paths.abs(&norm);
-        if abs.is_file() {
-            let _ = std::fs::remove_file(abs);
-        }
+        notes::voice::cleanup_orphaned_media(&app_bg, &[norm]);
         Ok(())
     })
     .await

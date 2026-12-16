@@ -67,6 +67,13 @@ pub fn build(app: &AppHandle) -> AppResult<()> {
         true,
         None::<&str>,
     )?;
+    let notes_cards = MenuItem::with_id(
+        app,
+        "toggle-desktop-notes",
+        tr("显示 / 隐藏桌面纸卡"),
+        true,
+        None::<&str>,
+    )?;
     let pin_clip = MenuItem::with_id(
         app,
         "pin-clipboard",
@@ -99,6 +106,7 @@ pub fn build(app: &AppHandle) -> AppResult<()> {
             &clip,
             &notes_mgr,
             &notes_new,
+            &notes_cards,
             &input_tr,
             &ai,
             &sep_pins,
@@ -179,6 +187,7 @@ pub fn run(app: &AppHandle, id: &str) {
         "input-translate" => hotkeys::dispatch(app, HotkeyAction::InputTranslate),
         "notes-manager" => hotkeys::dispatch(app, HotkeyAction::NotesManager),
         "notes-new" => hotkeys::dispatch(app, HotkeyAction::NotesNew),
+        "toggle-desktop-notes" => crate::notes::desktop::toggle_all_visible(app),
         "restore-pin" => {
             if !matches!(crate::pin::restore_last(app), Ok(true)) {
                 wm::toast(app, "info", "没有刚关闭的贴图");
@@ -211,6 +220,7 @@ fn open_menu(app: &AppHandle) {
         item("clipboard", "clipboard", "剪贴板", &hk.clipboard),
         item("notes-manager", "notes", "所有笔记", &hk.notes_manager),
         item("notes-new", "noteNew", "新建便签", &hk.notes_new),
+        item("toggle-desktop-notes", "notes", "显示 / 隐藏桌面纸卡", ""),
         item("input-translate", "translate", "输入翻译", &hk.input_translate),
         item("ai", "ai", "AI 对话", &hk.ai),
         sep(),

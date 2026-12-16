@@ -129,7 +129,11 @@ pub fn refresh_app_watcher(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let app_q = app_bg.clone();
         let count = tokio::task::spawn_blocking(move || {
-            state(&app_q).db.with(|c| store::active_app_trigger_count(c))
+            state(&app_q).db.with(|c| {
+                let trig = store::active_app_trigger_count(c)?;
+                let ctx = super::context::active_context_card_count(c)?;
+                Ok(trig + ctx)
+            })
         })
         .await
         .ok()
@@ -189,6 +193,8 @@ fn on_foreground_event(app: &AppHandle, win: WindowHandle) {
                     &[(app_key.clone(), display_name.clone(), aliases.clone())],
                 )
             });
+
+            super::context::on_foreground_app(&app_work, &app_key);
 
             state(&app_work)
                 .db
@@ -251,6 +257,7 @@ pub fn sync_note_triggers(
     app: &AppHandle,
     note_id: &str,
     specs: Vec<NoteTriggerSpec>,
+    expected_revision: i64,
 ) -> AppResult<Vec<NoteTrigger>> {
     let has_app = specs.iter().any(|s| s.kind.eq_ignore_ascii_case("app"));
     let fg_key = if has_app {
@@ -260,7 +267,12 @@ pub fn sync_note_triggers(
     };
     let (list, mutated) = state(app)
         .db
-        .with(|c| store::sync_for_note_tracked(c, note_id, &specs, fg_key.as_deref()))?;
+        .with(|c| {
+            if note_store::get(c, note_id)?.revision != expected_revision {
+                return Err(crate::error::AppError::msg("note_conflict"));
+            }
+            store::sync_for_note_tracked(c, note_id, &specs, fg_key.as_deref())
+        })?;
     if mutated {
         wake(app);
         let _ = app.emit(events::NOTES_TRIGGERS_CHANGED, note_id);
@@ -280,69 +292,29 @@ pub fn handle_action(
     } else {
         None
     };
+    if action == "complete" {
+        let (updated, saved) = state(app).db.with(|c| note_store::complete_reminder(c, id))?;
+        if let Some(note) = saved {
+            crate::sync::on_note_changed(app, &note);
+            super::folder_sync::on_note_changed(app, &note);
+            let _ = app.emit(events::NOTES_CHANGED, &note.id);
+        }
+        wake(app);
+        let _ = app.emit(events::NOTES_TRIGGERS_CHANGED, id);
+        return Ok(updated);
+    }
     let updated = state(app).db.with(|c| match action {
         "pause" => store::pause(c, id),
         "resume" => store::resume(c, id),
         "snooze" => store::snooze(c, id, delta_ms.unwrap_or(5 * 60 * 1000)),
         "rearm" => store::rearm_app(c, id, fg_key.as_deref()),
         "dismiss" => store::set_status(c, id, "dismissed"),
-        "complete" => store::set_status(c, id, "done"),
         _ => store::get(c, id),
     })?;
-
-    // 点「完成」时，若该行是未勾选的 `- [ ] ...`，自动顺手勾成 `- [x] ...`
-    if action == "complete" {
-        if let Some(ref trig) = updated {
-            let note_id = trig.note_id.clone();
-            let raw_token = trig.raw_token.clone();
-            if let Ok(note) = state(app).db.with(|c| note_store::get(c, &note_id)) {
-                if let Some(next_body) = check_off_todo_line(&note.body, &raw_token) {
-                    if let Ok(saved) = state(app).db.with(|c| {
-                        note_store::update(
-                            c,
-                            &note_store::UpdateNoteInput {
-                                id: note_id.clone(),
-                                body: Some(next_body),
-                                ..Default::default()
-                            },
-                        )
-                    }) {
-                        crate::sync::on_note_changed(app, &saved);
-                        super::folder_sync::on_note_changed(app, &saved);
-                        let _ = app.emit(events::NOTES_CHANGED, &saved.id);
-                    }
-                }
-            }
-        }
-    }
 
     wake(app);
     let _ = app.emit(events::NOTES_TRIGGERS_CHANGED, id);
     Ok(updated)
-}
-
-fn check_off_todo_line(body: &str, raw_token: &str) -> Option<String> {
-    if raw_token.trim().is_empty() {
-        return None;
-    }
-    let mut changed = false;
-    let lines: Vec<String> = body
-        .lines()
-        .map(|line| {
-            if !changed && line.contains(raw_token) {
-                if let Some(idx) = line.find("- [ ]") {
-                    changed = true;
-                    let mut s = String::with_capacity(line.len());
-                    s.push_str(&line[..idx]);
-                    s.push_str("- [x]");
-                    s.push_str(&line[idx + 5..]);
-                    return s;
-                }
-            }
-            line.to_string()
-        })
-        .collect();
-    changed.then(|| lines.join("\n"))
 }
 
 /// 按需获取已记忆的应用列表；当 `refresh == true` 且距离上次快照 >= 30s（或库为空）时，

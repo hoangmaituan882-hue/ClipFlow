@@ -1,3 +1,4 @@
+import { appendNoteTodo, setNoteTodo } from '@/views/notes/noteTodoActions';
 // 屏幕顶部「灵动岛」。
 //
 // 岛体形态、弹簧参数与窗口裁剪方案移植自 Bloom（https://github.com/little-systems/bloom ，GPL-3.0）；
@@ -55,6 +56,7 @@ import { playNoteReminderChime } from '@/views/notes/noteSound';
 import { extractAlbumAccent } from './albumColor';
 import { resetAudioLevel } from './audioLevelStore';
 import { IslandAskPanel, type AskAttachedFile, type AskOverlayMode } from './IslandAskPanel';
+import { IslandCollectorBanner } from './IslandCollectorBanner';
 import { BentoPanel } from './IslandBentoPanel';
 import { IslandControlsPanel, preloadControlsSnapshot, type ControlsSubView } from './IslandControlsPanel';
 import {
@@ -1550,7 +1552,7 @@ export default function IslandView() {
       if (!note) return;
       const nextBody = toggleNoteTodoLine(note.body, item.lineIndex);
       setNoteItems((prev) => prev.map((n) => (n.id === item.noteId ? { ...n, body: nextBody } : n)));
-      void notes.update({ id: item.noteId, body: nextBody }).catch(() => loadNotes());
+      void setNoteTodo(note, item.lineIndex, undefined, !item.done).catch(loadNotes);
     },
     [loadNotes],
   );
@@ -1573,7 +1575,7 @@ export default function IslandView() {
         const sep = target.body.trim().length > 0 ? (target.body.endsWith('\n') ? '' : '\n') : '';
         const nextBody = `${target.body}${sep}${line}`;
         setNoteItems((prev) => prev.map((n) => (n.id === target.id ? { ...n, body: nextBody } : n)));
-        void notes.update({ id: target.id, body: nextBody }).catch(() => loadNotes());
+        void appendNoteTodo(target, line).catch(loadNotes);
       } else {
         void notes
           .quickCreate({ title: t('island.calendar'), body: line, openWindow: false })
@@ -2463,6 +2465,7 @@ export default function IslandView() {
                   exit={{ opacity: 0, transition: { duration: 0.1 } }}
                 >
                   {/* 包 A-1 & B-2：极简顶栏图标 Tab 导航 + 右侧时钟 / 还原 / Pin 钉住 / 语音速记 / AI */}
+                  <IslandCollectorBanner onOpenNote={(id) => void notes.openEditor(id).catch(() => undefined)} />
                   <motion.div
                     className="isl-hdr"
                     initial={reduce ? { opacity: 0 } : { opacity: 0, y: -3 }}

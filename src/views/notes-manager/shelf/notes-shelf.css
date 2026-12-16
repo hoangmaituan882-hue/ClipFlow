@@ -902,6 +902,25 @@ body.is-shelf-dragging * {
   transform: translateY(-2px);
 }
 
+.ns-card.has-paper:hover {
+  filter: brightness(0.985);
+}
+
+.ns-card.has-paper .ns-card__cb {
+  border-color: color-mix(in srgb, var(--ns-ink) 52%, transparent);
+}
+
+.ns-card.has-paper.is-dark-paper .ns-card__folder-pill {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.ns-card.has-paper .ns-card__act-btn {
+  background: color-mix(in srgb, var(--hmn-paper-bg, #ffffff) 78%, rgba(255, 255, 255, 0.35));
+  color: var(--ns-ink);
+  border-color: color-mix(in srgb, var(--ns-ink) 18%, transparent);
+}
+
 [data-theme='dark'] .ns-card:hover {
   box-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.42);
 }

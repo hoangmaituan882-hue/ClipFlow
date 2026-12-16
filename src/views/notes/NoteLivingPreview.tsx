@@ -9,6 +9,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KnownAppEntry, NoteTrigger } from '@/lib/types';
 
 import { parseInlineTodoSegments } from './noteMarkdown';
+import { indexedNoteLines } from './notePreviewModel';
 import { buildSketchyStrikePaths, hashStrikeSeed } from './noteSketchStrike';
 
 import {
@@ -19,8 +20,6 @@ import {
 } from './noteTriggers';
 
 const TODO_RE = /^(\s*)[-*+]\s+\[([ xX])\]\s*(.*)$/;
-const IMAGE_LINE_RE = /^!\[[^\]]*\]\(clipflow-note:\/\/[^)\s]+\)\s*$/;
-const AUDIO_LINE_RE = /^\[[^\]]*\]\(clipflow-audio:\/\/[^)\s]+\)\s*$/;
 
 function stripLightMd(raw: string): string {
   return raw
@@ -36,6 +35,7 @@ function stripLightMd(raw: string): string {
 }
 
 export interface NoteLivingPreviewProps {
+  maxLines?: number;
   noteId?: string;
   body: string;
   triggers: NoteTrigger[];
@@ -98,6 +98,7 @@ function InlineSketchyStrike({ text }: { text: string }) {
 }
 
 export const NoteLivingPreview = memo(function NoteLivingPreview({
+  maxLines = 4,
   noteId,
   body,
   triggers,
@@ -108,13 +109,7 @@ export const NoteLivingPreview = memo(function NoteLivingPreview({
   onToggleTodo,
 }: NoteLivingPreviewProps) {
   const { indexedLines, hasNonEmpty } = useMemo(() => {
-    const lines = body
-      .split(/\r?\n/)
-      .map((line, origIdx) => ({ line, origIdx }))
-      .filter(({ line }) => {
-        const t = line.trim();
-        return !IMAGE_LINE_RE.test(t) && !AUDIO_LINE_RE.test(t);
-      });
+    const lines = indexedNoteLines(body);
     const nonEmpty = lines.some(({ line }) => line.trim().length > 0);
     return { indexedLines: lines, hasNonEmpty: nonEmpty };
   }, [body]);
@@ -140,7 +135,7 @@ export const NoteLivingPreview = memo(function NoteLivingPreview({
 
   return (
     <div className="hmn-lp">
-      {indexedLines.slice(0, 4).map(({ line: rawLine, origIdx }, lineIdx) => {
+      {indexedLines.slice(0, maxLines).map(({ line: rawLine, origIdx }, lineIdx) => {
         const todoMatch = rawLine.match(TODO_RE);
         const isTodo = Boolean(todoMatch);
         const isDoneTodo = todoMatch ? todoMatch[2] === 'x' || todoMatch[2] === 'X' : false;

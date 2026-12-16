@@ -559,6 +559,8 @@ export interface NotesSettings {
   fontSize: number;
   fontWeight: number;
   defaultColor: NoteColor;
+  defaultAppearance?: NoteAppearance | null;
+  defaultNoteFont?: string;
   customPalette: string[];
   markdownPreview: boolean;
   cloudSync: boolean;
@@ -579,7 +581,106 @@ export interface VoiceTranscribeResult {
   provider: string;
 }
 
+export interface NoteDesktopStack {
+  id: string;
+  title: string;
+  sourceFolderId: string | null;
+  noteIds: string[];
+  activeIndex: number;
+  alwaysOnTop: boolean;
+  contentMode: 'full' | 'todos' | 'next';
+  updatedAt: number;
+}
+
+export interface CreateNoteStackInput {
+  title?: string;
+  sourceFolderId?: string | null;
+  noteIds?: string[];
+  activeIndex?: number;
+  alwaysOnTop?: boolean;
+  contentMode?: 'full' | 'todos' | 'next';
+}
+
+export interface UpdateNoteStackInput {
+  id: string;
+  title?: string;
+  sourceFolderId?: string | null;
+  noteIds?: string[];
+  activeIndex?: number;
+  alwaysOnTop?: boolean;
+  contentMode?: 'full' | 'todos' | 'next';
+  rememberWindow?: boolean;
+}
+
+export type NoteCollectorMode = 'paragraph' | 'quote' | 'todo';
+
+export interface NoteCollectorState {
+  active: boolean;
+  noteId: string;
+  noteTitle: string;
+  mode: NoteCollectorMode;
+  count: number;
+  canUndo: boolean;
+}
+
+export interface SetNoteTodoInput {
+  noteId: string;
+  originalLineIndex: number;
+  inlineIndex?: number;
+  expectedRevision: number;
+  expectedLineText: string;
+  checked: boolean;
+}
+
+export type NoteStickerFrame = 'none' | 'polaroid' | 'circle';
+
+export interface CustomStickerAsset {
+  assetId: string;
+  relPath: string;
+  width: number;
+  height: number;
+}
+
+export interface NoteCutoutStatus {
+  modelReady: boolean;
+  runtimeReady: boolean;
+  downloading: boolean;
+  modelSizeBytes: number;
+}
+
+export interface NoteSourceFrame {
+  frameId: number;
+  tsMs: number;
+  appName: string;
+  relPath?: string;
+}
+
+export interface NoteStickerConfig {
+  source: 'builtin' | 'asset';
+  assetId: string;
+  anchor: 'tl' | 'tr' | 'bl' | 'br';
+  offsetX: number;
+  offsetY: number;
+  scale: number;
+  rotation: number;
+  opacity: number;
+  outline: boolean;
+  textHalo: boolean;
+  frame?: NoteStickerFrame;
+}
+
+export interface NoteAppearance {
+  version: 1;
+  paper?: { pattern: 'plain' | 'grid' | 'ruled' | 'dots' | 'fiber'; intensity: number };
+  typography?: { fontSize?: number; fontWeight?: number; lineHeight?: number; inkColor?: string; inkMode?: 'auto' | 'custom' };
+  sticker?: NoteStickerConfig | null;
+  contextApps?: string[];
+  sourceFrame?: NoteSourceFrame | null;
+}
+
 export interface NoteItem {
+  revision: number;
+  appearance?: NoteAppearance;
   id: string;
   title: string;
   body: string;
@@ -607,6 +708,7 @@ export interface NoteStats {
 }
 
 export interface NewNoteInput {
+  appearance?: NoteAppearance;
   title?: string;
   body?: string;
   color?: NoteColor;
@@ -616,6 +718,8 @@ export interface NewNoteInput {
 }
 
 export interface UpdateNoteInput {
+  expectedRevision?: number;
+  appearance?: NoteAppearance;
   id: string;
   title?: string;
   body?: string;

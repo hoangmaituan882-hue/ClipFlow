@@ -416,6 +416,8 @@ pub struct NotesSettings {
     pub font_weight: u32,
     /// 新建便签默认颜色：yellow | coral | green | blue | purple | #RRGGBB
     pub default_color: String,
+    pub default_appearance: Option<serde_json::Value>,
+    pub default_note_font: String,
     /// 用户自定义色板（最多 6 个 `#RRGGBB` 柔和色块）
     pub custom_palette: Vec<String>,
     /// 打开便签时默认以 Markdown 渲染视图展示（随时可切回编辑）
@@ -455,6 +457,8 @@ impl Default for NotesSettings {
             font_size: 17,
             font_weight: 400,
             default_color: "green".into(),
+            default_appearance: None,
+            default_note_font: String::new(),
             custom_palette: Vec::new(),
             markdown_preview: false,
             cloud_sync: true,

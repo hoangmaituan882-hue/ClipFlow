@@ -490,6 +490,8 @@ struct NoteSyncPayload {
     updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     note: Option<crate::storage::notes::NoteItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sticker_asset: Option<crate::notes::stickers::NoteStickerAssetBlob>,
 }
 
 fn note_sync_enabled(app: &AppHandle) -> bool {
@@ -520,6 +522,7 @@ pub fn on_note_changed(app: &AppHandle, note: &crate::storage::notes::NoteItem) 
         action: "upsert".into(),
         id: note.id.clone(),
         updated_at: note.updated_at,
+        sticker_asset: crate::notes::stickers::load_sync_blob_for_note(app, note.appearance.as_ref()),
         note: Some(note.clone()),
     };
     if let Some(record) = build_note_record(app, &payload) {
@@ -538,6 +541,7 @@ pub fn on_note_deleted(app: &AppHandle, id: &str) {
         id: id.to_string(),
         updated_at: crate::storage::now_ms(),
         note: None,
+        sticker_asset: None,
     };
     if let Some(record) = build_note_record(app, &payload) {
         mark_seen(app, &record);
@@ -559,6 +563,7 @@ pub fn sync_all_notes_now(app: &AppHandle) -> AppResult<usize> {
             action: "upsert".into(),
             id: note.id.clone(),
             updated_at: note.updated_at,
+            sticker_asset: crate::notes::stickers::load_sync_blob_for_note(app, note.appearance.as_ref()),
             note: Some(note.clone()),
         };
         if let Some(record) = build_note_record(app, &payload) {
@@ -587,6 +592,9 @@ pub fn receive(app: &AppHandle, record: SyncRecord, via: Via, live: bool) {
         let Ok(payload) = serde_json::from_str::<NoteSyncPayload>(raw) else {
             return;
         };
+        if let Some(ref blob) = payload.sticker_asset {
+            crate::notes::stickers::store_sync_blob(app, blob);
+        }
         let applied = match payload.action.as_str() {
             "upsert" => payload
                 .note

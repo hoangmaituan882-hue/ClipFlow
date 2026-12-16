@@ -2,6 +2,22 @@
 // 模拟温润的木质马林巴/纸铃双轻叩（~280ms 自然指数衰减），绝不刺耳、绝不惊吓。
 
 let sharedCtx: AudioContext | null = null;
+let lastTodoTickAt = 0;
+
+/** 轻柔木质勾选敲击音（受设置开关控制，并对连点做 65ms 节流）。 */
+export function playTodoCheckTick(checked: boolean, enabled = true): void {
+  if (!enabled) return;
+  const nowMs = performance.now();
+  if (nowMs - lastTodoTickAt < 65) return;
+  lastTodoTickAt = nowMs;
+
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime + 0.002;
+  const freq = checked ? 740 : 520;
+  scheduleWoodNote(ctx, freq, now, checked ? 0.055 : 0.036, checked ? 0.068 : 0.048);
+}
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
