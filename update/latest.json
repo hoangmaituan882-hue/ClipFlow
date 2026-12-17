@@ -1,51 +1,51 @@
 {
-  "version": "0.6.0",
-  "pub_date": "2026-12-14T14:58:19.303Z",
-  "notes": "新增：屏幕时间时间线支持全量真分页浏览与小时跳转，新增截图备注、收藏与更透明的 800 帧回放 / 180 帧 GIF 均匀采样提示；新增屏幕时间自然语言手动补录（支持空白填补与跨午夜编辑）、AI 助手证据链与思考矩阵、独立设置窗口与灵动岛工具条/系统监控面板；新增旧版数据库迁移前一致性备份、孤儿文件跨重启自动回收与 GIF 导出帧路径权限校验\n改进：默认本地优先与显式授权：云端 OCR、视觉动态归纳、AI 助手与 MCP 外部读取均支持独立开关，离线模式与撤权即时生效且持久化每日额度；采集与计时解耦：主计时循环不再等待 OCR、编码或存储维护，修复 Windows 伴随音频会话识别，优化多 GPU/网卡遥测与周历悬停零重算性能；统一统计与交互口径：自然月/滚动 7 日/自然周清晰区分，周榜按全量跨分期汇总去重，桑基图流量守恒可复算，补齐 Pulse 分类草稿保护与结构化 JSON 校验\n修复：修复局部敏感脱敏对独立 JWT、带密码 URL、云凭据前缀及跨块/越界敏感框的漏检问题，本地检查失败时严格跳帧不落盘不入云；修复暂停与防窥在修改设置后被意外重置、损坏数据库隔离未成套处理 WAL/SHM、Life 手记与看图灯箱误覆盖或误删等数据安全隐患；修复时间线自动翻页失败循环、Pulse 分类弹窗失败重试保存旧稿、AI 助手并发发送/删除/灯箱新提问竞态以及多窗 Esc 误关窗口问题",
+  "version": "0.7.0",
+  "pub_date": "2026-12-17T11:14:57.973Z",
+  "notes": "新增：新增屏幕时间与记忆液态玻璃首次引导（复用便签欢迎引导视觉与转场），覆盖记录方式、三档画质、空闲识字与全部隐私开关，支持在「设置 → 屏幕时间」随时重开；新增全局 Ctrl/⌘+K 聚合搜索面板，一站直达剪贴板、截图库、识字记录、便签与屏幕记忆，并新增本地流式线索视觉召回；新增桌面纸卡便签、贴纸与叠放堆叠交互，以及「存储」页一键将历史大图转为省空间有损 WebP\n改进：重构图片存储与缩略图管线：引入省空间/高清/无损三档真有损 WebP（最长边 1920px）与独立 420px 磁盘缩略图协议（4 线程 LIFO 池），结合画面时间轴虚拟滚动大幅降低内存与翻页卡顿；默认启用延迟本地 OCR 与空闲自动补识：抓帧零后台 OCR 常驻内存，键鼠空闲时自动识字并涂黑敏感区域，一旦移动鼠标或按键立即暂停并释放识别进程内存；将屏幕时间设置统一并入主窗口「设置 → 屏幕时间」，按 macOS 规范重构 AI 助手页面（按需折叠历史侧栏与自适应输入框），并同步优化后台采集与侧栏统计性能\n修复：修复云端 OCR 授权开启后仍被默认 local_only 锁死、延迟模式下自动复识未入队、自定义视觉模型缺少选择器，以及 target_kb=0 边界钳制冲突；增强敏感脱敏对显式标注明文口令/密钥行的识别并对齐隐私与画质说明文案，修复竖屏未按最长边缩放、总开关重开后仍卡暂停态、跨页缓存未同步刷新与系统多轨快捷键抢占弹窗键盘事件；修复快捷键等轴测键盘图连接虚线被键帽遮挡与圆角裙边探出问题，同时修复截图库默认打开工具栏截断与桌面贴图右键菜单偶发失效",
   "changes": {
     "added": [
-      "屏幕时间时间线支持全量真分页浏览与小时跳转，新增截图备注、收藏与更透明的 800 帧回放 / 180 帧 GIF 均匀采样提示",
-      "新增屏幕时间自然语言手动补录（支持空白填补与跨午夜编辑）、AI 助手证据链与思考矩阵、独立设置窗口与灵动岛工具条/系统监控面板",
-      "新增旧版数据库迁移前一致性备份、孤儿文件跨重启自动回收与 GIF 导出帧路径权限校验"
+      "新增屏幕时间与记忆液态玻璃首次引导（复用便签欢迎引导视觉与转场），覆盖记录方式、三档画质、空闲识字与全部隐私开关，支持在「设置 → 屏幕时间」随时重开",
+      "新增全局 Ctrl/⌘+K 聚合搜索面板，一站直达剪贴板、截图库、识字记录、便签与屏幕记忆，并新增本地流式线索视觉召回",
+      "新增桌面纸卡便签、贴纸与叠放堆叠交互，以及「存储」页一键将历史大图转为省空间有损 WebP"
     ],
     "fixed": [
-      "修复局部敏感脱敏对独立 JWT、带密码 URL、云凭据前缀及跨块/越界敏感框的漏检问题，本地检查失败时严格跳帧不落盘不入云",
-      "修复暂停与防窥在修改设置后被意外重置、损坏数据库隔离未成套处理 WAL/SHM、Life 手记与看图灯箱误覆盖或误删等数据安全隐患",
-      "修复时间线自动翻页失败循环、Pulse 分类弹窗失败重试保存旧稿、AI 助手并发发送/删除/灯箱新提问竞态以及多窗 Esc 误关窗口问题"
+      "修复云端 OCR 授权开启后仍被默认 local_only 锁死、延迟模式下自动复识未入队、自定义视觉模型缺少选择器，以及 target_kb=0 边界钳制冲突",
+      "增强敏感脱敏对显式标注明文口令/密钥行的识别并对齐隐私与画质说明文案，修复竖屏未按最长边缩放、总开关重开后仍卡暂停态、跨页缓存未同步刷新与系统多轨快捷键抢占弹窗键盘事件",
+      "修复快捷键等轴测键盘图连接虚线被键帽遮挡与圆角裙边探出问题，同时修复截图库默认打开工具栏截断与桌面贴图右键菜单偶发失效"
     ],
     "improved": [
-      "默认本地优先与显式授权：云端 OCR、视觉动态归纳、AI 助手与 MCP 外部读取均支持独立开关，离线模式与撤权即时生效且持久化每日额度",
-      "采集与计时解耦：主计时循环不再等待 OCR、编码或存储维护，修复 Windows 伴随音频会话识别，优化多 GPU/网卡遥测与周历悬停零重算性能",
-      "统一统计与交互口径：自然月/滚动 7 日/自然周清晰区分，周榜按全量跨分期汇总去重，桑基图流量守恒可复算，补齐 Pulse 分类草稿保护与结构化 JSON 校验"
+      "重构图片存储与缩略图管线：引入省空间/高清/无损三档真有损 WebP（最长边 1920px）与独立 420px 磁盘缩略图协议（4 线程 LIFO 池），结合画面时间轴虚拟滚动大幅降低内存与翻页卡顿",
+      "默认启用延迟本地 OCR 与空闲自动补识：抓帧零后台 OCR 常驻内存，键鼠空闲时自动识字并涂黑敏感区域，一旦移动鼠标或按键立即暂停并释放识别进程内存",
+      "将屏幕时间设置统一并入主窗口「设置 → 屏幕时间」，按 macOS 规范重构 AI 助手页面（按需折叠历史侧栏与自适应输入框），并同步优化后台采集与侧栏统计性能"
     ]
   },
   "changesEn": {
     "added": [
-      "Full paginated Screen Time frame timeline with hour jumping, frame notes, favorites, and transparent 800-frame replay / 180-frame GIF even sampling notices",
-      "Natural-language manual time backfill with gap-fill and cross-midnight editing, AI Assistant visual citations and Thought Matrix, standalone settings window, and Dynamic Island toolbar & system monitor",
-      "Pre-migration SQLite consistency backups, crash-safe orphan file reaping across restarts, and authorized frame-path verification for GIF exports"
+      "Added a Liquid-Glass Screen Time onboarding flow covering capture mode, 3-tier quality, idle indexing, and privacy switches, replayable anytime from Settings → Screen Time",
+      "Added a unified Ctrl/Cmd+K global search modal across clipboard, screenshots, OCR history, notes, and screen memory, plus real-time local visual memory recall streaming",
+      "Added desktop paper-card sticky notes with stickers and stacks, plus one-click legacy screenshot recompression to compact lossy WebP in Storage"
     ],
     "fixed": [
-      "Hardened local sensitive credential detection and redaction (standalone JWTs, URL credentials, cloud tokens, cross-block splits, and out-of-bounds boxes) with fail-closed frame skipping",
-      "Fixed pause/privacy-blur resets on settings changes, atomic DB + WAL/SHM quarantine rollback, and draft/confirmation protections in Life journal and Frame Lightbox",
-      "Fixed timeline auto-paging retry loops, stale-cache saves in Pulse categories modal, AI Assistant send/delete/lightbox context races, and multi-window Esc layering"
+      "Fixed Cloud OCR staying blocked by default local_only mode, deferred-mode cloud upgrade chaining, missing custom vision model picker, and target_kb=0 clamping conflict",
+      "Added labeled plaintext password/secret redaction, fixed portrait monitor longest-edge scaling, aligned UI copy with real behavior, fixed master-switch pause sync, cross-view cache invalidations, and Pulse dialog shortcut interception",
+      "Fixed isometric keyboard dashed connector occlusion and chassis skirt corners, editor default window toolbar clipping, and pinned image context menu reliability"
     ],
     "improved": [
-      "Local-first explicit opt-in controls: independent consent toggles for cloud OCR, visual dynamics, AI Assistant, and MCP access with immediate offline/revocation gates and persisted daily quotas",
-      "Decoupled 1s timing loop from visual/OCR/maintenance workers, fixed Windows WASAPI companion audio detection, hardened multi-GPU/NIC Pulse telemetry, and eliminated week-calendar hover recomputations",
-      "Unified date and metric semantics across natural month, rolling 7-day, and natural week views with untruncated week top-app aggregation, conserved Sankey totals, and Pulse categories draft protection"
+      "Overhauled image and thumbnail pipelines with 3-tier lossy WebP (1920px longest-edge), disk-backed 420px srthumb: thumbnails on a 4-worker LIFO pool, and virtualized Frames timeline scrolling",
+      "Switched to deferred local OCR with idle auto-indexing: zero resident OCR memory during capture, automatic redaction when idle, and immediate abort with engine memory release on input",
+      "Consolidated Screen Time settings into main Settings, redesigned AI Assistant to follow macOS HIG with a collapsible history rail and auto-growing composer, and optimized background tracking"
     ]
   },
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcG11aVYwTGVQWTE2QVVOVmdydGpzdnkvSlhNZkF0SER4M2dUSEVOcUhBM0l3QTBPREhvVHQ5Y0QrcVdwbEhveU1JUWhIa0hrdC93MHY3ZG80QUpBVXdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjYwMjk4CWZpbGU6Q2xpcEZsb3dfMC42LjBfeDY0LXNldHVwLmV4ZQpyeWhLYjNSeEdhS0hXZU12bStTRXNnQUF0SzVRakJhbzNFVEJMZiszeTNHV0JUb0xMSlR6b3puTC96VklxeDBOZTkwS2doK0pwWFg5S01hUXRzdEhCdz09Cg==",
-      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.6.0/ClipFlow_0.6.0_x64-setup.exe",
-      "size": 82999970
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcHNWbjRyWEFmSzhzMFU2NUNxU3NWR044clQ2ZzRkV3hhemkxdXQxV1Y4ckFPR2dJR3FFSERGNEJ5N0dpUGNjNVZuN0F3MlNxU1FjUzNTR1RGS05WSkFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTA2MDk3CWZpbGU6Q2xpcEZsb3dfMC43LjBfeDY0LXNldHVwLmV4ZQpZRGtZamtNdUo2QlRUSU8vSXNKNHNTNFNYYXJIL243NzNsa2xaQjZQQWswR1ZacnJRSHlLS1RMbVNpRTJMQUIzZDJuTHdSUVhSL3EvbnhiYmplQnpEdz09Cg==",
+      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.7.0/ClipFlow_0.7.0_x64-setup.exe",
+      "size": 83374737
     },
     "windows-x86_64-portable": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcHZHQ2hMMklnWkhxMXl3RzBGaXVOcHB0eC9TVk13UXp1WXA0OFpZL0M2QU1GL1pVcmhXR2FqYkpZdnhGeXlwcXdtTnREekNQUXpvUkZDeHA3T05KYXdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjYwMjk5CWZpbGU6Q2xpcEZsb3dfMC42LjBfeDY0LXBvcnRhYmxlLnppcApYK1A1ZWlTZmMraklOdlBhbE9XUmEvTkVBUDh3eU11VDVla1FJZGpjVk9JTkxoakNPdjFOdmdlb2ZOU0J3OTdQWjNXV3BNMjN6NGEvYjkrbjRiLzhCQT09Cg==",
-      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.6.0/ClipFlow_0.6.0_x64-portable.zip",
-      "size": 86407909
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcHNIWjFFWVVSUHpnR3JwZlA1NC9ITTc3VDRWK2Q3dVp3MzN1cEtTY1NaYlJ3dytVRTMybUdkVU5NVmRCNWNvS0RvbXdhUVQ3VzFSWmRUQ2lobnNWUHdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTA2MDk3CWZpbGU6Q2xpcEZsb3dfMC43LjBfeDY0LXBvcnRhYmxlLnppcApWQ3pSbWpQd1FYY2pxaUhFOSswSHpHRmRSaTFCOWIwMVNnMXlNUERtYkhGNVNGN0kyQnpiK0lTeU5ZQUdHRkRTN2g5dzdYMUwrRUhpa3cybWVPOURDdz09Cg==",
+      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.7.0/ClipFlow_0.7.0_x64-portable.zip",
+      "size": 86918263
     }
   }
 }
