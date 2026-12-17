@@ -135,7 +135,7 @@ pub fn reclaim_memory(app: &AppHandle, target: &str) -> ReclaimResult {
 /// - 任何可见窗口、主窗口、灵动岛、便签牌组、所有便签编辑器（`notes-editor-*`）、贴图（`pin-*`）、标注/AI 等一律默认不可销毁；
 /// - 仅当成功解析到主屏遮罩 `Some(primary)` 且当前无截图/录制活动时，才允许回收非主屏 `capture-*` 副屏遮罩；
 /// - 剪贴板面板仅在无拖拽影子且无悬浮预览时可回收；
-/// - 其余仅限显式列举的按需一次性工具窗（`toast`、`ocr`、`translate-popup`、`notes-manager`、`screen-time`、`screen-time-settings`）。
+/// - 其余仅限显式列举的按需一次性工具窗（`toast`、`ocr`、`translate-popup`、`notes-manager`、`screen-time`）。
 fn is_window_reclaim_eligible(
     label: &str,
     visible: bool,
@@ -160,7 +160,6 @@ fn is_window_reclaim_eligible(
             | crate::translate::selection::WINDOW
             | crate::notes::MANAGER_WINDOW
             | crate::screen_record::window::WINDOW
-            | crate::screen_record::window::SETTINGS_WINDOW
     )
 }
 
@@ -467,7 +466,7 @@ fn classify_window(
         || label.starts_with("note-")
     {
         "notes"
-    } else if label == "screen-time" || label == "screen-time-settings" {
+    } else if label == "screen-time" {
         "screenTime"
     } else if label == "toast" {
         "toast"
@@ -713,7 +712,6 @@ mod tests {
             crate::translate::selection::WINDOW,
             crate::notes::MANAGER_WINDOW,
             crate::screen_record::window::WINDOW,
-            crate::screen_record::window::SETTINGS_WINDOW,
         ] {
             assert!(is_window_reclaim_eligible(disposable, false, false, Some("capture-1"), false));
             assert!(!is_window_reclaim_eligible(disposable, true, false, Some("capture-1"), false));

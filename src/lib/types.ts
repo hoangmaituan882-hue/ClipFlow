@@ -1984,6 +1984,8 @@ export interface ScreenRecordSettings {
   dedupeSensitivity?: 'off' | 'loose' | 'balanced' | 'strict';
   targetSizeEnabled?: boolean;
   imageFormat?: 'webp' | 'jpeg' | 'png';
+  imageQualityTier?: 'compact' | 'high' | 'lossless';
+  idleOcrAfterSecs?: number;
   autoStartCaptureOnOpen?: boolean;
   targetKb: number;
   storageQuotaMb: number;
@@ -2348,6 +2350,8 @@ export interface AppCardSummary {
   totalBytes: number;
   lastSeenMs: number;
   latestFrameRelPath: string | null;
+  latestFrameId?: number | null;
+  latestFrameRev?: number;
   activeDays30: number;
   peakWindow: string | null;
   sparkline30d: number[];
@@ -2435,6 +2439,7 @@ export interface SrFrameItem {
   ocrUpgradedAt?: number | null;
   ocrStatus?: 'pending' | 'done' | 'failed' | 'legacy' | string;
   ocrError?: string | null;
+  fileRev?: number;
 }
 
 export interface DayFrameAppSummary {
@@ -2542,6 +2547,42 @@ export interface AskMemoryReply {
   ambientFrames?: SrFrameItem[];
 }
 
+export interface RecallClueHit {
+  frame: SrFrameItem;
+  clue: string;
+}
+
+export type RecallStreamEvent =
+  | {
+      type: 'init';
+      runId: string;
+      totalFrames: number;
+      eligibleFrames: number;
+      searchTerms: string[];
+      sliceTotal: number;
+      corpusStartMs?: number | null;
+      corpusEndMs?: number | null;
+    }
+  | {
+      type: 'batch';
+      runId: string;
+      sliceIndex: number;
+      sliceTotal: number;
+      sliceLabel: string;
+      sliceStartMs: number;
+      sliceEndMs: number;
+      scannedFrames: number;
+      totalFrames: number;
+      probeFrames: SrFrameItem[];
+      newMatches: RecallClueHit[];
+    }
+  | {
+      type: 'done';
+      runId: string;
+      reply: AskMemoryReply;
+      matchClues: Record<string, string>;
+    };
+
 export interface IslandScreenTimePayload {
   scene: 'flow' | 'create' | 'browse' | 'distract' | 'video_learn' | 'call' | 'privacy' | 'rest' | string;
   appName: string;
@@ -2619,6 +2660,7 @@ export interface StorageFootprint {
   databaseBytes: number;
   databaseWalBytes: number;
   iconsCacheBytes: number;
+  thumbsCacheBytes?: number;
   exportsBytes: number;
   tempBytes: number;
   otherBytes: number;
@@ -2678,6 +2720,25 @@ export interface SetCaptureDirResult {
 export interface ClearCacheResult {
   bytesFreed: number;
   failed: number;
+}
+
+export interface LegacyRecompressPreview {
+  eligibleCount: number;
+  eligibleBytes: number;
+  estimatedSavedBytes: number;
+  starredSkipped: number;
+  pendingOcrSkipped: number;
+}
+
+export interface LegacyRecompressStatus {
+  running: boolean;
+  total: number;
+  processed: number;
+  converted: number;
+  skipped: number;
+  failed: number;
+  bytesFreed: number;
+  finished: boolean;
 }
 
 // ───────────────────────── ScreenMemo 动态底层 & AI 助手 ─────────────────────────
@@ -2797,6 +2858,7 @@ export interface LocalOcrBackfillStatus {
   failed: number;
   skipped: number;
   activeFrameId: number | null;
+  autoIdle?: boolean;
 }
 
 export interface CircuitBreakerSnapshot {

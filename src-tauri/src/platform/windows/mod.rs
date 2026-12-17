@@ -50,7 +50,7 @@ pub const DEFAULT_HOTKEYS: DefaultHotkeys = DefaultHotkeys {
     notes_toggle_deck: "Alt+Shift+D",
     notes_open_last: "Alt+Shift+O",
     island_ask: "Alt+Shift+Space",
-    screen_time: "Alt+Shift+T",
+    screen_time: "",
 };
 pub const SYSTEM_OCR_NAME: &str = "Windows OCR";
 pub const PADDLE_OCR_SUPPORTED: bool = true;

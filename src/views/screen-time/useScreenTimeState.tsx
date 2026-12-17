@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import { useEvent } from '@/lib/events';
 import { screenRecord } from '@/lib/ipc';
-import { useSettings, useSettingsStore } from '@/lib/settings';
+import { useSettings } from '@/lib/settings';
 import type {
   ScreenRecordLiveTick,
   SidebarSummary,
@@ -13,6 +13,10 @@ import type {
 } from '@/lib/types';
 
 import { dayKeyOf, shiftDayKey, todayDayKey } from './format';
+import {
+  hasCompletedScreenTimeOnboarding,
+  SCREEN_TIME_ONBOARDING_STORAGE_KEY,
+} from './onboarding/screenTimeOnboardingModel';
 
 export type ScreenTimeTab =
   | 'overview'
@@ -99,8 +103,6 @@ interface ScreenTimeContextValue {
   setSidebarOpen: (open: boolean) => void;
   selectedProjectId: string | null;
   setSelectedProjectId: (id: string | null) => void;
-  searchQuery: string;
-  setSearchQuery: (q: string) => void;
   privacyBlur: boolean;
   togglePrivacyBlur: () => void;
   capturePaused: boolean;
@@ -123,6 +125,10 @@ interface ScreenTimeContextValue {
   locatedFrameId: number | null;
   setLocatedFrameId: (id: number | null) => void;
   locateFrameInTimeline: (frame: SrFrameItem) => void;
+  /** 首次使用屏幕时间与记忆的欢迎引导弹窗态 */
+  onboardingOpen: boolean;
+  completeOnboarding: () => void;
+  replayOnboarding: () => void;
   sidebarSummary: SidebarSummary | undefined;
   liveTick: ScreenRecordLiveTick | undefined;
 }
@@ -166,9 +172,9 @@ export function queryKeysForScreenRecordChange(scope?: string | null): readonly 
         ['sr-pulse-range'],
       ];
     case 'apps':
-      return [['sr-apps'], ['sr-app-detail'], ['sr-day'], ['sr-week'], ['sr-month'], ['sr-sidebar'], ['sr-day-frames']];
+      return [['sr-apps'], ['sr-app-detail'], ['sr-day'], ['sr-week'], ['sr-month'], ['sr-sidebar'], ['sr-day-frames'], ['sr-pulse-categories']];
     case 'rules':
-      return [['sr-rules'], ['sr-day'], ['sr-week'], ['sr-month'], ['sr-apps'], ['sr-sidebar']];
+      return [['sr-rules'], ['sr-day'], ['sr-week'], ['sr-month'], ['sr-apps'], ['sr-sidebar'], ['sr-pulse-categories']];
     case 'projects':
       return [['sr-projects'], ['sr-sidebar'], ['sr-day'], ['sr-week'], ['sr-month']];
     case 'events':
@@ -421,10 +427,36 @@ export function ScreenTimeProvider({
       case 'ai-settings':
         void screenRecord.openSettingsWindow('ai');
         break;
+      case 'onboarding':
+        setOnboardingOpen(true);
+        break;
       default:
         break;
     }
   }, [setTimelineView, setMomentsView]);
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(
+    () => !hasCompletedScreenTimeOnboarding(),
+  );
+  const completeOnboarding = useCallback(() => {
+    try {
+      localStorage.setItem(SCREEN_TIME_ONBOARDING_STORAGE_KEY, 'done');
+    } catch {
+      // ignore
+    }
+    setOnboardingOpen(false);
+  }, []);
+  const replayOnboarding = useCallback(() => {
+    setOnboardingOpen(true);
+  }, []);
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === SCREEN_TIME_ONBOARDING_STORAGE_KEY && e.newValue === 'done') {
+        setOnboardingOpen(false);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
   const [sidebarOpen, setSidebarOpenState] = useState<boolean>(() => loadSidebarOpen(defaultSidebarOpen));
   const setSidebarOpen = useCallback((open: boolean) => {
     setSidebarOpenState(open);
@@ -435,7 +467,6 @@ export function ScreenTimeProvider({
     }
   }, []);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState<string>('');
   const [manualOpen, setManualOpenState] = useState<boolean>(false);
   const [manualDraftRange, setManualDraftRange] = useState<{ startMs: number; endMs: number } | null>(null);
   const [editingManualSession, setEditingManualSession] = useState<SrSessionItem | null>(null);
@@ -445,27 +476,6 @@ export function ScreenTimeProvider({
   const [locatedFrameId, setLocatedFrameId] = useState<number | null>(null);
 
   const settings = useSettings();
-  const updateSettings = useSettingsStore((s) => s.update);
-  const autoStartAppliedRef = useRef(false);
-
-  // 仅当屏幕时间工作台实际被激活时，才检查「打开窗口时自动开始录制」（绝不在主窗打开剪贴板/OCR等其他页时误触，P0-04）
-  useEffect(() => {
-    if (!active) {
-      autoStartAppliedRef.current = false;
-      return;
-    }
-    if (autoStartAppliedRef.current || !settings?.screenRecord) return;
-    const sr = settings.screenRecord;
-    autoStartAppliedRef.current = true;
-    if (sr.autoStartCaptureOnOpen && (!sr.enabled || !sr.captureEnabled)) {
-      void updateSettings((d) => {
-        d.screenRecord.enabled = true;
-        d.screenRecord.captureEnabled = true;
-      })
-        .then(() => screenRecord.setPaused(false))
-        .catch(() => undefined);
-    }
-  }, [active, settings, updateSettings]);
 
   const askAboutSegment = useCallback((seg: SrAiSegmentRef) => {
     setPendingAskFrame(null);
@@ -660,8 +670,6 @@ export function ScreenTimeProvider({
       setSidebarOpen,
       selectedProjectId,
       setSelectedProjectId,
-      searchQuery,
-      setSearchQuery,
       privacyBlur,
       togglePrivacyBlur,
       capturePaused,
@@ -683,6 +691,9 @@ export function ScreenTimeProvider({
       locatedFrameId,
       setLocatedFrameId,
       locateFrameInTimeline,
+      onboardingOpen,
+      completeOnboarding,
+      replayOnboarding,
       sidebarSummary: sidebarQuery.data,
       liveTick: liveQuery.data,
     }),
@@ -703,7 +714,6 @@ export function ScreenTimeProvider({
       sidebarOpen,
       setSidebarOpen,
       selectedProjectId,
-      searchQuery,
       privacyBlur,
       togglePrivacyBlur,
       capturePaused,
@@ -721,6 +731,9 @@ export function ScreenTimeProvider({
       askAboutFrame,
       locatedFrameId,
       locateFrameInTimeline,
+      onboardingOpen,
+      completeOnboarding,
+      replayOnboarding,
       sidebarQuery.data,
       liveQuery.data,
     ],

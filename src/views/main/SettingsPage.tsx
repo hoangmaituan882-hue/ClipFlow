@@ -44,7 +44,7 @@ import { useTranslation } from 'react-i18next';
 import { UI_LANGUAGE_NAMES, UI_LANGUAGES } from '@/i18n';
 import { formatBytes, relativeTime } from '@/lib/format';
 import { broadcast, useEvent } from '@/lib/events';
-import { clipboard, inputStats, notes, ocr, record, screenRecord, system, update as updater } from '@/lib/ipc';
+import { clipboard, inputStats, notes, ocr, record, system, update as updater } from '@/lib/ipc';
 import { accelLabel, isMac } from '@/lib/platform';
 import { useSettings, useSettingsStore } from '@/lib/settings';
 import { currentVisuals } from '@/lib/theme';
@@ -69,8 +69,9 @@ import { ORB_COLORS, WaterOrb } from '@/views/clipboard-panel/WaterOrb';
 import '@/views/clipboard-panel/orb.css';
 import { FrameStyleRows } from './FrameStyleRows';
 import { HotkeyStudioPanel } from './HotkeyStudioPanel';
+import { ScreenRecordSettingsGroups } from './ScreenRecordSettingsGroups';
 import { ToolbarOrder } from './ToolbarOrder';
-import { Group, Row, SettingsSectionContext } from './settingsParts';
+import { Group, Row, sectionOf, SettingsSectionContext } from './settingsParts';
 import { StorageCleanRows } from './StorageClean';
 import { TranslateSettingsGroups } from './TranslateSettings';
 import { UpdateBanner, UpdateDialog, useUpdate } from './UpdateDialog';
@@ -123,12 +124,16 @@ function isSection(s: string | null | undefined): s is Section {
 
 export function SettingsPage({
   section,
+  sectionSeq = 0,
   onReplayNotesOnboarding,
+  onReplayScreenTimeOnboarding,
 }: {
   section: string | null;
+  sectionSeq?: number;
   onReplayNotesOnboarding?: () => void;
+  onReplayScreenTimeOnboarding?: () => void;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const settings = useSettings();
   const update = useSettingsStore((s) => s.update);
   const scroller = useRef<HTMLDivElement>(null);
@@ -149,14 +154,26 @@ export function SettingsPage({
   });
   const permRows = (['screenCapture', 'accessibility'] as (keyof Permissions)[]).filter((k) => perms.data?.[k] != null);
 
-  // 左边栏选中的分类；别处（剪贴板面板的"剪贴板设置…"、托盘）可以指定打开哪一类
-  const [current, setCurrent] = useState<Section>(isSection(section) ? section : 'general');
+  // 左边栏选中的分类；支持子分组锚点如 `screenRecord-ai` 自动归到 `screenRecord` 并滚动定位
+  const resolveSection = (raw: string | null | undefined): Section => {
+    if (!raw) return 'general';
+    if (isSection(raw)) return raw;
+    const mapped = sectionOf(raw);
+    return isSection(mapped) ? mapped : 'general';
+  };
+  const [current, setCurrent] = useState<Section>(() => resolveSection(section));
   const prevSectionRef = useRef<Section>(current);
+  const pendingAnchorRef = useRef<string | null>(section && !isSection(section) ? section : null);
   useEffect(() => {
-    if (isSection(section)) setCurrent(section);
-  }, [section]);
+    if (!section) return;
+    const nextSec = resolveSection(section);
+    pendingAnchorRef.current = !isSection(section) ? section : null;
+    setCurrent(nextSec);
+  }, [section, sectionSeq]);
   useEffect(() => {
-    scroller.current?.scrollTo({ top: 0 });
+    if (!pendingAnchorRef.current) {
+      scroller.current?.scrollTo({ top: 0 });
+    }
     const prev = prevSectionRef.current;
     prevSectionRef.current = current;
     if (prev !== current && listRef.current) {
@@ -175,6 +192,41 @@ export function SettingsPage({
       );
     }
   }, [current]);
+  // 等待 settings 就绪且目标大类完成挂载后，双帧对齐平滑滚到子分组锚点并轻柔闪环提示
+  const settingsReady = Boolean(settings);
+  useEffect(() => {
+    const targetAnchor = pendingAnchorRef.current;
+    if (!settingsReady || !targetAnchor) return;
+    if (current !== resolveSection(targetAnchor)) return;
+    pendingAnchorRef.current = null;
+    let raf2 = 0;
+    let clearTimer: number | null = null;
+    let flashedEl: HTMLElement | null = null;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        const anchor = document.getElementById(`set-${targetAnchor}`);
+        if (!anchor) return;
+        const reduced =
+          document.documentElement.dataset.reducedMotion === 'true' ||
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        anchor.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+        flashedEl = anchor;
+        anchor.classList.remove('is-anchor-flash');
+        void anchor.offsetWidth;
+        anchor.classList.add('is-anchor-flash');
+        clearTimer = window.setTimeout(() => {
+          anchor.classList.remove('is-anchor-flash');
+          flashedEl = null;
+        }, 1250);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      if (clearTimer !== null) window.clearTimeout(clearTimer);
+      flashedEl?.classList.remove('is-anchor-flash');
+    };
+  }, [section, sectionSeq, current, settingsReady]);
 
   // 搜索：有字时右边显示所有分类，只留标题 / 说明里有这些字的行（分组标题、分类名对上了整组都留）
   const [query, setQuery] = useState('');
@@ -1376,188 +1428,15 @@ export function SettingsPage({
             </Row>
           </Group>
 
-          <Group id="screenRecord" title={t('settings.section.screenRecord')} note={t('settings.screenRecord.note')}>
-            <Row title={t('settings.screenRecord.openWindow')} desc={t('settings.screenRecord.openWindowDesc')}>
-              <Button size="sm" icon={ExternalLink} onClick={() => void screenRecord.openWindow('overview').catch(notify.error)}>
-                {t('settings.screenRecord.openWindowBtn')}
-              </Button>
-            </Row>
-            <Row title={t('settings.screenRecord.enabled')} desc={t('settings.screenRecord.enabledDesc')}>
-              <Switch
-                checked={settings.screenRecord?.enabled ?? true}
-                onChange={(v) => set((d) => void (d.screenRecord.enabled = v))}
-                label={t('settings.screenRecord.enabled')}
-              />
-            </Row>
-            <Row title={t('settings.screenRecord.captureEnabled')} desc={t('settings.screenRecord.captureEnabledDesc')}>
-              <Switch
-                checked={settings.screenRecord?.captureEnabled ?? false}
-                onChange={(v) => set((d) => void (d.screenRecord.captureEnabled = v))}
-                label={t('settings.screenRecord.captureEnabled')}
-              />
-            </Row>
-            <Row
-              title={i18n.language.startsWith('zh') ? '截图保存位置' : 'Screenshot Storage Folder'}
-              desc={
-                settings.screenRecord?.captureDir?.trim()
-                  ? settings.screenRecord.captureDir
-                  : i18n.language.startsWith('zh')
-                    ? '默认保存于应用数据目录下的 screen_record 文件夹，可自定义到其他磁盘'
-                    : 'Saved under data directory / screen_record by default; pick any writable folder'
-              }
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <Button
-                  onClick={async () => {
-                    const picked = await system.pickDirectory();
-                    if (!picked) return;
-                    const migrate = await confirmDialog({
-                      title: i18n.language.startsWith('zh') ? '是否同时迁移已有截图？' : 'Migrate existing screenshots?',
-                      body: i18n.language.startsWith('zh')
-                        ? `将把图片保存位置改为 ${picked}。选择「迁移」会同步搬运已有历史截图；选择「取消」则仅新截图写入新位置。`
-                        : `Save location will change to ${picked}. Confirm to move existing screenshots too, or cancel to apply for new frames only.`,
-                      confirmLabel: i18n.language.startsWith('zh') ? '迁移已有截图' : 'Move existing',
-                    });
-                    try {
-                      const res = await screenRecord.setCaptureDir(picked, Boolean(migrate));
-                      notify.success(
-                        i18n.language.startsWith('zh')
-                          ? migrate
-                            ? `已切换图片位置并迁移 ${res.migratedCount} 帧`
-                            : '已更新截图保存位置'
-                          : 'Screenshot folder updated',
-                      );
-                    } catch (err) {
-                      notify.error(err);
-                    }
-                  }}
-                >
-                  {i18n.language.startsWith('zh') ? '更改位置…' : 'Change…'}
-                </Button>
-                <Button onClick={() => void screenRecord.openFramesDir().catch(notify.error)}>
-                  {i18n.language.startsWith('zh') ? '打开' : 'Open'}
-                </Button>
-                {settings.screenRecord?.captureDir?.trim() && (
-                  <Button
-                    onClick={async () => {
-                      try {
-                        await screenRecord.setCaptureDir(null, false);
-                        notify.success(i18n.language.startsWith('zh') ? '已恢复默认保存位置' : 'Restored default folder');
-                      } catch (err) {
-                        notify.error(err);
-                      }
-                    }}
-                  >
-                    {i18n.language.startsWith('zh') ? '恢复默认' : 'Reset'}
-                  </Button>
-                )}
-              </div>
-            </Row>
-            <Collapsible open={Boolean(settings.screenRecord?.captureEnabled)}>
-              <Row title={t('settings.screenRecord.captureInterval')} desc={t('settings.screenRecord.captureIntervalDesc')}>
-                <Select
-                  value={String(settings.screenRecord?.captureIntervalSecs ?? 10)}
-                  options={[
-                    { value: '5', label: '5s' },
-                    { value: '10', label: '10s' },
-                    { value: '15', label: '15s' },
-                    { value: '30', label: '30s' },
-                    { value: '60', label: '60s' },
-                  ]}
-                  onChange={(v) => set((d) => void (d.screenRecord.captureIntervalSecs = Number(v)))}
-                />
-              </Row>
-              <Row title={t('settings.screenRecord.targetKb')} desc={t('settings.screenRecord.targetKbDesc')}>
-                <Select
-                  value={String(settings.screenRecord?.targetKb ?? 120)}
-                  options={[
-                    { value: '80', label: '80 KB' },
-                    { value: '120', label: '120 KB' },
-                    { value: '180', label: '180 KB' },
-                    { value: '300', label: '300 KB' },
-                  ]}
-                  onChange={(v) => set((d) => void (d.screenRecord.targetKb = Number(v)))}
-                />
-              </Row>
-              <Row
-                title={t('settings.screenRecord.storageQuota')}
-                desc={
-                  i18n.language.startsWith('zh')
-                    ? `旧配额/保留期已统一由「屏幕时间 · 存储维护」预览与管理（当前自动维护：${settings.screenRecord?.autoMaintenance ? '已开启' : '未开启'}，过期清理：${(settings.screenRecord?.expireAfterDays ?? 0) > 0 ? `${settings.screenRecord.expireAfterDays} 天` : '永不过期'}，不会自动静默删图）`
-                    : `Legacy quota/retention are now unified under Screen Time → Storage Maintenance (auto: ${settings.screenRecord?.autoMaintenance ? 'on' : 'off'}, expire: ${(settings.screenRecord?.expireAfterDays ?? 0) > 0 ? `${settings.screenRecord.expireAfterDays}d` : 'never'}; no silent auto-delete).`
-                }
-              >
-                <Button
-                  size="sm"
-                  icon={ExternalLink}
-                  onClick={() => void screenRecord.openWindow('storage').catch(notify.error)}
-                >
-                  {i18n.language.startsWith('zh') ? '前往存储维护' : 'Open Storage'}
-                </Button>
-              </Row>
-            </Collapsible>
-            <Row title={t('settings.screenRecord.skipPrivate')} desc={t('settings.screenRecord.skipPrivateDesc')}>
-              <Switch
-                checked={settings.screenRecord?.skipPrivateWindows ?? true}
-                onChange={(v) => set((d) => void (d.screenRecord.skipPrivateWindows = v))}
-                label={t('settings.screenRecord.skipPrivate')}
-              />
-            </Row>
-            <Row title={t('settings.screenRecord.autoRedact')} desc={t('settings.screenRecord.autoRedactDesc')}>
-              <Switch
-                checked={settings.screenRecord?.autoRedactSensitive ?? true}
-                onChange={(v) => set((d) => void (d.screenRecord.autoRedactSensitive = v))}
-                label={t('settings.screenRecord.autoRedact')}
-              />
-            </Row>
-            <Row title={t('settings.screenRecord.dailyFocusGoal')}>
-              <Select
-                value={String(settings.screenRecord?.dailyFocusGoalMins ?? 240)}
-                options={[
-                  { value: '120', label: '2h' },
-                  { value: '180', label: '3h' },
-                  { value: '240', label: '4h' },
-                  { value: '300', label: '5h' },
-                  { value: '360', label: '6h' },
-                ]}
-                onChange={(v) => set((d) => void (d.screenRecord.dailyFocusGoalMins = Number(v)))}
-              />
-            </Row>
-            <Row title={t('settings.screenRecord.dailyDistractBudget')}>
-              <Select
-                value={String(settings.screenRecord?.dailyDistractBudgetMins ?? 45)}
-                options={[
-                  { value: '30', label: '30m' },
-                  { value: '45', label: '45m' },
-                  { value: '60', label: '1h' },
-                  { value: '90', label: '1.5h' },
-                ]}
-                onChange={(v) => set((d) => void (d.screenRecord.dailyDistractBudgetMins = Number(v)))}
-              />
-            </Row>
-            <Row title={t('settings.screenRecord.islandSync')} desc={t('settings.screenRecord.islandSyncDesc')}>
-              <Switch
-                checked={settings.screenRecord?.islandSync ?? true}
-                onChange={(v) => set((d) => void (d.screenRecord.islandSync = v))}
-                label={t('settings.screenRecord.islandSync')}
-              />
-            </Row>
-            <Collapsible open={Boolean(settings.screenRecord?.islandSync ?? true)}>
-              <Row title={t('settings.screenRecord.driftNudge')} desc={t('settings.screenRecord.driftNudgeDesc')}>
-                <Select
-                  value={String(settings.screenRecord?.driftNudgeMins ?? 10)}
-                  options={[
-                    { value: '0', label: i18n.language.startsWith('zh') ? '关闭' : 'Off' },
-                    { value: '5', label: '5m' },
-                    { value: '10', label: '10m' },
-                    { value: '15', label: '15m' },
-                    { value: '20', label: '20m' },
-                  ]}
-                  onChange={(v) => set((d) => void (d.screenRecord.driftNudgeMins = Number(v)))}
-                />
-              </Row>
-            </Collapsible>
-          </Group>
+          <ScreenRecordSettingsGroups
+            settings={settings}
+            set={set}
+            onJumpSection={(target) => {
+              setQuery('');
+              setCurrent(target);
+            }}
+            onReplayOnboarding={onReplayScreenTimeOnboarding}
+          />
 
           <Group id="inputStats" title={t('settings.section.inputStats')} note={t('settings.inputStats.note')}>
             <InputHardwareSettingsPanel settings={settings} set={set} />

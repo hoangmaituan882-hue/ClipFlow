@@ -242,6 +242,10 @@ pub fn run() {
             }
         })
         .register_asynchronous_uri_scheme_protocol(image_store::SCHEME, image_store::handle)
+        .register_asynchronous_uri_scheme_protocol(
+            screen_record::thumbs::SCHEME,
+            screen_record::thumbs::handle,
+        )
         .setup(setup)
         .on_window_event(on_window_event);
     // macOS 内存紧张时会结束后台窗口的网页进程（常驻托盘挂久了最容易碰上）。Tauri 默认会重新加载，
@@ -626,6 +630,8 @@ pub fn run() {
             commands::screen_record::screen_record_events_list,
             commands::screen_record::screen_record_standup_md,
             commands::screen_record::screen_record_ask_memory,
+            commands::screen_record::screen_record_ask_memory_stream,
+            commands::screen_record::screen_record_ask_memory_cancel,
             commands::screen_record::screen_record_island_state,
             commands::screen_record::screen_record_island_rest,
             commands::screen_record::screen_record_island_end_rest,
@@ -637,6 +643,10 @@ pub fn run() {
             commands::screen_record::screen_record_set_capture_dir,
             commands::screen_record::screen_record_open_frames_dir,
             commands::screen_record::screen_record_clear_cache,
+            commands::screen_record::screen_record_recompress_legacy_preview,
+            commands::screen_record::screen_record_recompress_legacy_status,
+            commands::screen_record::screen_record_recompress_legacy_start,
+            commands::screen_record::screen_record_recompress_legacy_cancel,
             commands::screen_record::screen_record_toggle_frame_star,
             commands::screen_record::screen_record_day_frames,
             commands::screen_record::screen_record_update_frame_note,
@@ -971,8 +981,7 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
             ocr::WINDOW
             | ai::WINDOW
             | notes::MANAGER_WINDOW
-            | screen_record::WINDOW
-            | screen_record::SETTINGS_WINDOW => {
+            | screen_record::WINDOW => {
                 api.prevent_close();
                 let _ = window.hide();
             }

@@ -3,16 +3,18 @@
 import './main.css';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ClipboardList, Clock, Crop, Images, Keyboard, MonitorSmartphone, PanelTop, ScanText, ScrollText, Settings as SettingsIcon, StickyNote, type LucideIcon } from 'lucide-react';
+import { Activity, ClipboardList, Clock, Crop, Images, Keyboard, MonitorSmartphone, PanelTop, ScanText, ScrollText, Search, Settings as SettingsIcon, StickyNote, type LucideIcon } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
 import { capture, clipboard, inputStats } from '@/lib/ipc';
 import { useMotionStore } from '@/lib/motion';
+import { shortcutLabel } from '@/lib/platform';
 import { useLiveInvalidation, useNoteStats } from '@/lib/queries';
 import { useSettings } from '@/lib/settings';
 import { BrandMark } from '@/ui/BrandMark';
+import { GlobalSearchModal, openGlobalSearch } from '@/ui/GlobalSearchModal';
 import { notify } from '@/ui/overlays';
 import { TitleBar } from '@/ui/TitleBar';
 import { formatCompactCount } from '@/views/input-stats/tklLayout';
@@ -123,12 +125,14 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
   const [leaving, setLeaving] = useState<{ page: Page; dir: 1 | -1 } | null>(null);
   const [routeDir, setRouteDir] = useState<1 | -1>(1);
   const [section, setSection] = useState<string | null>(null);
+  const [sectionSeq, setSectionSeq] = useState(0);
   const leaveTimerRef = useRef<number | null>(null);
   const pageRef = useRef<Page>(page);
   pageRef.current = page;
 
   const navigateTo = useCallback((next: Page, nextSection: string | null = null) => {
     setSection(nextSection);
+    if (nextSection) setSectionSeq((n) => n + 1);
     if (next === 'notes') {
       setShowMainNavInNotes(false);
     }
@@ -292,6 +296,15 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
             <button
               type="button"
               className="sidebar__item"
+              onClick={() => openGlobalSearch()}
+            >
+              <Search size={16} strokeWidth={1.5} />
+              <span>{t('common.search', { defaultValue: '搜索' })}</span>
+              <span className="sidebar__count">{shortcutLabel('Ctrl+K')}</span>
+            </button>
+            <button
+              type="button"
+              className="sidebar__item"
               onClick={() => navigateTo('settings', 'hotkeys')}
             >
               <Keyboard size={16} strokeWidth={1.5} />
@@ -349,9 +362,14 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
                 {slot.id === 'settings' && (
                   <SettingsPage
                     section={section}
+                    sectionSeq={sectionSeq}
                     onReplayNotesOnboarding={() => {
                       shelf.replayOnboarding();
                       navigateTo('notes', null);
+                    }}
+                    onReplayScreenTimeOnboarding={() => {
+                      screenTime.replayOnboarding();
+                      navigateTo('screenTime', null);
                     }}
                   />
                 )}
@@ -360,6 +378,10 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
           ))}
         </div>
       </main>
+      <GlobalSearchModal
+        privacyBlur={screenTime.privacyBlur}
+        onNavigateMainPage={(p) => navigateTo(p, null)}
+      />
     </div>
   );
 }

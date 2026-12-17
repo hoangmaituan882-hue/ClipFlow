@@ -60,6 +60,7 @@ html[data-bar-drag] * {
   cursor: grabbing !important;
 }
 .an-btn {
+  flex: none;
   width: 34px;
   height: 34px;
   display: grid;

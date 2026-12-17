@@ -30,6 +30,7 @@ use crate::screen_record::dedupe::{self, FrameDeduper};
 use crate::screen_record::ocr_pipeline;
 use crate::screen_record::privacy_guard;
 use crate::screen_record::storage_stats;
+use crate::screen_record::thumbs;
 use crate::state::state;
 use crate::storage::now_ms;
 use crate::storage::screen_record::{self as repo, InsertFrameParams, SrApp};
@@ -465,13 +466,20 @@ impl CaptureWorker {
                     match job.app_row.custom_target_kb {
                         Some(0) => (false, 0),
                         Some(v) => (true, v.clamp(20, 2048) as u32),
-                        None => (cfg.target_size_enabled, cfg.target_kb.clamp(20, 2048)),
+                        None => (
+                            cfg.target_size_enabled && cfg.target_kb > 0,
+                            cfg.target_kb.clamp(20, 2048),
+                        ),
                     }
                 } else {
-                    (cfg.target_size_enabled, cfg.target_kb.clamp(20, 2048))
+                    (
+                        cfg.target_size_enabled && cfg.target_kb > 0,
+                        cfg.target_kb.clamp(20, 2048),
+                    )
                 };
-                let Ok((encoded_bytes, ext)) = dedupe::encode_frame_image(
+                let Ok((encoded_bytes, ext)) = dedupe::encode_frame_by_tier(
                     &image,
+                    &cfg.image_quality_tier,
                     &cfg.image_format,
                     use_target_size,
                     target_kb,
@@ -569,6 +577,8 @@ impl CaptureWorker {
                 )
             },
             |frame_id| {
+                // 趁截屏像素仍在内存中直接顺手写出 420px 缩略图，列表页打开零二次解码
+                thumbs::write_thumb_from_rgba(&st.paths, frame_id, 1, &image);
                 // 延迟 OCR 帧或本地 OCR 失败帧尚未完成本地识别与脱敏，严禁投递云端 OCR 升级队列
                 if is_deferred_mode || frame_ocr_status != "done" {
                     return;

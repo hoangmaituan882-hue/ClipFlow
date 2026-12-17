@@ -843,7 +843,7 @@ fn build_grounded_context(
         Vec::new()
     } else {
         let excl: Vec<i64> = ev_frames.iter().map(|f| f.id).collect();
-        repo::sample_ambient_frames(conn, &excl, 10).unwrap_or_default()
+        repo::sample_ambient_frames(conn, &excl, 24).unwrap_or_default()
     };
 
     let mut audit_apps_vec: Vec<i64> = audit_app_ids.into_iter().collect();

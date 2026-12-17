@@ -39,13 +39,37 @@ pub fn attach_screenshot(doc_id: &str, screenshot_id: i64) {
     }
 }
 
+/// 默认打开的最小逻辑宽度：保证默认 20 键标注工具栏（~745px + 24px 留边）以 100% 原比例完整展示不裁切
+const DEFAULT_MIN_WIDTH: f64 = 780.0;
+/// 允许用户手动拖拽缩窄的最小逻辑尺寸（窄于工具栏时前端底栏自动等比缩放）
+const WINDOW_MIN_WIDTH: f64 = 640.0;
+const WINDOW_MIN_HEIGHT: f64 = 420.0;
+
+fn compute_window_size(
+    doc_w: u32,
+    doc_h: u32,
+    work_w: u32,
+    work_h: u32,
+    scale: f64,
+) -> (f64, f64) {
+    let s = scale.max(0.5);
+    let max_w = (f64::from(work_w) / s * 0.85).max(WINDOW_MIN_WIDTH);
+    let max_h = (f64::from(work_h) / s * 0.88).max(WINDOW_MIN_HEIGHT);
+    let min_w = DEFAULT_MIN_WIDTH.min(max_w);
+    let ww = (f64::from(doc_w) / s + 64.0).clamp(min_w, max_w);
+    let wh = (f64::from(doc_h) / s + 160.0).clamp(WINDOW_MIN_HEIGHT, max_h);
+    (ww, wh)
+}
+
 fn place_for_doc(window: &tauri::WebviewWindow, doc: &EditorDoc) {
     if let Some(monitor) = wm::monitor_under_cursor() {
-        let s = monitor.scale_factor.max(0.5);
-        let max_w = f64::from(monitor.work_area.width) / s * 0.8;
-        let max_h = f64::from(monitor.work_area.height) / s * 0.88;
-        let ww = (f64::from(doc.width) / s + 64.0).clamp(640.0, max_w.max(640.0));
-        let wh = (f64::from(doc.height) / s + 160.0).clamp(420.0, max_h.max(420.0));
+        let (ww, wh) = compute_window_size(
+            doc.width,
+            doc.height,
+            monitor.work_area.width,
+            monitor.work_area.height,
+            monitor.scale_factor,
+        );
         let _ = wm::place_on_monitor(window, &monitor, ww, wh, wm::Anchor::Center);
     }
 }
@@ -56,7 +80,7 @@ fn create_editor_window(app: &AppHandle) {
         .resizable(true)
         .transparent(true)
         .shadow(true)
-        .min_inner_size(640.0, 420.0)
+        .min_inner_size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         .inner_size(960.0, 720.0)
         .build()
     {
@@ -193,4 +217,33 @@ pub fn close(app: &AppHandle) {
     }
     // 窗口隐藏后重置前端文档，避免下次复用编辑窗时先闪现上一张图 1-2 帧
     let _ = app.emit_to(WINDOW, events::EDITOR_OPEN, Option::<EditorDoc>::None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_portrait_image_opens_wide_enough_for_default_toolbar() {
+        // 540×744 竖图在 1920×1032 @ 150% 屏上，默认宽度达到 780px 完整展示 20 键工具栏，高度受 88% 工作区钳制
+        let (ww, wh) = compute_window_size(540, 744, 1920, 1032, 1.5);
+        assert_eq!(ww, DEFAULT_MIN_WIDTH);
+        assert!((wh - (1032.0 / 1.5 * 0.88)).abs() < 0.01);
+
+        // 2560×1392 @ 150% 屏上高度空间充裕，宽度仍为 780px，高度按原图逻辑高度 + 160px 展开
+        let (ww_2k, wh_2k) = compute_window_size(540, 744, 2560, 1392, 1.5);
+        assert_eq!(ww_2k, DEFAULT_MIN_WIDTH);
+        assert!((wh_2k - (744.0 / 1.5 + 160.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn wide_image_and_small_monitor_stay_clamped_to_work_area() {
+        // 宽图在 1920×1032 @ 150% 屏上受 85% 工作区宽度限制
+        let (ww, _) = compute_window_size(2400, 900, 1920, 1032, 1.5);
+        assert!((ww - (1920.0 / 1.5 * 0.85)).abs() < 0.01);
+
+        // 极小屏（800×600 @ 100%）不超过可用宽度上限，由前端底栏等比缩放适配
+        let (tiny_w, _) = compute_window_size(540, 744, 800, 600, 1.0);
+        assert!((tiny_w - 680.0).abs() < 0.01);
+    }
 }

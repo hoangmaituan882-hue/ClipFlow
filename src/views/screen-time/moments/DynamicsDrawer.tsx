@@ -20,7 +20,7 @@ import { useEffect, useMemo, useState } from 'react';
 
 import type { FluidPresenceState } from '@/lib/fluidSpring';
 import { screenRecord } from '@/lib/ipc';
-import { assetUrl } from '@/lib/platform';
+import { assetUrl, srThumbUrl } from '@/lib/platform';
 import type { DynamicsBatchStatus, DynamicsSegmentRow, SrFrameItem } from '@/lib/types';
 import { ThoughtMatrix, type ThoughtStep } from '@/ui/ThoughtMatrix';
 
@@ -541,7 +541,7 @@ export function DynamicsDrawer({
             </h4>
             <div className="st-dy-drawer__gallery">
               {allFrames.slice(0, 36).map((f, idx) => {
-                const src = assetUrl(f.relPath);
+                const src = srThumbUrl(f.id, f.fileRev, f.relPath);
                 return (
                   <button
                     key={f.id}

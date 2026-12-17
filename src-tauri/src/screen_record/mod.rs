@@ -23,8 +23,10 @@ pub mod privacy_guard;
 pub mod pulse;
 pub mod pulse_categories;
 pub mod pulse_sensors;
+pub mod recall_stream;
 pub mod rules;
 pub mod storage_stats;
+pub mod thumbs;
 pub mod window;
 
 use std::collections::{HashMap, HashSet};
@@ -53,7 +55,7 @@ use crate::storage::screen_record::{
 };
 use crate::{clipboard, imaging, input_stats, platform};
 
-pub use window::{open_settings_window, open_window, SETTINGS_WINDOW, WINDOW};
+pub use window::{open_settings_window, open_window, WINDOW};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const COMPANION_EVERY_TICKS: u64 = 10; // 每 10 秒采样一次 WASAPI 伴随音频
@@ -252,7 +254,11 @@ pub fn start(app: &AppHandle) {
 pub fn reconfigure(app: &AppHandle) {
     let cfg = state(app).screen_record_settings();
     let r = rt();
-    r.enabled.store(cfg.enabled, Ordering::Relaxed);
+    let prev_enabled = r.enabled.swap(cfg.enabled, Ordering::SeqCst);
+    // 总开关由关变开时同步复位临时暂停，避免用户重开屏幕时间后抓帧仍卡在暂停态
+    if !prev_enabled && cfg.enabled {
+        r.user_paused.store(false, Ordering::Relaxed);
+    }
     // D4 / P2-03：总开关关闭时同步暂停 Pulse 硬件与媒体遥测
     pulse::set_master_enabled(cfg.enabled);
     if cfg.enabled {
@@ -554,6 +560,7 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
     let mut last_tick_emit_mono = last_mono;
     let mut last_cache_clear_mono = last_mono;
     let mut last_dynamics_mono = last_mono;
+    let mut last_idle_ocr_probe_mono: Option<Instant> = None;
     let mut last_keys = input_stats::today_tick(&app).today_keystrokes;
     let mut app_cache: HashMap<String, SrApp> = HashMap::new();
     let mut seen_cache_gen = r.app_cache_gen.load(Ordering::Relaxed);
@@ -724,6 +731,28 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
 
         let (collect_activity, collect_idle) = pulse::activity_and_idle_enabled();
         let sample = platform::sample_active_window();
+        let real_idle_ms = u64::from(sample.idle_ms);
+        // 空闲自动本地 OCR 与脱敏（与「无操作记离开」完全解耦）：
+        // 一旦检测到键鼠活动立刻中断空闲补识并释放引擎内存；达到用户设定的空闲秒数后自动后台补识待处理帧。
+        if ocr_pipeline::should_abort_idle_ocr(real_idle_ms) {
+            ocr_pipeline::cancel_auto_idle_backfill_and_release();
+        } else if ocr_pipeline::should_trigger_idle_ocr(real_idle_ms, cfg.idle_ocr_after_secs)
+            && !ocr_pipeline::is_local_ocr_backfill_running()
+            && last_idle_ocr_probe_mono
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(15))
+        {
+            last_idle_ocr_probe_mono = Some(now_mono);
+            let pending_frames = st
+                .db
+                .with(|c| repo::pending_ocr_counts(c, None))
+                .map(|(p, _)| p)
+                .unwrap_or(0);
+            if pending_frames > 0 {
+                if let Err(err) = ocr_pipeline::start_idle_auto_ocr_backfill(&app) {
+                    tracing::debug!("空闲自动本地 OCR 启动跳过：{err}");
+                }
+            }
+        }
         let idle_limit_ms = cfg.idle_away_secs.clamp(30, 3600) * 1000;
         let is_away = sample.is_locked_or_inactive || sample.idle_ms >= idle_limit_ms;
 
@@ -1512,7 +1541,7 @@ pub fn delete_app_frames(app: &AppHandle, app_id: i64) -> AppResult<usize> {
     let st = state(app);
     let cfg = st.screen_record_settings();
     // 单事务删 FTS + 删 sr_frames + 登记待删文件，崩溃或文件短暂被占用时由 pending_unlinks 自动回收（B6 / I5）
-    let (count, queued): (usize, Vec<(String, PathBuf)>) = st.db.with(|c| {
+    let (count, deleted_ids, queued): (usize, Vec<i64>, Vec<(String, PathBuf)>) = st.db.with(|c| {
         let tx = c.unchecked_transaction()?;
         let items: Vec<(i64, String)> = {
             let mut stmt = tx.prepare("SELECT id, rel_path FROM sr_frames WHERE app_id = ?1")?;
@@ -1520,7 +1549,9 @@ pub fn delete_app_frames(app: &AppHandle, app_id: i64) -> AppResult<usize> {
             rows.collect::<Result<Vec<_>, _>>()?
         };
         let mut pending = Vec::new();
+        let mut ids = Vec::with_capacity(items.len());
         for (id, rel) in &items {
+            ids.push(*id);
             crate::storage::fts_delete(&tx, "sr_frames_fts", *id)?;
             let abs = storage_stats::resolve_frame_abs_path(&st.paths, &cfg, rel);
             // 一律登记待删队列，防止自定义目录暂时离线时删库后永久丢弃文件追踪（Important 3）
@@ -1532,8 +1563,10 @@ pub fn delete_app_frames(app: &AppHandle, app_id: i64) -> AppResult<usize> {
         if !items.is_empty() {
             invalidate_frame_bytes_cache();
         }
-        Ok((items.len(), pending))
+        Ok((items.len(), ids, pending))
     })?;
+
+    thumbs::remove_thumbs_for_frames(&st.paths, &deleted_ids);
 
     let mut deferred = 0usize;
     for (key, abs) in queued {
@@ -1586,6 +1619,7 @@ pub fn delete_frame(app: &AppHandle, frame_id: i64) -> AppResult<bool> {
     let Some(queued) = pending_opt else {
         return Ok(false);
     };
+    thumbs::remove_thumbs_for_frame(&st.paths, frame_id);
     if let Some((key, abs)) = queued {
         if let Err(err) = storage_stats::try_unlink_and_clear_key(&st.db, &key, &abs) {
             tracing::warn!(

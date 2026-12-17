@@ -300,7 +300,7 @@ pub fn disk_space_bytes(path: &Path) -> Option<(u64, u64)> {
     ok.then_some((total_bytes, free_for_caller))
 }
 
-fn query_idle_ms() -> u32 {
+pub fn query_idle_ms() -> u32 {
     let mut info = LASTINPUTINFO {
         cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,

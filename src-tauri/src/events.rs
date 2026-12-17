@@ -132,3 +132,5 @@ pub const SCREEN_RECORD_ISLAND: &str = "screen-record-island";
 pub const SCREEN_RECORD_DYNAMICS_PROGRESS: &str = "screen-record-dynamics-progress";
 /// 屏幕时间延迟按需本地 OCR 补识进度
 pub const SCREEN_RECORD_LOCAL_OCR_PROGRESS: &str = "screen-record-local-ocr-progress";
+/// 屏幕时间历史原图一键转省空间（有损 WebP）进度
+pub const SCREEN_RECORD_RECOMPRESS_PROGRESS: &str = "screen-record-recompress-progress";

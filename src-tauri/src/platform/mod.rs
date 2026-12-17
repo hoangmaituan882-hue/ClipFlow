@@ -480,6 +480,18 @@ pub fn track_webview_idle(window: &WebviewWindow) {
     let _ = window;
 }
 
+/// 唤醒可能已被隐藏闲置挂起的 WebView（例如 `popmenu` 需在窗口仍隐藏时先执行前端测量再显示）。
+/// 只能在 UI 线程调用；挂起恢复完成后（同步或异步）必定执行一次 `on_active`。
+pub fn wake_webview(window: &WebviewWindow, on_active: impl FnOnce() + 'static) {
+    #[cfg(windows)]
+    sys::webview_idle::wake(window, Box::new(on_active));
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        on_active();
+    }
+}
+
 /// 窗口不抢焦点地置顶显示（toast 之类）。
 /// 让窗口永远不被激活（点它、显示它都不抢焦点）。悬浮按钮这类"浮在别人上面"的窗口用。
 pub fn set_no_activate(window: &WebviewWindow) {
@@ -989,6 +1001,18 @@ pub fn detect_input_hardware() -> InputHardwareSnapshot {
     #[cfg(not(windows))]
     {
         InputHardwareSnapshot::default()
+    }
+}
+
+/// 查询系统距离最近一次键鼠输入的空闲毫秒数（供屏幕时间空闲自动 OCR 与即时暂停检测使用）。
+pub fn system_idle_ms() -> u64 {
+    #[cfg(windows)]
+    {
+        u64::from(sys::screen_track::query_idle_ms())
+    }
+    #[cfg(not(windows))]
+    {
+        0
     }
 }
 

@@ -100,7 +100,7 @@ function isoRoundedRectPath(
   ].join(' ');
 }
 
-/** 3D 挤出键帽/底座前侧可见裙边闭合面 */
+/** 3D 挤出键帽/底座前侧可见裙边闭合面（支持与圆角顶面严格对齐的圆角切点，避免底座左右尖角探出） */
 function isoExtrudeSkirtPath(
   x: number,
   y: number,
@@ -108,14 +108,55 @@ function isoExtrudeSkirtPath(
   h: number,
   z0: number,
   z1: number,
+  r = 0,
 ): string {
-  const bl = projIso(x, y + h, z0);
-  const bf = projIso(x + w, y + h, z0);
-  const br = projIso(x + w, y, z0);
-  const tr = projIso(x + w, y, z1);
-  const tf = projIso(x + w, y + h, z1);
-  const tl = projIso(x, y + h, z1);
-  return `M ${bl.x.toFixed(2)} ${bl.y.toFixed(2)} L ${bf.x.toFixed(2)} ${bf.y.toFixed(2)} L ${br.x.toFixed(2)} ${br.y.toFixed(2)} L ${tr.x.toFixed(2)} ${tr.y.toFixed(2)} L ${tf.x.toFixed(2)} ${tf.y.toFixed(2)} L ${tl.x.toFixed(2)} ${tl.y.toFixed(2)} Z`;
+  const cr = Math.min(r, w * 0.45, h * 0.45);
+  if (cr <= 0.1) {
+    const bl = projIso(x, y + h, z0);
+    const bf = projIso(x + w, y + h, z0);
+    const br = projIso(x + w, y, z0);
+    const tr = projIso(x + w, y, z1);
+    const tf = projIso(x + w, y + h, z1);
+    const tl = projIso(x, y + h, z1);
+    return `M ${bl.x.toFixed(2)} ${bl.y.toFixed(2)} L ${bf.x.toFixed(2)} ${bf.y.toFixed(2)} L ${br.x.toFixed(2)} ${br.y.toFixed(2)} L ${tr.x.toFixed(2)} ${tr.y.toFixed(2)} L ${tf.x.toFixed(2)} ${tf.y.toFixed(2)} L ${tl.x.toFixed(2)} ${tl.y.toFixed(2)} Z`;
+  }
+  const p = (lx: number, ly: number, z: number) => projIso(lx, ly, z);
+  // 从左外切点沿下圆角→前下圆角→右外切点闭合到顶面对应切点，贴合圆角机身轮廓
+  const l0 = p(x, y + h - cr, z0);
+  const lc0 = p(x, y + h, z0);
+  const lb0 = p(x + cr, y + h, z0);
+  const fb0 = p(x + w - cr, y + h, z0);
+  const fc0 = p(x + w, y + h, z0);
+  const fr0 = p(x + w, y + h - cr, z0);
+  const rb0 = p(x + w, y + cr, z0);
+  const rc0 = p(x + w, y, z0);
+  const rt0 = p(x + w - cr, y, z0);
+
+  const rt1 = p(x + w - cr, y, z1);
+  const rc1 = p(x + w, y, z1);
+  const rb1 = p(x + w, y + cr, z1);
+  const fr1 = p(x + w, y + h - cr, z1);
+  const fc1 = p(x + w, y + h, z1);
+  const fb1 = p(x + w - cr, y + h, z1);
+  const lb1 = p(x + cr, y + h, z1);
+  const lc1 = p(x, y + h, z1);
+  const l1 = p(x, y + h - cr, z1);
+
+  return [
+    `M ${l0.x.toFixed(2)} ${l0.y.toFixed(2)}`,
+    `Q ${lc0.x.toFixed(2)} ${lc0.y.toFixed(2)} ${lb0.x.toFixed(2)} ${lb0.y.toFixed(2)}`,
+    `L ${fb0.x.toFixed(2)} ${fb0.y.toFixed(2)}`,
+    `Q ${fc0.x.toFixed(2)} ${fc0.y.toFixed(2)} ${fr0.x.toFixed(2)} ${fr0.y.toFixed(2)}`,
+    `L ${rb0.x.toFixed(2)} ${rb0.y.toFixed(2)}`,
+    `Q ${rc0.x.toFixed(2)} ${rc0.y.toFixed(2)} ${rt0.x.toFixed(2)} ${rt0.y.toFixed(2)}`,
+    `L ${rt1.x.toFixed(2)} ${rt1.y.toFixed(2)}`,
+    `Q ${rc1.x.toFixed(2)} ${rc1.y.toFixed(2)} ${rb1.x.toFixed(2)} ${rb1.y.toFixed(2)}`,
+    `L ${fr1.x.toFixed(2)} ${fr1.y.toFixed(2)}`,
+    `Q ${fc1.x.toFixed(2)} ${fc1.y.toFixed(2)} ${fb1.x.toFixed(2)} ${fb1.y.toFixed(2)}`,
+    `L ${lb1.x.toFixed(2)} ${lb1.y.toFixed(2)}`,
+    `Q ${lc1.x.toFixed(2)} ${lc1.y.toFixed(2)} ${l1.x.toFixed(2)} ${l1.y.toFixed(2)}`,
+    'Z',
+  ].join(' ');
 }
 
 /** Catmull-Rom 闭合点集转平滑三次贝塞尔 SVG 路径（用于流畅有机曲面鼠标外轮廓） */
@@ -711,7 +752,7 @@ export const IsometricHardwareSvg = memo(function IsometricHardwareSvg({
     [boardW, boardH],
   );
   const chassisSkirt = useMemo(
-    () => isoExtrudeSkirtPath(0, 0, boardW, boardH, 0, 7.2),
+    () => isoExtrudeSkirtPath(0, 0, boardW, boardH, 0, 7.2, 11),
     [boardW, boardH],
   );
   const chassisTop = useMemo(
@@ -721,19 +762,25 @@ export const IsometricHardwareSvg = memo(function IsometricHardwareSvg({
 
   const beamPairs = useMemo(() => {
     const activeList = keys.filter((k) => activeSet.has(k.code));
-    const anchor1 = activeList[0] ?? keys[Math.floor(keys.length * 0.35)];
-    const anchor2 = activeList[activeList.length - 1] ?? keys[Math.floor(keys.length * 0.72)];
-    if (!anchor1 || !anchor2) return [];
-    return [
-      {
-        s: projIso(anchor1.x + anchor1.w * 0.5, anchor1.y + anchor1.h * 0.5, 12.5),
-        e: projIso(hudX + 18, hudY + 58, hudZ),
-      },
-      {
-        s: projIso(anchor2.x + anchor2.w * 0.5, anchor2.y + anchor2.h * 0.5, 12.5),
-        e: projIso(hudX + 82, hudY + 58, hudZ),
-      },
-    ];
+    const anchorA = activeList[0] ?? keys[Math.floor(keys.length * 0.35)];
+    const anchorB = activeList[activeList.length - 1] ?? keys[Math.floor(keys.length * 0.72)];
+    if (!anchorA || !anchorB) return [];
+    const ptA = projIso(anchorA.x + anchorA.w * 0.5, anchorA.y + anchorA.h * 0.5, 12.2);
+    const ptB = projIso(anchorB.x + anchorB.w * 0.5, anchorB.y + anchorB.h * 0.5, 12.2);
+    // 按屏幕纵向位置排序，确保上方键帽连到预览窗左前角、下方键帽连到右前角，避免两条虚线交叉缠绕
+    const [topStart, botStart] = ptA.y <= ptB.y ? [ptA, ptB] : [ptB, ptA];
+    const e1 = projIso(hudX + 18, hudY + 62, hudZ);
+    const e2 = projIso(hudX + 82, hudY + 62, hudZ);
+    const makeArc = (s: IsoPt, e: IsoPt, lift: number) => {
+      const cx = (s.x + e.x) * 0.5;
+      const cy = (s.y + e.y) * 0.5 - lift;
+      return {
+        s,
+        e,
+        d: `M ${s.x.toFixed(2)} ${s.y.toFixed(2)} Q ${cx.toFixed(2)} ${cy.toFixed(2)} ${e.x.toFixed(2)} ${e.y.toFixed(2)}`,
+      };
+    };
+    return [makeArc(topStart, e1, 9), makeArc(botStart, e2, 6)];
   }, [keys, activeSet, hudX, hudY, hudZ]);
 
   const activeLabels = useMemo(() => {
@@ -822,20 +869,6 @@ export const IsometricHardwareSvg = memo(function IsometricHardwareSvg({
               baseZ={hudZ}
             />
 
-            <g className="iso-beams">
-              {beamPairs.map((b, i) => (
-                <line
-                  key={i}
-                  x1={b.s.x}
-                  y1={b.s.y}
-                  x2={b.e.x}
-                  y2={b.e.y}
-                  className="iso-beam"
-                  data-hot={activeSet.size > 0 || listening}
-                />
-              ))}
-            </g>
-
             {/* 键盘机身与 3D 键帽（材质作用域独立，不影响上方悬浮窗与鼠标配色） */}
             <g className="iso-kb-group" data-finish={keyboardFinish}>
               <g className="iso-chassis">
@@ -904,6 +937,34 @@ export const IsometricHardwareSvg = memo(function IsometricHardwareSvg({
                 rightActive={mouseBtns.r}
               />
             )}
+
+            {/* 悬浮连接虚线置于键帽与鼠标最顶层，从高亮键帽表面弧形跃起直达预览窗前缘，绝不被机身遮挡 */}
+            <g className="iso-beams" aria-hidden="true">
+              {beamPairs.map((b, i) => (
+                <g key={i}>
+                  <path d={b.d} className="iso-beam-halo" />
+                  <path
+                    d={b.d}
+                    className="iso-beam"
+                    data-hot={activeSet.size > 0 || listening}
+                  />
+                  <circle
+                    cx={b.s.x}
+                    cy={b.s.y}
+                    r="1.75"
+                    className="iso-beam-dot"
+                    data-hot={activeSet.size > 0 || listening}
+                  />
+                  <circle
+                    cx={b.e.x}
+                    cy={b.e.y}
+                    r="1.75"
+                    className="iso-beam-dot"
+                    data-hot={activeSet.size > 0 || listening}
+                  />
+                </g>
+              ))}
+            </g>
           </svg>
         )}
       </div>

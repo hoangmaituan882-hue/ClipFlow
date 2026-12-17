@@ -29,7 +29,7 @@ import { useTranslation } from 'react-i18next';
 import { useEvent } from '@/lib/events';
 import { useFluidPresence } from '@/lib/fluidSpring';
 import { clipboard, screenRecord } from '@/lib/ipc';
-import { assetUrl } from '@/lib/platform';
+import { assetUrl, srThumbUrl } from '@/lib/platform';
 import { useSettings, useSettingsStore } from '@/lib/settings';
 import type {
   DynamicsBatchStatus,
@@ -266,7 +266,7 @@ const SegmentCard = memo(function SegmentCard({
                   onClick={stop(() => onOpenFrame(seg, covers[0]!))}
                   title={`${fmtHm(covers[0].tsMs)} · ${covers[0].appName}`}
                 >
-                  <img src={assetUrl(covers[0].relPath)} alt="" loading="lazy" decoding="async" className="st-sensitive" />
+                  <img src={srThumbUrl(covers[0].id, covers[0].fileRev, covers[0].relPath)} alt="" loading="lazy" decoding="async" className="st-sensitive" />
                   {covers.length === 1 && seg.samplesTotal > 1 && (
                     <span className="st-dy-plus cn-numeric">+{seg.samplesTotal - 1}</span>
                   )}
@@ -282,7 +282,7 @@ const SegmentCard = memo(function SegmentCard({
                       onClick={stop(() => onOpenFrame(seg, f))}
                       title={`${fmtHm(f.tsMs)} · ${f.appName}`}
                     >
-                      <img src={assetUrl(f.relPath)} alt="" loading="lazy" decoding="async" className="st-sensitive" />
+                      <img src={srThumbUrl(f.id, f.fileRev, f.relPath)} alt="" loading="lazy" decoding="async" className="st-sensitive" />
                       {idx === arr.length - 1 && seg.samplesTotal > covers.length && (
                         <span className="st-dy-plus cn-numeric">+{seg.samplesTotal - covers.length}</span>
                       )}
@@ -387,7 +387,7 @@ const SegmentCard = memo(function SegmentCard({
                   onClick={stop(() => onOpenFrame(seg, f))}
                   title={`${fmtHm(f.tsMs)} · ${f.appName}`}
                 >
-                  <img src={assetUrl(f.relPath)} alt="" loading="lazy" decoding="async" className="st-sensitive" />
+                  <img src={srThumbUrl(f.id, f.fileRev, f.relPath)} alt="" loading="lazy" decoding="async" className="st-sensitive" />
                 </button>
               ))}
             </div>
@@ -495,7 +495,7 @@ const SegmentCard = memo(function SegmentCard({
                 onClick={stop(() => onOpenFrame(seg, f))}
                 title={`${fmtHm(f.tsMs)} · ${f.appName}`}
               >
-                <img src={assetUrl(f.relPath)} alt="" loading="lazy" decoding="async" className="st-sensitive" />
+                <img src={srThumbUrl(f.id, f.fileRev, f.relPath)} alt="" loading="lazy" decoding="async" className="st-sensitive" />
               </button>
             ))}
           </div>
@@ -666,7 +666,6 @@ export function MomentsWorkspace({
   }, [batch, segments]);
 
   const filtered = useMemo(() => {
-    const q = st.searchQuery.trim().toLowerCase();
     return segments.filter((seg) => {
       const state = segStateOf(seg, batch);
       if (statusFilter === 'done' && state !== 'done' && state !== 'merging') return false;
@@ -674,16 +673,9 @@ export function MomentsWorkspace({
         return false;
       }
       if (statusFilter === 'failed' && state !== 'failed') return false;
-      if (!q) return true;
-      const vm = parseEventVM(seg);
-      return (
-        (vm?.title.toLowerCase().includes(q) ?? false) ||
-        (vm?.narrative.some((p) => p.toLowerCase().includes(q)) ?? false) ||
-        seg.apps.some((a) => a.displayName.toLowerCase().includes(q)) ||
-        seg.titles.some((t) => t.title.toLowerCase().includes(q))
-      );
+      return true;
     });
-  }, [batch, segments, st.searchQuery, statusFilter]);
+  }, [batch, segments, statusFilter]);
 
   const hourGroups = useMemo(() => groupSegmentsByHourDesc(filtered), [filtered]);
   const drawerPool = useMemo(
@@ -708,20 +700,14 @@ export function MomentsWorkspace({
     setSelectedId((cur) => (cur === id ? null : id));
   }, []);
 
-  const handleStripSelect = useCallback(
-    (seg: DynamicsSegmentRow) => {
-      setStatusFilter('all');
-      if (viewMode === 'stream' && st.searchQuery.trim() && !filtered.some((s) => s.id === seg.id)) {
-        st.setSearchQuery('');
-      }
-      setSelectedId(seg.id);
-      setActiveHour(new Date(seg.startMs).getHours());
-      requestAnimationFrame(() => {
-        document.getElementById(`dy-row-${seg.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      });
-    },
-    [viewMode, st, filtered],
-  );
+  const handleStripSelect = useCallback((seg: DynamicsSegmentRow) => {
+    setStatusFilter('all');
+    setSelectedId(seg.id);
+    setActiveHour(new Date(seg.startMs).getHours());
+    requestAnimationFrame(() => {
+      document.getElementById(`dy-row-${seg.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }, []);
 
   const handleToggleOpen = useCallback(
     (id: number) => {

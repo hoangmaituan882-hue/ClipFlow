@@ -332,7 +332,179 @@ fn has_url_credentials(text: &str) -> bool {
     false
 }
 
-/// 检测单行文本是否包含高风险凭证（API Key / Token / JWT / URL 密码 / 银行卡 / 私钥）。
+/// 检测显式标注的明文密码/口令/密钥键值行（如 `DB_PASSWORD=S3cr3t!`、`密码：Abc12345`、`client_secret: "cs_xxx"`）。
+/// 严格过滤空值、掩码星号、类型声明、代码属性引用与自然语言提示语，避免误伤设置界面或源码截图。
+fn has_labeled_secret(text: &str) -> bool {
+    const ASCII_LABELS: &[&str] = &[
+        "password",
+        "passwd",
+        "passphrase",
+        "db_pass",
+        "secret_key",
+        "client_secret",
+        "app_secret",
+        "access_secret",
+        "api_secret",
+    ];
+    const ZH_LABELS: &[&str] = &["密码", "口令", "密钥", "秘钥"];
+    const IGNORED_VALUES: &[&str] = &[
+        "none",
+        "null",
+        "nil",
+        "undefined",
+        "true",
+        "false",
+        "empty",
+        "string",
+        "boolean",
+        "number",
+        "optional",
+        "required",
+        "password",
+        "passwd",
+        "secret",
+        "changeme",
+        "your_password",
+        "your-password",
+        "example",
+        "placeholder",
+        "hidden",
+        "redacted",
+        "masked",
+        "未设置",
+        "暂无",
+        "空",
+        "已隐藏",
+        "已保护",
+    ];
+    const HINT_PREFIXES: &[&str] = &[
+        "please",
+        "enter",
+        "type",
+        "input",
+        "must",
+        "should",
+        "your",
+        "click",
+        "forgot",
+        "reset",
+        "change",
+        "请输入",
+        "输入",
+        "请填写",
+        "填写",
+        "点击",
+        "忘记",
+        "修改",
+        "重置",
+        "至少",
+        "不能",
+        "包含",
+        "自动",
+    ];
+
+    for (sep_idx, sep_ch) in text.char_indices() {
+        if !matches!(sep_ch, '=' | ':' | '：') {
+            continue;
+        }
+        // 避免把 URL 协议 `https://` 或 Rust `::` 误判为键值分隔符
+        let after_idx = sep_idx + sep_ch.len_utf8();
+        let rest = &text[after_idx..];
+        if sep_ch == ':' && (rest.starts_with('/') || rest.starts_with(':')) {
+            continue;
+        }
+        let before = text[..sep_idx].trim_end();
+        if before.is_empty() {
+            continue;
+        }
+        // 剥离键名外层的引号或可选标记（如 `"password":` / `password?:`）
+        let key_trimmed = before.trim_end_matches(|c: char| matches!(c, '"' | '\'' | '`' | '?'));
+        let key_lower = key_trimmed.to_ascii_lowercase();
+
+        let ascii_hit = ASCII_LABELS.iter().any(|lbl| {
+            if !key_lower.ends_with(lbl) {
+                return false;
+            }
+            let prefix_len = key_lower.len() - lbl.len();
+            if prefix_len == 0 {
+                return true;
+            }
+            let prev_byte = key_lower.as_bytes()[prefix_len - 1];
+            !prev_byte.is_ascii_alphanumeric()
+        });
+        let zh_hit = ZH_LABELS.iter().any(|lbl| key_trimmed.ends_with(lbl));
+        if !ascii_hit && !zh_hit {
+            continue;
+        }
+
+        let val_rest = rest.trim_start();
+        if val_rest.is_empty() {
+            continue;
+        }
+        // 引号包裹值允许取到对应闭合引号；未包裹值只取第一个空白前 token，拒绝长句说明文字
+        let (quoted, raw_val, tail_after) = if let Some(quote) = val_rest.chars().next().filter(|c| matches!(c, '"' | '\'' | '`')) {
+            let inner = &val_rest[quote.len_utf8()..];
+            if let Some(close) = inner.find(quote) {
+                (true, inner[..close].trim(), &inner[close + quote.len_utf8()..])
+            } else {
+                continue;
+            }
+        } else {
+            let token_end = val_rest.find(char::is_whitespace).unwrap_or(val_rest.len());
+            let token = val_rest[..token_end].trim_end_matches(|c: char| matches!(c, ',' | ';' | ')' | ']' | '}'));
+            (false, token, val_rest[token_end..].trim())
+        };
+
+        // 如果未加引号且后面跟着多个自然语言词（常见于表单说明或报错提示），保守跳过
+        if !quoted && tail_after.split_whitespace().count() >= 2 {
+            continue;
+        }
+        if raw_val.chars().count() < 4 || raw_val.len() > 160 {
+            continue;
+        }
+        // 掩码字符或占位模板（**** / •••• / xxxx / <...> / ${...} / {{...}}）
+        if raw_val
+            .chars()
+            .all(|c| matches!(c, '*' | '•' | '●' | '·' | '.' | 'x' | 'X' | '-' | '_'))
+        {
+            continue;
+        }
+        if raw_val.starts_with('<')
+            || raw_val.starts_with("${")
+            || raw_val.starts_with("{{")
+            || raw_val.starts_with('$')
+        {
+            continue;
+        }
+        // 未加引号的代码属性/函数调用引用（如 `req.body.password` / `getPass()`）
+        if !quoted
+            && (raw_val.contains('(')
+                || raw_val.contains(')')
+                || (raw_val.contains('.')
+                    && raw_val
+                        .split('.')
+                        .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))))
+        {
+            continue;
+        }
+        let val_lower = raw_val.to_ascii_lowercase();
+        if IGNORED_VALUES.contains(&val_lower.as_str()) {
+            continue;
+        }
+        if HINT_PREFIXES.iter().any(|p| val_lower.starts_with(p)) {
+            continue;
+        }
+        // 必须包含至少一个非纯中文提示的凭据字符，或者长度 >= 6 且不含空格
+        let has_cred_char = raw_val.chars().any(|c| c.is_ascii_digit() || c.is_ascii_punctuation())
+            || (raw_val.is_ascii() && raw_val.len() >= 6 && !raw_val.contains(' '));
+        if has_cred_char {
+            return true;
+        }
+    }
+    false
+}
+
+/// 检测单行文本是否包含高风险凭证（API Key / Token / JWT / URL 密码 / 明文口令行 / 银行卡 / 私钥）。
 pub fn detect_sensitive_kind(text: &str) -> Option<&'static str> {
     let trimmed = text.trim();
     if trimmed.len() < 8 {
@@ -395,6 +567,11 @@ pub fn detect_sensitive_kind(text: &str) -> Option<&'static str> {
     // 4. 连续或空格/短横分隔的 16-19 位银行卡号
     if has_luhn_card_number(trimmed) {
         return Some("card_number");
+    }
+
+    // 5. 显式标注的明文密码 / 口令 / 密钥键值行
+    if has_labeled_secret(trimmed) {
+        return Some("password");
     }
 
     None
@@ -539,5 +716,42 @@ mod tests {
         );
         assert!(boxes.is_empty());
         assert!(had_unmaskable);
+    }
+
+    #[test]
+    fn detects_labeled_plaintext_passwords_without_false_positives() {
+        for sensitive in [
+            "DB_PASSWORD=MyP@ssw0rd99",
+            "password: \"Hunter2!@#\"",
+            "密码：Abc123456",
+            "登录口令: K9mP2xQ7",
+            "client_secret=cs_98f2a1b4c7d0e3f5",
+            "Wi-Fi 密码：HomeNet2026",
+        ] {
+            assert_eq!(
+                detect_sensitive_kind(sensitive),
+                Some("password"),
+                "must detect labeled plaintext secret: {sensitive}"
+            );
+        }
+
+        for benign in [
+            "password: string;",
+            "password?: string",
+            "password = req.body.password",
+            "password = config.db_pass",
+            "password: ********",
+            "password: ${DB_PASSWORD}",
+            "密码：未设置",
+            "密码：请输入至少 8 位字符",
+            "跳过隐私窗口与密码软件",
+            "password: must be at least 8 characters",
+        ] {
+            assert_eq!(
+                detect_sensitive_kind(benign),
+                None,
+                "must not falsely redact benign text: {benign}"
+            );
+        }
     }
 }

@@ -21,15 +21,17 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslation } from 'react-i18next';
 
 import { ai, capture, notes, screenRecord, translate } from '@/lib/ipc';
-import { assetUrl } from '@/lib/platform';
+import { srThumbUrl } from '@/lib/platform';
 import { useSettings } from '@/lib/settings';
-import type { AskMemoryReply, ChatEvent, ChatImage, SrFrameItem } from '@/lib/types';
+import type { AskMemoryReply, ChatEvent, ChatImage, RecallStreamEvent, SrFrameItem } from '@/lib/types';
 import {
   MemoryRecallStage,
   type MemoryRecallAction,
   type MemoryRecallItem,
+  type MemoryRecallLiveProgress,
   type MemoryRecallStatusBanner,
 } from '@/ui/MemoryRecallStage';
+import { formatRecallDateLabel } from '@/ui/memoryRecallModel';
 import { ThoughtMatrix } from '@/ui/ThoughtMatrix';
 
 import { evalQuickMath } from './islandData';
@@ -39,7 +41,13 @@ function fmtIslandClock(tsMs: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-function toIslandRecallItem(f: SrFrameItem, privacyBlur: boolean, isZh: boolean): MemoryRecallItem {
+function toIslandRecallItem(
+  f: SrFrameItem,
+  privacyBlur: boolean,
+  nowMs: number,
+  isZh: boolean,
+  matchClue?: string,
+): MemoryRecallItem {
   if (privacyBlur) {
     return {
       id: String(f.id),
@@ -47,15 +55,18 @@ function toIslandRecallItem(f: SrFrameItem, privacyBlur: boolean, isZh: boolean)
       title: isZh ? '防窥保护中' : 'Privacy Protected',
       subtitle: undefined,
       timeLabel: fmtIslandClock(f.tsMs),
+      dateLabel: formatRecallDateLabel(f.tsMs, nowMs, isZh),
       starred: Boolean(f.starred),
     };
   }
   return {
     id: String(f.id),
-    thumbUrl: assetUrl(f.relPath),
+    thumbUrl: srThumbUrl(f.id, f.fileRev, f.relPath),
     title: f.appName,
     subtitle: f.subwindowName || f.domain || undefined,
     timeLabel: fmtIslandClock(f.tsMs),
+    dateLabel: formatRecallDateLabel(f.tsMs, nowMs, isZh),
+    matchClue,
     starred: Boolean(f.starred),
   };
 }
@@ -199,15 +210,20 @@ export function IslandAskPanel({
 }) {
   const { t, i18n } = useTranslation();
   const isZh = i18n.language.startsWith('zh');
+  const appSettings = useSettings();
+  const privacyBlur = Boolean(appSettings?.screenRecord?.privacyBlur);
 
   // Ask / Quick Math / Screen Memory Recall 状态
   const [query, setQuery] = useState('');
   const [memoryScope, setMemoryScope] = useState(false);
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [memoryReply, setMemoryReply] = useState<AskMemoryReply | null>(null);
+  const [memoryLive, setMemoryLive] = useState<MemoryRecallLiveProgress | null>(null);
+  const [memoryClues, setMemoryClues] = useState<Record<string, string>>({});
   const [memoryRunSeq, setMemoryRunSeq] = useState(0);
   const [memoryBanner, setMemoryBanner] = useState<MemoryRecallStatusBanner | null>(null);
   const memorySeqRef = useRef(0);
+  const memoryRunIdRef = useRef<string | null>(null);
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
   const [reasoning, setReasoning] = useState('');
@@ -256,6 +272,11 @@ export function IslandAskPanel({
       if (chatIdRef.current) {
         void ai.cancel(chatIdRef.current).catch(() => undefined);
       }
+      if (memoryRunIdRef.current) {
+        const rid = memoryRunIdRef.current;
+        memoryRunIdRef.current = null;
+        void screenRecord.askMemoryCancel(rid).catch(() => undefined);
+      }
       if (trDebounceRef.current !== null) {
         window.clearTimeout(trDebounceRef.current);
       }
@@ -287,7 +308,7 @@ export function IslandAskPanel({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [mode, memoryScope, memoryBusy, memoryReply, memoryBanner, question, answer, reasoning, errorMsg, streaming, onHeightChange]);
+  }, [mode, memoryScope, memoryBusy, memoryReply, memoryLive, memoryBanner, question, answer, reasoning, errorMsg, streaming, onHeightChange]);
 
   const cancelChat = useCallback(() => {
     if (chatIdRef.current) {
@@ -312,20 +333,98 @@ export function IslandAskPanel({
     if (!clean && !attachedFile) return;
     if (memoryScope && !attachedFile) {
       cancelChat();
+      if (memoryRunIdRef.current) {
+        void screenRecord.askMemoryCancel(memoryRunIdRef.current).catch(() => undefined);
+      }
       const seq = (memorySeqRef.current += 1);
+      const runId = `isl-${Date.now()}-${seq}`;
+      memoryRunIdRef.current = runId;
+      const nowMs = Date.now();
+      const blur = privacyBlur;
+
       setMemoryRunSeq(seq);
       setMemoryBanner(null);
       setMemoryReply(null);
+      setMemoryClues({});
+      setMemoryLive({
+        scannedCount: 0,
+        totalCount: 0,
+        reelFrames: [],
+        discoveredMatches: [],
+        clueMap: {},
+      });
       setMemoryBusy(true);
       setQuestion(clean);
       setAnswer('');
       setErrorMsg(null);
+
+      const seenReel = new Set<string>();
+      const reelBuf: MemoryRecallItem[] = [];
+      const seenDiscovered = new Set<string>();
+      const discoveredBuf: MemoryRecallItem[] = [];
+      const clueBuf: Record<string, string> = {};
+
       void screenRecord
-        .askMemory(clean, null)
-        .then((reply) => {
+        .askMemoryStream({ runId, question: clean, dayKey: null }, (ev: RecallStreamEvent) => {
           if (memorySeqRef.current !== seq) return;
-          setMemoryReply(reply);
-          setMemoryBusy(false);
+          if (ev.type === 'init') {
+            setMemoryLive((prev) => ({
+              ...(prev ?? {
+                scannedCount: 0,
+                totalCount: ev.totalFrames,
+                reelFrames: [],
+                discoveredMatches: [],
+                clueMap: {},
+              }),
+              totalCount: ev.totalFrames,
+              sliceTotal: ev.sliceTotal,
+            }));
+          } else if (ev.type === 'batch') {
+            for (const f of ev.probeFrames) {
+              const id = String(f.id);
+              if (!seenReel.has(id)) {
+                seenReel.add(id);
+                reelBuf.push(toIslandRecallItem(f, blur, nowMs, isZh));
+              }
+            }
+            for (const hit of ev.newMatches) {
+              const id = String(hit.frame.id);
+              if (!blur) clueBuf[id] = hit.clue;
+              if (!seenDiscovered.has(id)) {
+                seenDiscovered.add(id);
+                discoveredBuf.push(toIslandRecallItem(hit.frame, blur, nowMs, isZh, blur ? undefined : hit.clue));
+              }
+              if (!seenReel.has(id)) {
+                seenReel.add(id);
+                reelBuf.push(toIslandRecallItem(hit.frame, blur, nowMs, isZh, blur ? undefined : hit.clue));
+              }
+            }
+            setMemoryLive({
+              sliceLabel: ev.sliceLabel,
+              sliceIndex: ev.sliceIndex + 1,
+              sliceTotal: ev.sliceTotal,
+              scannedCount: ev.scannedFrames,
+              totalCount: ev.totalFrames,
+              reelFrames: [...reelBuf],
+              discoveredMatches: [...discoveredBuf],
+              clueMap: { ...clueBuf },
+            });
+          } else if (ev.type === 'done') {
+            const mergedClues = blur ? {} : { ...clueBuf, ...ev.matchClues };
+            setMemoryClues(mergedClues);
+            setMemoryReply(ev.reply);
+            setMemoryLive((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    scannedCount: ev.reply.totalFrames ?? prev.totalCount,
+                    totalCount: ev.reply.totalFrames ?? prev.totalCount,
+                    clueMap: mergedClues,
+                  }
+                : prev,
+            );
+            setMemoryBusy(false);
+          }
         })
         .catch((err: unknown) => {
           if (memorySeqRef.current !== seq) return;
@@ -395,8 +494,15 @@ export function IslandAskPanel({
   const resetAsk = () => {
     cancelChat();
     memorySeqRef.current += 1;
+    if (memoryRunIdRef.current) {
+      const rid = memoryRunIdRef.current;
+      memoryRunIdRef.current = null;
+      void screenRecord.askMemoryCancel(rid).catch(() => undefined);
+    }
     setMemoryBusy(false);
     setMemoryReply(null);
+    setMemoryLive(null);
+    setMemoryClues({});
     setMemoryBanner(null);
     setQuestion('');
     setAnswer('');
@@ -409,17 +515,18 @@ export function IslandAskPanel({
     window.setTimeout(() => inputRef.current?.focus(), 30);
   };
 
-  const appSettings = useSettings();
-  const privacyBlur = Boolean(appSettings?.screenRecord?.privacyBlur);
-
-  const memoryMatchedItems = useMemo(
-    () => (memoryReply?.matchedFrames ?? []).map((f) => toIslandRecallItem(f, privacyBlur, isZh)),
-    [isZh, memoryReply?.matchedFrames, privacyBlur],
-  );
-  const memoryAmbientItems = useMemo(
-    () => (memoryReply?.ambientFrames ?? []).map((f) => toIslandRecallItem(f, privacyBlur, isZh)),
-    [isZh, memoryReply?.ambientFrames, privacyBlur],
-  );
+  const memoryMatchedItems = useMemo(() => {
+    const nowMs = Date.now();
+    return (memoryReply?.matchedFrames ?? []).map((f) =>
+      toIslandRecallItem(f, privacyBlur, nowMs, isZh, privacyBlur ? undefined : memoryClues[String(f.id)]),
+    );
+  }, [isZh, memoryClues, memoryReply?.matchedFrames, privacyBlur]);
+  const memoryAmbientItems = useMemo(() => {
+    const nowMs = Date.now();
+    return (memoryReply?.ambientFrames ?? []).map((f) =>
+      toIslandRecallItem(f, privacyBlur, nowMs, isZh),
+    );
+  }, [isZh, memoryReply?.ambientFrames, privacyBlur]);
 
   const memoryActions = useMemo<MemoryRecallAction[]>(() => {
     const matched = memoryReply?.matchedFrames ?? [];
@@ -901,8 +1008,9 @@ export function IslandAskPanel({
                     loading={memoryBusy}
                     items={memoryMatchedItems}
                     ambientItems={memoryAmbientItems}
+                    liveProgress={memoryLive}
                     totalMatchedCount={memoryReply?.matchedFrames.length ?? 0}
-                    totalCorpusCount={memoryReply?.totalFrames}
+                    totalCorpusCount={memoryReply?.totalFrames ?? memoryLive?.totalCount}
                     size="sm"
                     surface="dark"
                     maxHero={4}

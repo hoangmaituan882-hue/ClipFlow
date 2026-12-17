@@ -3,21 +3,25 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Activity,
+  ArrowRight,
+  ArrowUp,
   BookOpen,
-  Bot,
+  CalendarCheck,
   Clock,
   Copy,
+  FileText,
   FolderOpen,
   History,
   Image as ImageIcon,
-  MessageSquarePlus,
   PanelLeft,
-  Send,
+  PanelLeftClose,
   Settings2,
   Slash,
+  SlidersHorizontal,
   Sparkles,
   Square,
-  Terminal,
+  SquarePen,
   Trash2,
   X,
 } from 'lucide-react';
@@ -25,7 +29,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { useTranslation } from 'react-i18next';
 
 import { clipboard, screenRecord, system } from '@/lib/ipc';
-import { assetUrl } from '@/lib/platform';
+import { srThumbUrl } from '@/lib/platform';
 import { useSettings } from '@/lib/settings';
 import type {
   ManualBackfillDraft,
@@ -37,6 +41,7 @@ import type {
 } from '@/lib/types';
 import { Button, Select } from '@/ui/controls';
 import { MemoryRecallStage, type MemoryRecallItem } from '@/ui/MemoryRecallStage';
+import { formatRecallDateLabel } from '@/ui/memoryRecallModel';
 import { notify } from '@/ui/overlays';
 import { ThoughtMatrix, type ThoughtStep } from '@/ui/ThoughtMatrix';
 
@@ -45,6 +50,7 @@ import {
   looksLikeBackfillIntent,
 } from '../aiOcrModel';
 import { fmtHm } from '../moments/dynamicsModel';
+import { ScreenTimeSegmented } from '../ScreenTimeSegmented';
 import { useScreenTime } from '../useScreenTimeState';
 
 type ScopeKind = 'day' | 'week' | 'all';
@@ -223,22 +229,26 @@ function EvidenceTray({
     ? heroFrame.ocrText.replace(/\s+/g, ' ').trim().slice(0, 140)
     : heroFrame?.subwindowName || '';
   const useStage = animateRecall && evidence.frames.length > 0;
+  const nowMs = Date.now();
   const stageItems: MemoryRecallItem[] = useStage
     ? evidence.frames.map((f) => ({
         id: String(f.id),
-        thumbUrl: assetUrl(f.relPath),
+        thumbUrl: srThumbUrl(f.id, f.fileRev, f.relPath),
         title: f.appName,
         subtitle: f.subwindowName || f.domain || undefined,
         timeLabel: fmtHm(f.tsMs),
+        dateLabel: formatRecallDateLabel(f.tsMs, nowMs, isZh),
+        matchClue: f.subwindowName || (f.ocrText ? f.ocrText.replace(/\s+/g, ' ').trim().slice(0, 28) : undefined),
         starred: Boolean(f.starred),
       }))
     : [];
   const stageAmbient: MemoryRecallItem[] = useStage
     ? (evidence.ambientFrames ?? []).map((f) => ({
         id: String(f.id),
-        thumbUrl: assetUrl(f.relPath),
+        thumbUrl: srThumbUrl(f.id, f.fileRev, f.relPath),
         title: f.appName,
         timeLabel: fmtHm(f.tsMs),
+        dateLabel: formatRecallDateLabel(f.tsMs, nowMs, isZh),
       }))
     : [];
 
@@ -268,7 +278,7 @@ function EvidenceTray({
             >
               <span className="st-ai-moment-card__shot">
                 <img
-                  src={assetUrl(heroFrame.relPath)}
+                  src={srThumbUrl(heroFrame.id, heroFrame.fileRev, heroFrame.relPath)}
                   alt=""
                   loading="lazy"
                   decoding="async"
@@ -303,7 +313,7 @@ function EvidenceTray({
                     title={`${fmtHm(f.tsMs)} · ${f.appName} — ${f.subwindowName}`}
                     onClick={() => onOpenLightbox?.(evidence.frames, idx + 1)}
                   >
-                    <img src={assetUrl(f.relPath)} alt="" loading="lazy" decoding="async" className="st-sensitive" />
+                    <img src={srThumbUrl(f.id, f.fileRev, f.relPath)} alt="" loading="lazy" decoding="async" className="st-sensitive" />
                     <span className="cn-numeric">{fmtHm(f.tsMs)}</span>
                   </button>
                 ))}
@@ -498,7 +508,7 @@ export function AiAssistantWorkspace({
   const qc = useQueryClient();
   const settings = useSettings();
 
-  const [railOpen, setRailOpen] = useState(true);
+  const [railOpen, setRailOpen] = useState(false);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [scopeKind, setScopeKind] = useState<ScopeKind>('day');
   const [input, setInput] = useState('');
@@ -506,6 +516,7 @@ export function AiAssistantWorkspace({
   const [attachedFrame, setAttachedFrame] = useState<SrFrameItem | null>(null);
   const [homeMode, setHomeMode] = useState<'inside' | 'agent'>('inside');
   const [skillsOpen, setSkillsOpen] = useState(false);
+  const skillsWrapRef = useRef<HTMLDivElement>(null);
   const [backfillCard, setBackfillCard] = useState<{
     prompt: string;
     dayKey: string;
@@ -585,12 +596,36 @@ export function AiAssistantWorkspace({
     queryFn: () => system.mcpStatus(),
   });
 
+  // 点击外部或按 Esc 轻关闭「快捷指令」浮层
+  useEffect(() => {
+    if (!skillsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (skillsWrapRef.current && !skillsWrapRef.current.contains(e.target as Node)) {
+        setSkillsOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSkillsOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [skillsOpen]);
+
   // 接管来自「动态」页的「问 AI」上下文跳转（统一经 switchConversationContext 失效旧代次并取消旧流，B7 / P2-13）
   useEffect(() => {
     if (!st.pendingAskSegment) return;
     const seg = st.pendingAskSegment;
     st.setPendingAskSegment(null);
     switchConversationContext(null);
+    setHomeMode('inside');
     setAttachedFrame(null);
     setAttachedSegment(seg);
     setScopeKind('day');
@@ -603,6 +638,7 @@ export function AiAssistantWorkspace({
     const f = st.pendingAskFrame;
     st.setPendingAskFrame(null);
     switchConversationContext(null);
+    setHomeMode('inside');
     setAttachedSegment(null);
     setAttachedFrame(f);
     setScopeKind('day');
@@ -636,60 +672,90 @@ export function AiAssistantWorkspace({
     }
   }, [messages, streaming, activeConvId]);
 
+  // 严格对称的 2×2 常用提问卡片（零孤立卡片；空白时段补录单独收在下方整行轻量入口）
   const quickPrompts = useMemo(
     () =>
       isZh
         ? [
             {
+              icon: CalendarCheck,
+              tone: 'accent' as const,
               title: '总结今天做了什么',
-              desc: '按时间顺序梳理核心产出与关键节点',
+              desc: '按时间梳理主要产出与耗时分布',
               prompt: '帮我按时间顺序总结今天主要做了什么，列出核心产出与耗时最多的事项。',
             },
             {
+              icon: FileText,
+              tone: 'good' as const,
               title: '生成站会日报',
-              desc: '今日进展 / 明日计划 / 潜在阻塞 Markdown',
+              desc: '整理今日进展、下一步与潜在阻塞',
               prompt: '根据今天的屏幕记录，帮我写一份简洁的 Markdown 站会日报（今日亮点、完成项、进行中与阻塞）。',
             },
             {
-              title: '常见中断分析',
-              desc: '看看今天最常被什么软件和时段打断',
+              icon: Activity,
+              tone: 'warn' as const,
+              title: '分析中断原因',
+              desc: '找出今天打断专注的应用与时段',
               prompt: '分析一下我今天哪些时段最容易中断，最常被什么窗口或网站打断，给 2 条具体建议。',
             },
             {
+              icon: BookOpen,
+              tone: 'violet' as const,
               title: '回顾刚看过的资料',
-              desc: '整理浏览过的网页、文档与关键信息',
+              desc: '汇总浏览过的网页、文档与关键信息',
               prompt: '帮我梳理我今天浏览或阅读过的关键文档、网页与报错要点。',
-            },
-            {
-              title: '补充空白时段',
-              desc: '一句话记录睡觉、玩手机或线下开会（来源备注手动）',
-              prompt: '__prefill_backfill__',
             },
           ]
         : [
             {
+              icon: CalendarCheck,
+              tone: 'accent' as const,
               title: 'Summarize today',
               desc: 'Chronological breakdown of key work & output',
               prompt: 'Summarize what I worked on today in chronological order, highlighting major outputs and time spent.',
             },
             {
+              icon: FileText,
+              tone: 'good' as const,
               title: 'Draft standup update',
               desc: 'Highlights, completed work, and blockers',
               prompt: 'Write a crisp Markdown standup update based on today’s screen memory (Highlights, Completed, Next, Blockers).',
             },
             {
+              icon: Activity,
+              tone: 'warn' as const,
               title: 'Diagnose distractions',
               desc: 'Find what pulled you out of deep focus',
               prompt: 'Analyze when I got distracted today and which apps or sites broke my focus most often.',
             },
             {
-              title: 'Fill blank time',
-              desc: 'Describe sleep, phone, or offline meetings in plain words',
-              prompt: '__prefill_backfill__',
+              icon: BookOpen,
+              tone: 'violet' as const,
+              title: 'Recap what I read',
+              desc: 'Key docs, webpages, and error notes seen today',
+              prompt: 'Recap the key documents, web pages, and error messages I viewed today.',
             },
           ],
     [isZh],
   );
+
+  const homeModeOptions = useMemo<{ value: 'inside' | 'agent'; label: string }[]>(
+    () => [
+      { value: 'inside', label: isZh ? '本机提问' : 'Ask Here' },
+      { value: 'agent', label: isZh ? '外部 Agent (MCP)' : 'External Agent' },
+    ],
+    [isZh],
+  );
+
+  const handlePrefillBackfill = () => {
+    setHomeMode('inside');
+    setInput(
+      isZh
+        ? '今天 12:30 到 14:00 我在睡觉，14:00 到 14:30 在玩手机'
+        : '12:30 to 14:00 sleeping, 14:00 to 14:30 on phone',
+    );
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
 
   const handleNewChat = () => {
     switchConversationContext(null);
@@ -964,41 +1030,278 @@ export function AiAssistantWorkspace({
   };
 
   const hasThread = messages.length > 0 || streaming !== null || backfillCard !== null || backfillParsing;
+  const activeConvTitle = activeConvId
+    ? conversations.find((c) => c.id === activeConvId)?.title || ''
+    : '';
 
-  return (
-    <div className={`st-ai-shell${railOpen ? '' : ' is-rail-closed'}`}>
-      {/* 左侧会话栏 */}
-      <aside className="st-ai-rail">
-        <div className="st-ai-rail__head">
-          <button type="button" className="st-dy-primary-btn" style={{ flex: 1, justifyContent: 'center' }} onClick={handleNewChat}>
-            <MessageSquarePlus size={14} />
-            <span>{isZh ? '新对话' : 'New chat'}</span>
-          </button>
+  // 共享的 Apple 风格自适应高度输入框组件（空态居中呈现、对话态锚定底部）
+  const composerNode = (
+    <div className={`st-ai-composer${hasThread ? ' is-docked' : ' is-hero'}`}>
+      {attachedSegment && (
+        <div className="st-ai-attached-bar">
+          <Clock size={12} />
+          <span className="cn-numeric">
+            {attachedSegment.dayKey} {fmtHm(attachedSegment.startMs)}–{fmtHm(attachedSegment.endMs)}
+          </span>
+          <strong className="cn-truncate st-sensitive">{attachedSegment.title}</strong>
           <button
             type="button"
             className="st-icon-btn"
-            style={{ width: 30, height: 30 }}
-            title={isZh ? '收起会话栏' : 'Collapse sidebar'}
-            onClick={() => setRailOpen(false)}
+            style={{ width: 20, height: 20, marginLeft: 'auto' }}
+            aria-label={isZh ? '移除关联动态' : 'Remove context'}
+            onClick={() => setAttachedSegment(null)}
           >
-            <PanelLeft size={14} />
+            <X size={12} />
           </button>
+        </div>
+      )}
+
+      {attachedFrame && (
+        <div className="st-ai-attached-bar">
+          <img
+            src={srThumbUrl(attachedFrame.id, attachedFrame.fileRev, attachedFrame.relPath)}
+            alt=""
+            className="st-sensitive"
+            style={{ width: 32, height: 20, objectFit: 'cover', borderRadius: 4, flex: 'none' }}
+          />
+          <span className="cn-numeric">{fmtHm(attachedFrame.tsMs)}</span>
+          <strong className="cn-truncate st-sensitive">
+            {attachedFrame.appName}
+            {attachedFrame.subwindowName ? ` · ${attachedFrame.subwindowName}` : ''}
+          </strong>
+          <button
+            type="button"
+            className="st-icon-btn"
+            style={{ width: 20, height: 20, marginLeft: 'auto' }}
+            aria-label={isZh ? '移除关联画面' : 'Remove frame'}
+            onClick={() => setAttachedFrame(null)}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+
+      <textarea
+        ref={inputRef}
+        className="st-ai-input"
+        rows={2}
+        value={input}
+        aria-label={isZh ? '向屏幕记忆助手提问' : 'Ask Screen Memory Assistant'}
+        placeholder={
+          attachedFrame
+            ? isZh
+              ? `针对 ${fmtHm(attachedFrame.tsMs)} 的画面提问…`
+              : `Ask about the ${fmtHm(attachedFrame.tsMs)} moment…`
+            : attachedSegment
+              ? isZh
+                ? '针对这段记录提问…（Enter 发送，Shift+Enter 换行）'
+                : 'Ask about this segment… (Enter to send)'
+              : isZh
+                ? '问刚才看过的画面、今天做了什么，或直接补录空白时段…'
+                : 'Ask about your screen history, Life journal, or fill blank time…'
+        }
+        onChange={(e) => setInput(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && skillsOpen) {
+            e.preventDefault();
+            setSkillsOpen(false);
+            return;
+          }
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            void handleSend();
+          }
+        }}
+      />
+
+      <div className="st-ai-composer__foot">
+        <div className="st-ai-composer__controls" ref={skillsWrapRef}>
+          <button
+            type="button"
+            aria-expanded={skillsOpen}
+            aria-haspopup="menu"
+            className={`st-ai-tool-btn${skillsOpen ? ' is-on' : ''}`}
+            onClick={() => setSkillsOpen((v) => !v)}
+            title={isZh ? '快捷指令' : 'Quick commands'}
+          >
+            <Slash size={11.5} />
+            <span>{isZh ? '快捷' : 'Commands'}</span>
+          </button>
+
+          {skillsOpen && (
+            <div className="st-ai-skills-pop" role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                className="st-ai-skill-item"
+                onClick={() => {
+                  setSkillsOpen(false);
+                  handlePrefillBackfill();
+                }}
+              >
+                <Clock size={13} style={{ color: 'var(--cn-accent)' }} />
+                <div>
+                  <strong>{isZh ? '用一句话补充空白时段' : 'Fill blank time in plain words'}</strong>
+                  <span>{isZh ? '例如：中午在睡觉、刚才玩手机，确认后记为手动' : 'Describe offline time like sleep or phone'}</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="st-ai-skill-item"
+                onClick={() => {
+                  setSkillsOpen(false);
+                  void screenRecord
+                    .lifeGenerate(st.dayKey)
+                    .then(() => {
+                      void qc.invalidateQueries({ queryKey: ['sr-life-overview'] });
+                      notify.success(isZh ? '已生成手记并写入本机文件夹' : 'Journal saved to Life folder');
+                      st.navigate('life');
+                    })
+                    .catch(notify.error);
+                }}
+              >
+                <BookOpen size={13} style={{ color: '#f59e0b' }} />
+                <div>
+                  <strong>{isZh ? '整理今日手记并写入本机' : 'Distill day into Life folder'}</strong>
+                  <span>{isZh ? '自动归纳为本机纯文本 daily/*.md' : 'Write plain Markdown daily/*.md'}</span>
+                </div>
+              </button>
+              {quickPrompts.map((qp) => {
+                const Icon = qp.icon;
+                return (
+                  <button
+                    key={qp.title}
+                    type="button"
+                    role="menuitem"
+                    className="st-ai-skill-item"
+                    onClick={() => {
+                      setSkillsOpen(false);
+                      void handleSend(qp.prompt);
+                    }}
+                  >
+                    <Icon size={13} style={{ color: 'var(--st-ink-2)' }} />
+                    <div>
+                      <strong>{qp.title}</strong>
+                      <span>{qp.desc}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="st-ai-scope-track" role="group" aria-label={isZh ? '检索范围' : 'Memory scope'}>
+            {(
+              [
+                { id: 'day', label: isZh ? `当天 ${st.dayKey.slice(5)}` : `Day ${st.dayKey.slice(5)}` },
+                { id: 'week', label: isZh ? '近 7 天' : '7d' },
+                { id: 'all', label: isZh ? '全部' : 'All' },
+              ] as { id: ScopeKind; label: string }[]
+            ).map((sc) => (
+              <button
+                key={sc.id}
+                type="button"
+                aria-pressed={scopeKind === sc.id}
+                className={`st-ai-scope-tab${scopeKind === sc.id ? ' is-on' : ''}`}
+                onClick={() => setScopeKind(sc.id)}
+              >
+                {sc.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="st-ai-composer__send-wrap">
+          {!streaming && (
+            <span className="st-ai-send-hint" aria-hidden="true">
+              {isZh ? 'Enter 发送' : 'Enter'}
+            </span>
+          )}
+          {streaming ? (
+            <button
+              type="button"
+              className="st-ai-send-circle is-stop"
+              aria-label={isZh ? '停止生成' : 'Stop generating'}
+              title={isZh ? '停止生成' : 'Stop generating'}
+              onClick={handleStop}
+            >
+              <Square size={10} fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="st-ai-send-circle"
+              disabled={!input.trim()}
+              aria-label={isZh ? '发送' : 'Send'}
+              title={isZh ? '发送 (Enter)' : 'Send (Enter)'}
+              onClick={() => void handleSend()}
+            >
+              <ArrowUp size={15} strokeWidth={2.2} />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className={`st-ai-shell${railOpen ? '' : ' is-rail-closed'}`}>
+      {/* 左侧历史对话栏（按需展开，采用克制苹果侧栏头部，不再堆砌大块蓝色按钮） */}
+      <aside className="st-ai-rail" aria-hidden={!railOpen}>
+        <div className="st-ai-rail__head">
+          <span className="st-ai-rail__label">{isZh ? '对话记录' : 'History'}</span>
+          <div className="st-ai-rail__acts">
+            <button
+              type="button"
+              className="st-icon-btn"
+              style={{ width: 26, height: 26 }}
+              data-tip={isZh ? '新建对话' : 'New conversation'}
+              aria-label={isZh ? '新建对话' : 'New conversation'}
+              onClick={handleNewChat}
+            >
+              <SquarePen size={13.5} strokeWidth={1.6} />
+            </button>
+            <button
+              type="button"
+              className="st-icon-btn"
+              style={{ width: 26, height: 26 }}
+              data-tip={isZh ? '收起历史栏' : 'Hide history'}
+              aria-label={isZh ? '收起历史栏' : 'Hide history'}
+              onClick={() => setRailOpen(false)}
+            >
+              <PanelLeftClose size={13.5} strokeWidth={1.6} />
+            </button>
+          </div>
         </div>
 
         <div className="st-ai-rail__list">
           {conversations.length === 0 ? (
             <div className="st-ai-rail__empty">
-              {isZh ? '暂无历史对话' : 'No conversations yet'}
+              <History size={16} strokeWidth={1.4} style={{ opacity: 0.4 }} />
+              <span>{isZh ? '开始提问后会保存在这里' : 'Past threads appear here'}</span>
             </div>
           ) : (
             conversations.map((cv) => (
               <div
                 key={cv.id}
+                role="button"
+                tabIndex={railOpen ? 0 : -1}
                 className={`st-ai-conv-item${activeConvId === cv.id ? ' is-on' : ''}`}
                 onClick={() => {
                   switchConversationContext(cv.id);
                   if (cv.scopeKind === 'day' || cv.scopeKind === 'week' || cv.scopeKind === 'all') {
                     setScopeKind(cv.scopeKind);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    switchConversationContext(cv.id);
+                    if (cv.scopeKind === 'day' || cv.scopeKind === 'week' || cv.scopeKind === 'all') {
+                      setScopeKind(cv.scopeKind);
+                    }
                   }
                 }}
               >
@@ -1020,36 +1323,46 @@ export function AiAssistantWorkspace({
         </div>
       </aside>
 
-      {/* 右侧对话主体 */}
+      {/* 右侧对话舞台 */}
       <div className="st-ai-main">
-        {/* 顶栏（展开会话栏按钮 + 当前模型徽章） */}
+        {/* 轻量无边框控制条（消除与外层悬浮栏重复的「AI 助手」大标题与厚分隔线） */}
         <div className="st-ai-topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="st-ai-topbar__left">
             {!railOpen && (
               <button
                 type="button"
-                className="st-icon-btn"
-                style={{ width: 28, height: 28 }}
-                title={isZh ? '展开会话栏' : 'Open history'}
+                className="st-ai-ghost-pill"
                 onClick={() => setRailOpen(true)}
+                data-tip={isZh ? '查看历史对话' : 'Show history'}
               >
-                <PanelLeft size={14} />
+                <PanelLeft size={13.5} strokeWidth={1.6} />
+                <span>{isZh ? '历史' : 'History'}</span>
+                {conversations.length > 0 && (
+                  <span className="st-ai-ghost-pill__cnt cn-numeric">{conversations.length}</span>
+                )}
               </button>
             )}
-            <span className="st-ai-topbar__title">
-              {activeConvId
-                ? conversations.find((c) => c.id === activeConvId)?.title || (isZh ? 'AI 助手' : 'AI Assistant')
-                : isZh
-                  ? 'AI 助手'
-                  : 'AI Assistant'}
-            </span>
+            {hasThread && (
+              <button
+                type="button"
+                className="st-ai-ghost-pill"
+                onClick={handleNewChat}
+                data-tip={isZh ? '开启新对话' : 'New chat'}
+              >
+                <SquarePen size={13} strokeWidth={1.6} />
+                <span>{isZh ? '新对话' : 'New'}</span>
+              </button>
+            )}
+            {activeConvTitle && (
+              <span className="st-ai-topbar__crumb cn-truncate st-sensitive">{activeConvTitle}</span>
+            )}
           </div>
 
           <button
             type="button"
             className="st-ai-model-pill"
             onClick={() => onOpenAiSettings?.()}
-            title={healthSnap?.chat.message || (isZh ? '前往 AI 设置切换对话模型' : 'Configure chat model')}
+            data-tip={healthSnap?.chat.message || (isZh ? '前往主设置切换或检测模型' : 'Configure chat model')}
           >
             <span
               className={`st-ais-dot ${
@@ -1063,92 +1376,99 @@ export function AiAssistantWorkspace({
               }`}
               aria-hidden="true"
             />
-            <Bot size={13} />
-            <span className="cn-truncate">{chatModelLabel || (isZh ? '未配置模型 · 去设置' : 'Configure model')}</span>
-            <Settings2 size={12} style={{ opacity: 0.65 }} />
+            <span className="cn-truncate">{chatModelLabel || (isZh ? '未配置模型' : 'Select model')}</span>
+            <SlidersHorizontal size={11.5} style={{ opacity: 0.55, flex: 'none' }} />
           </button>
         </div>
 
-        {/* 未配置 AI 提示横幅 */}
+        {/* 未配置 AI 时的轻量提示条 */}
         {!aiReady && (
-          <div className="st-ai-setup-banner">
-            <div className="st-ai-setup-banner__text">
-              <strong>{isZh ? '连接一个模型服务即可向你的屏幕记忆提问' : 'Connect a model service to chat with your screen memory'}</strong>
-              <span>
-                {isZh
-                  ? '支持 OpenAI 兼容接口（DeepSeek / 通义 / Kimi / 硅基流动 / Ollama）与 Anthropic；密钥仅经本机 DPAPI 加密保存。'
-                  : 'Supports OpenAI-compatible endpoints and Anthropic; keys are encrypted locally.'}
-              </span>
+          <div className="st-ai-setup-wrap">
+            <div className="st-ai-setup-banner">
+              <div className="st-ai-setup-banner__text">
+                <strong>{isZh ? '连接一个模型服务后即可开始提问' : 'Connect a model service to start chatting'}</strong>
+                <span>
+                  {isZh
+                    ? '支持 OpenAI 兼容接口（DeepSeek / 通义 / Kimi / 硅基流动 / Ollama）与 Anthropic，密钥仅存本机。'
+                    : 'Supports OpenAI-compatible endpoints and Anthropic; keys stay encrypted locally.'}
+                </span>
+              </div>
+              <Button size="sm" variant="primary" icon={Settings2} onClick={() => onOpenAiSettings?.()}>
+                {isZh ? '前往设置' : 'Settings'}
+              </Button>
             </div>
-            <button type="button" className="st-dy-primary-btn" onClick={() => onOpenAiSettings?.()}>
-              <Settings2 size={13} />
-              <span>{isZh ? '前往 AI 设置' : 'AI Settings'}</span>
-            </button>
           </div>
         )}
 
-        {/* 对话内容区 / 空态首页 */}
-        <div className="st-ai-thread">
+        {/* 对话内容区 / 居中聚焦空态首页 */}
+        <div className={`st-ai-thread${hasThread ? '' : ' is-home'}`}>
           {!hasThread ? (
             <div className="st-ai-home">
-              <div className="st-ai-home__badge">
-                <Sparkles size={20} />
-              </div>
-              <h2>{isZh ? '你想了解刚才或哪一天的什么？' : 'What do you want to know?'}</h2>
-              <p>
-                {isZh
-                  ? '基于本机屏幕记忆、Life 手记与 OCR 画面提供带溯源证据的回答，也支持外部 Agent 通过 MCP 直连。'
-                  : 'Grounded in your local screen history, Life journal, and OCR frames—or query via MCP from your coding agent.'}
-              </p>
+              <header className="st-ai-home__hero">
+                <div className="st-ai-home__orb" aria-hidden="true">
+                  <Sparkles size={17} strokeWidth={1.7} />
+                </div>
+                <h2 className="st-ai-home__title">
+                  {isZh ? '想回顾今天，还是找哪段记录？' : 'What would you like to revisit?'}
+                </h2>
+                <p className="st-ai-home__sub">
+                  {isZh
+                    ? '结合本机屏幕画面与日常手记作答，每条线索都可直接点回原图。'
+                    : 'Grounded in your local screen history and Life journal—every citation links back to the frame.'}
+                </p>
 
-              {/* LUCI 风格双模切换：「软件内提问 | 外部 Agent (MCP)」 */}
-              <div className="st-ai-dual-switch" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={homeMode === 'inside'}
-                  className={`st-ai-dual-btn${homeMode === 'inside' ? ' is-active' : ''}`}
-                  onClick={() => setHomeMode('inside')}
-                >
-                  <Sparkles size={12} />
-                  <span>{isZh ? '软件内提问' : 'Inside ClipFlow'}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={homeMode === 'agent'}
-                  className={`st-ai-dual-btn${homeMode === 'agent' ? ' is-active' : ''}`}
-                  onClick={() => setHomeMode('agent')}
-                >
-                  <Terminal size={12} />
-                  <span>{isZh ? '你的外部 Agent (MCP)' : 'Your own agent (MCP)'}</span>
-                </button>
-              </div>
+                <div className="st-ai-home__seg">
+                  <ScreenTimeSegmented
+                    options={homeModeOptions}
+                    value={homeMode}
+                    onChange={setHomeMode}
+                    ariaLabel={isZh ? '提问方式' : 'Assistant mode'}
+                  />
+                </div>
+              </header>
 
               {homeMode === 'inside' ? (
-                <div className="st-ai-starters">
-                  {quickPrompts.map((qp) => (
-                    <button
-                      key={qp.title}
-                      type="button"
-                      className="st-ai-starter"
-                      onClick={() => {
-                        if (qp.prompt === '__prefill_backfill__') {
-                          setInput(
-                            isZh
-                              ? '今天 12:30 到 14:00 我在睡觉，14:00 到 14:30 在玩手机'
-                              : '12:30 to 14:00 sleeping, 14:00 to 14:30 on phone',
-                          );
-                          requestAnimationFrame(() => inputRef.current?.focus());
-                        } else {
-                          void handleSend(qp.prompt);
-                        }
-                      }}
-                    >
-                      <strong>{qp.title}</strong>
-                      <span>{qp.desc}</span>
-                    </button>
-                  ))}
+                <div className="st-ai-home__body">
+                  {composerNode}
+
+                  <div className="st-ai-starters">
+                    {quickPrompts.map((qp) => {
+                      const Icon = qp.icon;
+                      return (
+                        <button
+                          key={qp.title}
+                          type="button"
+                          className="st-ai-starter"
+                          onClick={() => void handleSend(qp.prompt)}
+                        >
+                          <span className={`st-ai-starter__ico is-${qp.tone}`} aria-hidden="true">
+                            <Icon size={14} strokeWidth={1.7} />
+                          </span>
+                          <span className="st-ai-starter__copy">
+                            <strong>{qp.title}</strong>
+                            <span>{qp.desc}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="st-ai-backfill-bar"
+                    onClick={handlePrefillBackfill}
+                  >
+                    <Clock size={14} strokeWidth={1.7} className="st-ai-backfill-bar__ico" />
+                    <span className="st-ai-backfill-bar__text">
+                      <strong>{isZh ? '补充空白时段' : 'Fill blank time'}</strong>
+                      <span>
+                        {isZh
+                          ? '一句话记录睡觉、玩手机或线下开会，确认后写入时间线'
+                          : 'Log sleep, phone time, or offline meetings in plain words'}
+                      </span>
+                    </span>
+                    <ArrowRight size={13} className="st-ai-backfill-bar__arr" />
+                  </button>
                 </div>
               ) : (
                 <div className="st-ai-agent-box">
@@ -1221,7 +1541,7 @@ export function AiAssistantWorkspace({
                       onClick={() => void screenRecord.lifeOpenFolder().catch(notify.error)}
                     >
                       <FolderOpen size={12} />
-                      <span>{isZh ? '打开 Life 纯文本目录' : 'Open Life Folder'}</span>
+                      <span>{isZh ? '打开本机手记目录' : 'Open Life Folder'}</span>
                     </button>
                     <button
                       type="button"
@@ -1229,7 +1549,7 @@ export function AiAssistantWorkspace({
                       onClick={() => st.navigate('life')}
                     >
                       <BookOpen size={12} />
-                      <span>{isZh ? '查看 Life 手记' : 'Open Life'}</span>
+                      <span>{isZh ? '查看日常手记' : 'Open Life'}</span>
                     </button>
                   </div>
                 </div>
@@ -1596,217 +1916,8 @@ export function AiAssistantWorkspace({
           </div>
         )}
 
-        {/* 底部输入框 */}
-        <div className="st-ai-composer-wrap">
-          <div className="st-ai-composer">
-            {attachedSegment && (
-              <div className="st-ai-attached-bar">
-                <Clock size={12} />
-                <span className="cn-numeric">
-                  {attachedSegment.dayKey} {fmtHm(attachedSegment.startMs)}–{fmtHm(attachedSegment.endMs)}
-                </span>
-                <strong className="cn-truncate st-sensitive">{attachedSegment.title}</strong>
-                <button
-                  type="button"
-                  className="st-icon-btn"
-                  style={{ width: 20, height: 20, marginLeft: 'auto' }}
-                  aria-label={isZh ? '移除关联动态' : 'Remove context'}
-                  onClick={() => setAttachedSegment(null)}
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            )}
-
-            {attachedFrame && (
-              <div className="st-ai-attached-bar">
-                <img
-                  src={assetUrl(attachedFrame.relPath)}
-                  alt=""
-                  className="st-sensitive"
-                  style={{ width: 32, height: 20, objectFit: 'cover', borderRadius: 4, flex: 'none' }}
-                />
-                <span className="cn-numeric">{fmtHm(attachedFrame.tsMs)}</span>
-                <strong className="cn-truncate st-sensitive">
-                  {attachedFrame.appName}
-                  {attachedFrame.subwindowName ? ` · ${attachedFrame.subwindowName}` : ''}
-                </strong>
-                <button
-                  type="button"
-                  className="st-icon-btn"
-                  style={{ width: 20, height: 20, marginLeft: 'auto' }}
-                  aria-label={isZh ? '移除关联画面' : 'Remove frame'}
-                  onClick={() => setAttachedFrame(null)}
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            )}
-
-            <textarea
-              ref={inputRef}
-              className="st-ai-input"
-              rows={2}
-              value={input}
-              aria-label={isZh ? '向屏幕记忆 AI 助手提问' : 'Ask Screen Memory AI Assistant'}
-              placeholder={
-                attachedFrame
-                  ? isZh
-                    ? `针对 ${fmtHm(attachedFrame.tsMs)} 的这个画面提问…（Enter 发送）`
-                    : `Ask about the ${fmtHm(attachedFrame.tsMs)} moment…`
-                  : attachedSegment
-                    ? isZh
-                      ? '针对这段动态提问…（Enter 发送，Shift+Enter 换行）'
-                      : 'Ask about this segment… (Enter to send)'
-                    : isZh
-                      ? '问任何关于屏幕记忆与 Life 手记的问题…（Enter 发送）'
-                      : 'Ask anything about your screen memory & Life folder…'
-              }
-              onChange={(e) => setInput(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape' && skillsOpen) {
-                  e.preventDefault();
-                  setSkillsOpen(false);
-                  return;
-                }
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSend();
-                }
-              }}
-            />
-
-            <div className="st-ai-composer__foot">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', position: 'relative' }}>
-                <button
-                  type="button"
-                  aria-expanded={skillsOpen}
-                  aria-haspopup="menu"
-                  className={`st-ai-scope-chip${skillsOpen ? ' is-on' : ''}`}
-                  onClick={() => setSkillsOpen((v) => !v)}
-                  title={isZh ? '快捷指令' : 'Quick prompts'}
-                >
-                  <Slash size={11} />
-                  <span>{isZh ? '技能' : 'Skills'}</span>
-                </button>
-
-                {skillsOpen && (
-                  <div
-                    className="st-ai-skills-pop"
-                    role="menu"
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        e.preventDefault();
-                        setSkillsOpen(false);
-                      }
-                    }}
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="st-ai-skill-item"
-                      onClick={() => {
-                        setSkillsOpen(false);
-                        setInput(
-                          isZh
-                            ? '今天 12:30 到 14:00 我在睡觉，14:00 到 14:30 在玩手机'
-                            : '12:30 to 14:00 sleeping, 14:00 to 14:30 on phone',
-                        );
-                        requestAnimationFrame(() => inputRef.current?.focus());
-                      }}
-                    >
-                      <Clock size={13} style={{ color: 'var(--cn-accent)' }} />
-                      <div>
-                        <strong>{isZh ? '用一句话补充空白时段' : 'Fill blank time in plain words'}</strong>
-                        <span>{isZh ? '例如：中午在睡觉、刚才玩手机，确认后记为手动' : 'Describe offline time like sleep or phone'}</span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="st-ai-skill-item"
-                      onClick={() => {
-                        setSkillsOpen(false);
-                        void screenRecord
-                          .lifeGenerate(st.dayKey)
-                          .then(() => {
-                            void qc.invalidateQueries({ queryKey: ['sr-life-overview'] });
-                            notify.success(isZh ? '已生成手记并写入 Life 文件夹' : 'Journal saved to Life folder');
-                            st.navigate('life');
-                          })
-                          .catch(notify.error);
-                      }}
-                    >
-                      <BookOpen size={13} style={{ color: '#f59e0b' }} />
-                      <div>
-                        <strong>{isZh ? '整理今日手记并写入 Life' : 'Distill day into Life folder'}</strong>
-                        <span>{isZh ? '自动归纳为本机纯文本 daily/*.md' : 'Write plain Markdown daily/*.md'}</span>
-                      </div>
-                    </button>
-                    {quickPrompts
-                      .filter((qp) => qp.prompt !== '__prefill_backfill__')
-                      .map((qp) => (
-                      <button
-                        key={qp.title}
-                        type="button"
-                        role="menuitem"
-                        className="st-ai-skill-item"
-                        onClick={() => {
-                          setSkillsOpen(false);
-                          void handleSend(qp.prompt);
-                        }}
-                      >
-                        <Sparkles size={13} style={{ color: 'var(--st-flow)' }} />
-                        <div>
-                          <strong>{qp.title}</strong>
-                          <span>{qp.desc}</span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <div className="st-ai-scopes" role="group" aria-label={isZh ? '检索范围' : 'Memory scope'}>
-                  {(
-                    [
-                      { id: 'day', label: isZh ? `当天 (${st.dayKey.slice(5)})` : `Day (${st.dayKey.slice(5)})` },
-                      { id: 'week', label: isZh ? '近 7 天' : 'Last 7d' },
-                      { id: 'all', label: isZh ? '全部记忆' : 'All' },
-                    ] as { id: ScopeKind; label: string }[]
-                  ).map((sc) => (
-                    <button
-                      key={sc.id}
-                      type="button"
-                      aria-pressed={scopeKind === sc.id}
-                      className={`st-ai-scope-chip${scopeKind === sc.id ? ' is-on' : ''}`}
-                      onClick={() => setScopeKind(sc.id)}
-                    >
-                      {sc.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {streaming ? (
-                <button type="button" className="st-dy-primary-btn is-stop" onClick={handleStop}>
-                  <Square size={11} fill="currentColor" />
-                  <span>{isZh ? '停止' : 'Stop'}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="st-dy-primary-btn"
-                  disabled={!input.trim()}
-                  onClick={() => void handleSend()}
-                >
-                  <Send size={12} />
-                  <span>{isZh ? '发送' : 'Send'}</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
+        {/* 底部输入框（仅在活跃会话中锚定底部，空态首页已在居中舞台展示） */}
+        {hasThread && <div className="st-ai-composer-wrap">{composerNode}</div>}
       </div>
     </div>
   );

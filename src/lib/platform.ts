@@ -19,6 +19,22 @@ export function shotUrl(id: string, version?: number): string {
   return version === undefined ? base : `${base}?v=${version}`;
 }
 
+/**
+ * 屏幕时间 420px 轻量化缩略图地址（走 `srthumb:` 自定义协议，后端磁盘缓存零常驻内存）。
+ * 优先传 `frameId + fileRev` 以享受不可变浏览器缓存并在脱敏/压缩后自动刷新；缺失 `frameId` 时安全回退原图。
+ */
+export function srThumbUrl(
+  frameId: number | null | undefined,
+  fileRev?: number | null,
+  fallbackRelPath?: string | null,
+): string | undefined {
+  if (typeof frameId === 'number' && Number.isFinite(frameId) && frameId > 0) {
+    const rev = typeof fileRev === 'number' && fileRev >= 1 ? Math.trunc(fileRev) : 1;
+    return convertFileSrc(`${Math.trunc(frameId)}_r${rev}`, 'srthumb');
+  }
+  return assetUrl(fallbackRelPath);
+}
+
 let dataDirCache: string | null = null;
 let dataDirPromise: Promise<string> | null = null;
 

@@ -810,6 +810,12 @@ html[data-view='main'][data-glass='off'] #root {
   background: var(--cn-bg-elevated);
   box-shadow: var(--cn-shadow-sm), 0 0 0 0.5px var(--cn-separator);
   overflow: hidden;
+  transition: box-shadow 260ms var(--cn-ease-out);
+}
+.set-group.is-anchor-flash .set-card {
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--cn-accent) 55%, transparent),
+    0 6px 20px color-mix(in srgb, var(--cn-accent) 16%, transparent);
 }
 .set-row {
   position: relative;

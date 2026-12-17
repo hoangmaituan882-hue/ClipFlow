@@ -25,13 +25,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { screenRecord } from '@/lib/ipc';
-import type { PulseCategoriesDocument, PulseCollectConfig } from '@/lib/types';
+import type { PulseCollectConfig, ScreenStage } from '@/lib/types';
 import { AnimatedValue, Segmented, Switch } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
 
 import { localDayBoundsMs, todayDayKey } from '../format';
 import { useScreenTime } from '../useScreenTimeState';
-import { PulseCategoriesModal } from './PulseCategoriesModal';
 import { PulseInspectorPanel } from './PulseInspectorPanel';
 import {
   analyzePulseRange,
@@ -129,7 +128,6 @@ export function PulseTimelinePage() {
   const [selection, setSelection] = useState<{ startMs: number; endMs: number } | null>(null);
   const [tool, setTool] = useState<PulsePointerTool>('brush');
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [catsModalOpen, setCatsModalOpen] = useState(false);
   const [hiddenTracks, setHiddenTracks] = useState<Set<PulseTrackId>>(loadHiddenTracks);
 
   // 实时模式：每 4 秒平滑跟随最新采样（扁平状态更新，杜绝在 setState updater 内嵌套写其他状态，P2-12）
@@ -252,11 +250,11 @@ export function PulseTimelinePage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) return;
       const el = e.target as HTMLElement | null;
       const tag = el?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable || catsModalOpen) return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
       if (e.key === 'Escape' && selection) {
-        if (document.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) return;
         e.preventDefault();
         setSelection(null);
       } else if ((e.key === '=' || e.key === '+') && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -279,7 +277,7 @@ export function PulseTimelinePage() {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [catsModalOpen, selection, zoomBy, viewStartMs, viewEndMs, handleChangeView]);
+  }, [selection, zoomBy, viewStartMs, viewEndMs, handleChangeView]);
 
   const updateCollectKey = async (patch: Partial<PulseCollectConfig>) => {
     qc.setQueryData<PulseCollectConfig>(['sr-pulse-config'], (prev) => ({
@@ -310,29 +308,32 @@ export function PulseTimelinePage() {
   };
 
   const handleQuickAssignCategory = async (exeKey: string, categoryId: string) => {
-    if (!categoriesDoc) return;
+    const trimmed = categoryId.trim() as ScreenStage;
+    const targetStage: ScreenStage =
+      trimmed === 'flow' || trimmed === 'create' || trimmed === 'browse' || trimmed === 'distract'
+        ? trimmed
+        : 'browse';
     const norm = exeKey.trim().toLowerCase();
-    const rest = categoriesDoc.data.rules.filter(
-      (r) => !(r.exe && !r.domain && !r.title_contains && r.exe.trim().toLowerCase() === norm),
+    const matchedApp = (rangeQuery.data?.apps ?? []).find(
+      (a) => a.exeKey.trim().toLowerCase() === norm,
     );
-    const trimmedCat = categoryId.trim();
-    // 支持空值「未分类」：清除该应用的显式 exe 规则而非静默丢弃（P2-12）
-    const nextFile = {
-      ...categoriesDoc.data,
-      rules: trimmedCat ? [{ exe: exeKey, category_id: trimmedCat }, ...rest] : rest,
-    };
     try {
-      const saved = await screenRecord.pulseCategoriesSave(JSON.stringify(nextFile, null, 2));
-      qc.setQueryData(['sr-pulse-categories'], saved);
-      notify.success(
-        trimmedCat
-          ? isZh
-            ? '已更新分类'
-            : 'Category updated'
-          : isZh
-            ? '已设为未分类'
-            : 'Cleared app category',
-      );
+      if (matchedApp) {
+        await screenRecord.updateApp({ appId: matchedApp.id, defaultStage: targetStage });
+      } else {
+        await screenRecord.createRule({
+          matchKind: 'app',
+          pattern: exeKey,
+          targetStage,
+          origin: 'manual',
+        });
+      }
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['sr-pulse-categories'] }),
+        qc.invalidateQueries({ queryKey: ['sr-apps'] }),
+        qc.invalidateQueries({ queryKey: ['sr-rules'] }),
+      ]);
+      notify.success(isZh ? '已更新统一分类规则' : 'Updated unified category');
     } catch (err) {
       notify.error(err);
     }
@@ -588,9 +589,9 @@ export function PulseTimelinePage() {
             </RadixPopover.Portal>
           </RadixPopover.Root>
 
-          <button type="button" className="pl-btn" onClick={() => setCatsModalOpen(true)}>
+          <button type="button" className="pl-btn" onClick={() => st.setTab('rules')}>
             <Tag size={13} strokeWidth={1.5} />
-            <span>{isZh ? '分类规则' : 'Categories'}</span>
+            <span>{isZh ? '分类规则' : 'Rules'}</span>
           </button>
 
           {/* 快捷键提示 Popover（替代界面上的长说明文案） */}
@@ -788,29 +789,11 @@ export function PulseTimelinePage() {
             categories={categoriesDoc?.data ?? null}
             onClearSelection={() => setSelection(null)}
             onAssignAppCategory={(exe, catId) => void handleQuickAssignCategory(exe, catId)}
-            onOpenCategoriesModal={() => setCatsModalOpen(true)}
+            onOpenCategoriesModal={() => st.setTab('rules')}
             onClose={() => setInspectorOpen(false)}
           />
         )}
       </div>
-
-      <PulseCategoriesModal
-        open={catsModalOpen}
-        doc={categoriesDoc}
-        loading={categoriesQuery.isLoading}
-        loadError={
-          categoriesQuery.isError
-            ? categoriesQuery.error instanceof Error
-              ? categoriesQuery.error.message
-              : String(categoriesQuery.error)
-            : null
-        }
-        onRetryLoad={() => void categoriesQuery.refetch()}
-        onClose={() => setCatsModalOpen(false)}
-        onSaved={(saved: PulseCategoriesDocument) => {
-          qc.setQueryData(['sr-pulse-categories'], saved);
-        }}
-      />
     </div>
   );
 }

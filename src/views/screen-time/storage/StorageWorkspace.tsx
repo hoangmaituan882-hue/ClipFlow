@@ -7,23 +7,30 @@
 import * as RadixDialog from '@radix-ui/react-dialog';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  CheckCircle2,
   ChevronDown,
   FolderCog,
   FolderOpen,
   HardDrive,
   Layers,
+  Minimize2,
   Monitor,
   RefreshCw,
   RotateCcw,
+  ScanText,
   Sparkles,
   TriangleAlert,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { useEvent } from '@/lib/events';
 import { screenRecord, system } from '@/lib/ipc';
 import { assetUrl } from '@/lib/platform';
 import type {
+  LegacyRecompressPreview,
+  LegacyRecompressStatus,
+  LocalOcrBackfillStatus,
   MaintenancePolicyInput,
   ScreenRecordMaintenanceRun,
   StorageAppDayStat,
@@ -51,10 +58,11 @@ import {
 } from './storageModel';
 
 type AxisMode = 'bytes' | 'frames';
-type CacheKind = 'temp' | 'exports' | 'icons';
+type CacheKind = 'temp' | 'exports' | 'icons' | 'thumbs';
 
 const COMPRESS_OPTIONS = [
   { value: 0, zh: '不压缩', en: 'No compression' },
+  { value: 3, zh: '3 天后', en: 'After 3d' },
   { value: 7, zh: '7 天后', en: 'After 7d' },
   { value: 30, zh: '30 天后', en: 'After 30d' },
   { value: 90, zh: '90 天后', en: 'After 90d' },
@@ -175,9 +183,64 @@ export function StorageWorkspace({
     enabled: Boolean(overview),
   });
 
+  // 全量本地 OCR 与敏感脱敏队列（从画面时间轴横幅统一迁入存储页）
+  const localOcrQuery = useQuery<LocalOcrBackfillStatus>({
+    queryKey: ['sr-local-ocr-status', 'all'],
+    queryFn: () => screenRecord.localOcrStatus(null),
+    staleTime: 5_000,
+  });
+  const [liveLocalOcr, setLiveLocalOcr] = useState<LocalOcrBackfillStatus | null>(null);
+  useEvent('screen-record-local-ocr-progress', (payload) => {
+    setLiveLocalOcr(payload);
+    if (!payload.running) {
+      void qc.invalidateQueries({ queryKey: ['sr-local-ocr-status'] });
+      void qc.invalidateQueries({ queryKey: ['sr-recompress-preview'] });
+      void qc.invalidateQueries({ queryKey: ['sr-day-frames'] });
+    }
+  });
+  const localOcr = liveLocalOcr ?? localOcrQuery.data ?? null;
+  const ocrPending = localOcr?.pendingCount ?? 0;
+  const ocrFailed = localOcr?.failedCount ?? 0;
+  const ocrRunning = Boolean(localOcr?.running);
+
+  // 历史原图一键转省空间（有损 WebP + 同步刷新 420px 缩略图）
+  const recompressPreviewQuery = useQuery<LegacyRecompressPreview>({
+    queryKey: ['sr-recompress-preview', effectivePolicy.keepStarred],
+    queryFn: () => screenRecord.recompressLegacyPreview(effectivePolicy.keepStarred),
+    enabled: Boolean(overview),
+  });
+  const recompressStatusQuery = useQuery<LegacyRecompressStatus>({
+    queryKey: ['sr-recompress-status'],
+    queryFn: () => screenRecord.recompressLegacyStatus(),
+    staleTime: 5_000,
+  });
+  const [liveRecompress, setLiveRecompress] = useState<LegacyRecompressStatus | null>(null);
+  useEvent('screen-record-recompress-progress', (payload) => {
+    setLiveRecompress(payload);
+    if (!payload.running && payload.finished) {
+      void qc.invalidateQueries({ queryKey: ['sr-recompress-preview'] });
+      void qc.invalidateQueries({ queryKey: ['sr-recompress-status'] });
+      void qc.invalidateQueries({ queryKey: ['sr-storage-overview'] });
+      void qc.invalidateQueries({ queryKey: ['sr-sidebar'] });
+      void qc.invalidateQueries({ queryKey: ['sr-day-frames'] });
+      if (payload.converted > 0) {
+        notify.success(
+          isZh
+            ? `已将 ${fmtCount(payload.converted)} 张历史原图转为省空间格式，腾出 ${fmtSize(payload.bytesFreed)}`
+            : `Converted ${payload.converted} frames, freed ${fmtSize(payload.bytesFreed)}`,
+        );
+      }
+    }
+  });
+  const recompressStatus = liveRecompress ?? recompressStatusQuery.data ?? null;
+  const recompressRunning = Boolean(recompressStatus?.running);
+  const recompressPreview = recompressPreviewQuery.data ?? null;
+
   const refreshAll = () => {
     void qc.invalidateQueries({ queryKey: ['sr-storage-overview'] });
     void qc.invalidateQueries({ queryKey: ['sr-maint-preview'] });
+    void qc.invalidateQueries({ queryKey: ['sr-recompress-preview'] });
+    void qc.invalidateQueries({ queryKey: ['sr-local-ocr-status'] });
     void qc.invalidateQueries({ queryKey: ['sr-sidebar'] });
     void qc.invalidateQueries({ queryKey: ['sr-apps'] });
   };
@@ -393,6 +456,18 @@ export function StorageWorkspace({
         color: 'var(--st-good)',
         clearable: 'icons' as CacheKind | null,
       },
+      ...((fp.thumbsCacheBytes ?? 0) > 0
+        ? [
+            {
+              key: 'thumbs',
+              label: isZh ? '缩略图缓存' : 'Thumbnail Cache',
+              desc: isZh ? '420px 列表预览图，清空后浏览时自动重建' : '420px thumbnails, rebuilt on demand',
+              bytes: fp.thumbsCacheBytes ?? 0,
+              color: 'var(--cn-accent)',
+              clearable: 'thumbs' as CacheKind | null,
+            },
+          ]
+        : []),
       {
         key: 'temp',
         label: isZh ? '临时缓存' : 'Temp Cache',
@@ -634,6 +709,242 @@ export function StorageWorkspace({
             </div>
           </div>
         )}
+      </section>
+
+      {/* 1.5 实用维护双卡：本地文字识别与脱敏队列 × 历史原图一键转省空间 */}
+      <section className="st-sg-ops">
+        {/* 左卡：本地文字识别与敏感脱敏队列 */}
+        <article className="st-card st-sg-op-card">
+          <div className="st-sg-op-card__head">
+            <span className="st-sg-op-ico is-ocr">
+              <ScanText size={15} strokeWidth={1.6} />
+            </span>
+            <div className="st-sg-op-card__title-wrap">
+              <h3 className="st-card__title">{isZh ? '本地识字与敏感脱敏' : 'Local OCR & Redaction'}</h3>
+              <span className="st-card__meta">
+                {ocrRunning
+                  ? localOcr?.autoIdle
+                    ? isZh
+                      ? '空闲自动运行中 · 动鼠标即停'
+                      : 'Running while idle · pauses on input'
+                    : isZh
+                      ? '正在补识 · 完成后自动释放内存'
+                      : 'Running · releases RAM when done'
+                  : ocrPending > 0 || ocrFailed > 0
+                    ? isZh
+                      ? '待补识帧仅保留本机，不上传云端'
+                      : 'Pending frames stay strictly local'
+                    : isZh
+                      ? '全部截图已完成识别，可直接全文搜索'
+                      : 'All frames indexed and searchable'}
+              </span>
+            </div>
+            <div className="st-sg-op-card__actions">
+              {ocrRunning ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void screenRecord.localOcrBackfillCancel().catch(notify.error)}
+                >
+                  {isZh ? '取消' : 'Cancel'}
+                </Button>
+              ) : ocrPending > 0 || ocrFailed > 0 ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() =>
+                    void screenRecord
+                      .localOcrBackfillStart({
+                        scope: 'all',
+                        includeFailed: ocrPending === 0 && ocrFailed > 0,
+                      })
+                      .then((s) => setLiveLocalOcr(s))
+                      .catch(notify.error)
+                  }
+                >
+                  {ocrPending > 0
+                    ? isZh
+                      ? '立即补识'
+                      : 'Run Now'
+                    : isZh
+                      ? '重试失败帧'
+                      : 'Retry Failed'}
+                </Button>
+              ) : (
+                <span className="st-sg-op-ready">
+                  <CheckCircle2 size={14} />
+                  <span>{isZh ? '已就绪' : 'Ready'}</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          {ocrRunning ? (
+            <div className="st-sg-op-progress">
+              <div className="st-sg-op-progress__track">
+                <div
+                  className="st-sg-op-progress__fill"
+                  style={{
+                    width: `${
+                      localOcr && localOcr.total > 0
+                        ? Math.min(100, Math.max(4, Math.round((localOcr.processed / localOcr.total) * 100)))
+                        : 12
+                    }%`,
+                  }}
+                />
+              </div>
+              <div className="st-sg-op-progress__meta cn-numeric">
+                <span>
+                  {isZh ? '进度' : 'Progress'}{' '}
+                  <strong>
+                    <AnimatedValue value={`${localOcr?.processed ?? 0} / ${localOcr?.total ?? 0}`} />
+                  </strong>
+                </span>
+                <span>{isZh ? `剩余待识 ${fmtCount(ocrPending)} 帧` : `${ocrPending} pending`}</span>
+              </div>
+            </div>
+          ) : (
+            <div className="st-sg-op-foot cn-numeric">
+              <span>
+                {ocrPending > 0
+                  ? isZh
+                    ? `待识别 ${fmtCount(ocrPending)} 帧`
+                    : `${ocrPending} pending`
+                  : isZh
+                    ? '待识别 0 帧'
+                    : '0 pending'}
+                {ocrFailed > 0 ? (isZh ? ` · 失败 ${fmtCount(ocrFailed)} 帧` : ` · ${ocrFailed} failed`) : ''}
+              </span>
+              <button
+                type="button"
+                className="st-sg-link"
+                onClick={() => void screenRecord.openSettingsWindow('privacy').catch(notify.error)}
+              >
+                {isZh ? '空闲触发设置' : 'Idle Settings'}
+              </button>
+            </div>
+          )}
+        </article>
+
+        {/* 右卡：历史原图一键转省空间（有损 WebP） */}
+        <article className="st-card st-sg-op-card">
+          <div className="st-sg-op-card__head">
+            <span className="st-sg-op-ico is-slim">
+              <Minimize2 size={15} strokeWidth={1.6} />
+            </span>
+            <div className="st-sg-op-card__title-wrap">
+              <h3 className="st-card__title">{isZh ? '历史原图转省空间' : 'Convert Legacy Originals'}</h3>
+              <span className="st-card__meta">
+                {recompressRunning
+                  ? isZh
+                    ? '顺序转有损 WebP 并刷新缩略图，不占多余内存'
+                    : 'Converting sequentially to lossy WebP'
+                  : recompressPreview && recompressPreview.eligibleCount > 0
+                    ? isZh
+                      ? `发现 ${fmtCount(recompressPreview.eligibleCount)} 张大于 220 KB 的历史原图，文字索引完全保留`
+                      : `${recompressPreview.eligibleCount} legacy frames > 220 KB; OCR text preserved`
+                    : isZh
+                      ? '历史截图均已采用省空间格式，无需转换'
+                      : 'All historical screenshots are already compact'}
+              </span>
+            </div>
+            <div className="st-sg-op-card__actions">
+              {recompressRunning ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    void screenRecord
+                      .recompressLegacyCancel()
+                      .then((s) => setLiveRecompress(s))
+                      .catch(notify.error)
+                  }
+                >
+                  {isZh ? '取消' : 'Cancel'}
+                </Button>
+              ) : recompressPreview && recompressPreview.eligibleCount > 0 ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() =>
+                    void screenRecord
+                      .recompressLegacyStart(effectivePolicy.keepStarred)
+                      .then((s) => setLiveRecompress(s))
+                      .catch(notify.error)
+                  }
+                >
+                  {isZh ? '一键转省空间' : 'Convert Now'}
+                </Button>
+              ) : (
+                <span className="st-sg-op-ready">
+                  <CheckCircle2 size={14} />
+                  <span>{isZh ? '已瘦身' : 'Compact'}</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          {recompressRunning && recompressStatus ? (
+            <div className="st-sg-op-progress">
+              <div className="st-sg-op-progress__track">
+                <div
+                  className="st-sg-op-progress__fill is-slim"
+                  style={{
+                    width: `${
+                      recompressStatus.total > 0
+                        ? Math.min(100, Math.max(4, Math.round((recompressStatus.processed / recompressStatus.total) * 100)))
+                        : 10
+                    }%`,
+                  }}
+                />
+              </div>
+              <div className="st-sg-op-progress__meta cn-numeric">
+                <span>
+                  {isZh ? '已处理' : 'Processed'}{' '}
+                  <strong>
+                    <AnimatedValue value={`${recompressStatus.processed} / ${recompressStatus.total}`} />
+                  </strong>
+                </span>
+                <span>
+                  {isZh ? '已腾出 ' : 'Freed '}
+                  <strong>
+                    <AnimatedValue value={fmtSize(recompressStatus.bytesFreed)} />
+                  </strong>
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="st-sg-op-foot cn-numeric">
+              <span>
+                {recompressPreview && recompressPreview.eligibleCount > 0
+                  ? isZh
+                    ? `当前共 ${fmtSize(recompressPreview.eligibleBytes)} · 预计可腾出约 ${fmtSize(recompressPreview.estimatedSavedBytes)}`
+                    : `${fmtSize(recompressPreview.eligibleBytes)} now · est. save ~${fmtSize(recompressPreview.estimatedSavedBytes)}`
+                  : isZh
+                    ? '新截屏默认采用省空间有损 WebP（1080p · 约 60–130 KB/帧）'
+                    : 'New frames default to compact lossy WebP'}
+              </span>
+              {recompressPreview && (recompressPreview.starredSkipped > 0 || recompressPreview.pendingOcrSkipped > 0) && (
+                <span style={{ color: 'var(--st-ink-3)' }}>
+                  {[
+                    recompressPreview.starredSkipped > 0
+                      ? isZh
+                        ? `保留收藏 ${recompressPreview.starredSkipped} 帧`
+                        : `${recompressPreview.starredSkipped} starred kept`
+                      : '',
+                    recompressPreview.pendingOcrSkipped > 0
+                      ? isZh
+                        ? `待识字跳过 ${recompressPreview.pendingOcrSkipped} 帧`
+                        : `${recompressPreview.pendingOcrSkipped} pending OCR`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              )}
+            </div>
+          )}
+        </article>
       </section>
 
       {/* 2. 招牌整宽卡片：存储刻度（RulerCard）+ 同卡底栏维护控制 */}
@@ -1161,7 +1472,11 @@ export function StorageWorkspace({
             })}
           </div>
 
-          {overview.footprint.tempBytes + overview.footprint.exportsBytes + overview.footprint.iconsCacheBytes > 0 && (
+          {overview.footprint.tempBytes +
+            overview.footprint.exportsBytes +
+            overview.footprint.iconsCacheBytes +
+            (overview.footprint.thumbsCacheBytes ?? 0) >
+            0 && (
             <div className="st-sg-fp-foot cn-numeric">
               <Sparkles size={12} style={{ color: 'var(--st-flow)' }} />
               <span>
@@ -1169,12 +1484,14 @@ export function StorageWorkspace({
                   ? `可随时清理缓存与导出共 ${fmtSize(
                       overview.footprint.tempBytes +
                         overview.footprint.exportsBytes +
-                        overview.footprint.iconsCacheBytes,
+                        overview.footprint.iconsCacheBytes +
+                        (overview.footprint.thumbsCacheBytes ?? 0),
                     )}`
                   : `Clearable caches: ${fmtSize(
                       overview.footprint.tempBytes +
                         overview.footprint.exportsBytes +
-                        overview.footprint.iconsCacheBytes,
+                        overview.footprint.iconsCacheBytes +
+                        (overview.footprint.thumbsCacheBytes ?? 0),
                     )}`}
               </span>
             </div>

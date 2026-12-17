@@ -97,12 +97,21 @@ struct IdleEntry {
     /// `Suspending` 期间若窗口被重新显示，记下补偿恢复意图；待 `TrySuspendCompletedHandler` 回到 UI 线程时立刻 `Resume()`
     want_resume: bool,
     suspend_gen: u64,
+    /// `Suspending` 期间调用 `wake()` 暂存的唤醒回调：待 `TrySuspendCompletedHandler` 补完 `Resume()` 后立即执行
+    on_resumed: Option<Box<dyn FnOnce()>>,
 }
 
 thread_local! {
     static IDLE_REGISTRY: RefCell<HashMap<u64, IdleEntry>> = RefCell::new(HashMap::new());
     /// 未挂子类窗口（极早期停靠的遮罩）使用的 UI 线程代次表，防止异步 TrySuspend 回调与唤醒竞态
     static PARK_SUSPEND_GEN: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
+}
+
+fn next_wake_phase(prev: IdlePhase) -> (IdlePhase, bool) {
+    match prev {
+        IdlePhase::Suspending | IdlePhase::Resuming => (IdlePhase::Resuming, true),
+        IdlePhase::Active | IdlePhase::Hidden | IdlePhase::Suspended => (IdlePhase::Active, false),
+    }
 }
 
 fn transition_to_active(id: u64) {
@@ -118,22 +127,16 @@ fn transition_to_active(id: u64) {
         entry.suspend_gen = entry.suspend_gen.wrapping_add(1);
         mark_low_memory(&entry.label, false);
         crate::web_watch::clear(&entry.label);
+        let (next_phase, want_resume) = next_wake_phase(prev);
         // SAFETY: 均在 UI 线程调用，COM 接口由 `IdleEntry` 持有。
         unsafe {
             if prev == IdlePhase::Suspended {
                 if let Some(ref w3) = entry.webview_suspend {
                     let _ = w3.Resume();
                 }
-                entry.want_resume = false;
-                entry.phase = IdlePhase::Active;
-            } else if prev == IdlePhase::Suspending {
-                // TrySuspend 仍在途：先标记补偿恢复并立刻切回可见/正常内存，待回调到达再补一次 Resume()
-                entry.want_resume = true;
-                entry.phase = IdlePhase::Resuming;
-            } else {
-                entry.want_resume = false;
-                entry.phase = IdlePhase::Active;
             }
+            entry.want_resume = want_resume;
+            entry.phase = next_phase;
             if let Some(ref w19) = entry.webview_mem {
                 let _ = w19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
             }
@@ -186,11 +189,11 @@ fn begin_suspend(id: u64) {
     if let Some((w3, gen)) = task {
         let handler = TrySuspendCompletedHandler::create(Box::new(move |result, succeeded| {
             let ok = result.is_ok() && succeeded;
-            IDLE_REGISTRY.with(|reg| {
+            let on_resumed = IDLE_REGISTRY.with(|reg| {
                 let mut map = reg.borrow_mut();
                 let Some(entry) = map.get_mut(&id) else {
                     // 窗口已在 TrySuspend 期间销毁：安全忽略，绝无 UAF
-                    return;
+                    return None;
                 };
                 if entry.want_resume || entry.suspend_gen != gen || entry.phase == IdlePhase::Resuming {
                     if ok {
@@ -210,24 +213,39 @@ fn begin_suspend(id: u64) {
                     entry.want_resume = false;
                     entry.phase = IdlePhase::Active;
                     mark_low_memory(&entry.label, false);
+                    return entry.on_resumed.take();
                 } else if ok {
                     entry.phase = IdlePhase::Suspended;
                 } else {
                     // TrySuspend 被拒（如正在播音/页面忙）：保持 IsVisible=false + LOW 内存，记回 Hidden 即可
                     entry.phase = IdlePhase::Hidden;
                 }
+                None
             });
+            if let Some(cb) = on_resumed {
+                cb();
+            }
             Ok(())
         }));
-        // SAFETY: UI 线程发起异步 TrySuspend；若同步报错则立刻回落到 Hidden，不留在 Suspending。
+        // SAFETY: UI 线程发起异步 TrySuspend；若同步报错则立刻回落到 Hidden（若期间已被唤醒则恢复 Active 并执行回调）。
         if unsafe { w3.TrySuspend(&handler) }.is_err() {
-            IDLE_REGISTRY.with(|reg| {
-                if let Some(entry) = reg.borrow_mut().get_mut(&id) {
-                    if entry.phase == IdlePhase::Suspending && entry.suspend_gen == gen {
-                        entry.phase = IdlePhase::Hidden;
-                    }
+            let on_resumed = IDLE_REGISTRY.with(|reg| {
+                let mut map = reg.borrow_mut();
+                let entry = map.get_mut(&id)?;
+                if entry.want_resume || entry.phase == IdlePhase::Resuming {
+                    entry.want_resume = false;
+                    entry.phase = IdlePhase::Active;
+                    mark_low_memory(&entry.label, false);
+                    return entry.on_resumed.take();
                 }
+                if entry.phase == IdlePhase::Suspending && entry.suspend_gen == gen {
+                    entry.phase = IdlePhase::Hidden;
+                }
+                None
             });
+            if let Some(cb) = on_resumed {
+                cb();
+            }
         }
     }
 }
@@ -370,6 +388,46 @@ pub fn park_suspend_overlay(window: &WebviewWindow, suspend: bool) {
     });
 }
 
+/// 主动唤醒仍处于隐藏态但需立即执行 JS 的窗口（例如 `popmenu` 需先渲染测量再 `show()`）。
+///
+/// 若窗口已被 `TrySuspend` 挂起，本函数同步 `Resume()`、`SetIsVisible(true)` 并恢复正常内存目标后立刻执行 `on_active`；
+/// 若 `TrySuspend` 仍在异步在途（`Suspending` / `Resuming`），则暂存 `on_active`，待 `TrySuspendCompletedHandler`
+/// 完成补偿 `Resume()` 后立即回调。**只能在 UI 线程调用。**
+pub fn wake(window: &WebviewWindow, on_active: Box<dyn FnOnce()>) {
+    let Ok(hwnd) = window.hwnd() else {
+        on_active();
+        return;
+    };
+    let mut existing = 0usize;
+    // SAFETY: 在窗口所在 UI 线程查询 `WDLE` 子类句柄。
+    let tracked = unsafe { GetWindowSubclass(hwnd, Some(proc), ID, Some(&mut existing)).as_bool() };
+    if !tracked {
+        on_active();
+        return;
+    }
+    let instance_id = existing as u64;
+    // SAFETY: 取消已武装的 8 秒闲置挂起定时器，防止刚唤醒就落入挂起。
+    unsafe {
+        let _ = KillTimer(Some(hwnd), ID);
+    }
+    transition_to_active(instance_id);
+    let immediate = IDLE_REGISTRY.with(|reg| {
+        let mut map = reg.borrow_mut();
+        let Some(entry) = map.get_mut(&instance_id) else {
+            return Some(on_active);
+        };
+        if entry.phase == IdlePhase::Resuming {
+            entry.on_resumed = Some(on_active);
+            None
+        } else {
+            Some(on_active)
+        }
+    });
+    if let Some(cb) = immediate {
+        cb();
+    }
+}
+
 /// 给窗口挂上（页面每次开始加载都会调，已经挂过就什么都不做）。
 pub fn track(window: &WebviewWindow) {
     let Ok(hwnd) = window.hwnd() else { return };
@@ -401,6 +459,7 @@ pub fn track(window: &WebviewWindow) {
                     phase: IdlePhase::Active,
                     want_resume: false,
                     suspend_gen: 0,
+                    on_resumed: None,
                 },
             );
         });
@@ -1033,5 +1092,14 @@ mod tests {
         assert!(resolved_killed);
         assert!(cb_thread.join().unwrap());
         caller_thread.join().unwrap();
+    }
+
+    #[test]
+    fn wake_phase_preserves_resuming_while_try_suspend_in_flight() {
+        assert_eq!(next_wake_phase(IdlePhase::Hidden), (IdlePhase::Active, false));
+        assert_eq!(next_wake_phase(IdlePhase::Suspended), (IdlePhase::Active, false));
+        assert_eq!(next_wake_phase(IdlePhase::Suspending), (IdlePhase::Resuming, true));
+        // 连续两次唤醒时，若 TrySuspend 仍在途必须继续停在 Resuming，不可提前落回 Active
+        assert_eq!(next_wake_phase(IdlePhase::Resuming), (IdlePhase::Resuming, true));
     }
 }

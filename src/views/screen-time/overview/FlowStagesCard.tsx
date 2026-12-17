@@ -21,7 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { screenRecord } from '@/lib/ipc';
-import { assetUrl } from '@/lib/platform';
+import { srThumbUrl } from '@/lib/platform';
 import type {
   DayOverview,
   ScreenStage,
@@ -941,7 +941,7 @@ export function FlowStagesCard({
                   left: scrubLeftCss(scrubPctRef.current),
                 }}
               >
-                <img src={assetUrl(scrubPreview.frame.relPath)} alt="" className="st-sensitive" />
+                <img src={srThumbUrl(scrubPreview.frame.id, scrubPreview.frame.fileRev, scrubPreview.frame.relPath)} alt="" className="st-sensitive" />
                 <div className="st-scrub-thumb__meta">
                   <span className="cn-truncate st-sensitive">{scrubPreview.frame.appName}</span>
                   <span className="cn-numeric">{formatClock(scrubPreview.frame.tsMs)}</span>

@@ -197,7 +197,13 @@ fn idle_slot(slot: &str, model: Option<String>, provider: Option<String>, messag
 
 fn query_today_quality(app: &AppHandle) -> OcrDayQualityStats {
     let day_key = repo::today_day_key();
-    let threshold = f64::from(state(app).settings().screen_record.ocr_confidence_threshold);
+    let threshold = f64::from(
+        state(app)
+            .settings()
+            .screen_record
+            .ocr_confidence_threshold
+            .clamp(0.30, 0.95),
+    );
     state(app)
         .db
         .with(|c| repo::query_day_ocr_quality_stats(c, &day_key, threshold))

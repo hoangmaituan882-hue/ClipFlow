@@ -411,14 +411,14 @@ export function DriftyCalendarPage({
     })),
   });
 
-  // 搜索、项目筛选与顶部三态滤镜共同作用（日/周视图口径一致，P2-10）
+  // 项目筛选与顶部三态滤镜共同作用（日/周视图口径一致，P2-10）
   const filterOpts = useMemo(
     () => ({
       selectedProjectId: st.selectedProjectId,
-      searchQuery: st.searchQuery,
+      searchQuery: '',
       activeGroups,
     }),
-    [st.selectedProjectId, st.searchQuery, activeGroups],
+    [st.selectedProjectId, activeGroups],
   );
 
   const filteredSessions = useMemo(

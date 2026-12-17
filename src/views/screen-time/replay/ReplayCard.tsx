@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { screenRecord } from '@/lib/ipc';
-import { assetUrl } from '@/lib/platform';
+import { assetUrl, srThumbUrl } from '@/lib/platform';
 import type { SrFrameItem } from '@/lib/types';
 import { AutoHeight, Segmented } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
@@ -337,7 +337,7 @@ export function ReplayCard({
                   }}
                 >
                   <img
-                    src={assetUrl(frame.relPath)}
+                    src={srThumbUrl(frame.id, frame.fileRev, frame.relPath)}
                     alt=""
                     loading="lazy"
                     className="st-sensitive"

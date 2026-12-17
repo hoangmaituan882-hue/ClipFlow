@@ -94,18 +94,9 @@ export function OverviewDay({
 
   const visibleSessions = useMemo(() => {
     const list = data?.sessions ?? [];
-    const q = st.searchQuery.trim().toLowerCase();
-    return list.filter((s) => {
-      if (foldBrief && s.briefGlance) return false;
-      if (!q) return true;
-      return (
-        s.appName.toLowerCase().includes(q) ||
-        s.subwindowName.toLowerCase().includes(q) ||
-        (s.domain ?? '').toLowerCase().includes(q) ||
-        (s.projectName ?? '').toLowerCase().includes(q)
-      );
-    });
-  }, [data?.sessions, foldBrief, st.searchQuery]);
+    if (!foldBrief) return list;
+    return list.filter((s) => !s.briefGlance);
+  }, [data?.sessions, foldBrief]);
 
   const hasProjects = (data?.projects.length ?? 0) > 0;
   const effectiveRightTab = hasProjects ? rightTab : 'apps';

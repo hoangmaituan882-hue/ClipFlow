@@ -1,12 +1,18 @@
 /* ClipFlow 全站通用「视觉记忆召回（MemoryRecallStage）」样式表
-   4 拍视觉编排：模糊记忆海 → 强调色锁框 + 背景压暗 → GPU FLIP 空间聚拢 → 结论与原地行动栏
-   严格遵循：
-   - 仅动画 transform / opacity / filter，零布局重排动画
-   - 跟随全局深浅色（[data-theme]）与系统强调色（--cn-accent），同时支持灵动岛暗色玻璃（data-surface="dark"）
-   - 遵循 prefers-reduced-motion 与 .st-sensitive 防窥模糊 */
+   5 拍物理编排（1:1 复刻参考视频）：
+   Beat 0/1：流光状态行 & 真实缩略图向上胶片卷动 → 减速清晰落位
+   Beat 2：水平发光扫描光束从左向右扫过，逐列压暗背景 + 点亮强调色锁框与四角取景框 + 右上角悬浮毛玻璃计数胶囊
+   Beat 2.5：背景帧与取景框同步消融，命中卡原地悬空留白
+   Beat 3→4：GPU WAAPI FLIP 聚拢放大排成英雄行 + 结论标题与底部行动胶囊有机级联入场
+
+   性能铁律（animation-performance）：
+   - 全程仅动画 transform / opacity（及单层 .mrs-reel-track <= 6px blur），零 box-shadow / 布局属性动画
+   - 跟随 ClipFlow 全局深浅色（[data-theme]）与系统强调色（--cn-accent），兼容灵动岛暗色玻璃（data-surface="dark"）
+   - 完整响应 prefers-reduced-motion、[data-reduced-motion='true'] 与 .st-sensitive 防窥模糊 */
 
 .mrs-root {
   --mrs-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --mrs-reel-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --mrs-accent: var(--cn-accent, #007aff);
   --mrs-accent-soft: var(--cn-accent-subtle, rgba(0, 122, 255, 0.14));
   --mrs-ink: var(--cn-label, #1d1d1f);
@@ -18,6 +24,7 @@
   --mrs-line: rgba(29, 29, 31, 0.09);
   --mrs-good: #1f8a4c;
   --mrs-good-bg: rgba(31, 138, 76, 0.12);
+  --mrs-gap: 6px;
 
   position: relative;
   display: flex;
@@ -26,7 +33,12 @@
   color: var(--mrs-ink);
 }
 
-[data-theme='dark'] .mrs-root,
+.mrs-root[data-size='sm'] {
+  --mrs-gap: 5px;
+  gap: 8px;
+}
+
+:root[data-theme='dark'] .mrs-root:not([data-surface='light']),
 .mrs-root[data-surface='dark'] {
   --mrs-ink: #f5f5f7;
   --mrs-ink-2: rgba(245, 245, 247, 0.78);
@@ -39,7 +51,7 @@
   --mrs-good-bg: rgba(52, 199, 89, 0.16);
 }
 
-/* ── 阶段 1 & 2：海选记忆海矩阵（Blur → Crisp → Lock & Dim） ── */
+/* ── Beat 0：冷启动金属流光文字行（对齐视频 00:03.6 "Looking through 12,480 photos..."） ── */
 .mrs-scan-stage {
   position: relative;
   display: flex;
@@ -47,77 +59,110 @@
   gap: 8px;
 }
 
-.mrs-scan-status {
+.mrs-shimmer-line {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--mrs-ink-2);
+  min-height: 20px;
 }
 
-.mrs-scan-status__left {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
+.mrs-shimmer-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  background: linear-gradient(
+    105deg,
+    var(--mrs-ink-3) 0%,
+    var(--mrs-ink-3) 34%,
+    var(--mrs-ink) 50%,
+    var(--mrs-ink-3) 66%,
+    var(--mrs-ink-3) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: mrs-text-shimmer 1.45s linear infinite;
 }
 
-.mrs-scan-pulse {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--mrs-accent);
-  flex-shrink: 0;
-  animation: mrs-pulse 1.1s ease-in-out infinite;
-}
-
-@keyframes mrs-pulse {
-  0%,
-  100% {
-    opacity: 0.4;
-    transform: scale(0.85);
+@keyframes mrs-text-shimmer {
+  from {
+    background-position: 120% 0;
   }
-  50% {
-    opacity: 1;
-    transform: scale(1.2);
+  to {
+    background-position: -120% 0;
   }
 }
 
-.mrs-match-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 9px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  background: color-mix(in oklab, var(--mrs-accent) 18%, transparent);
-  color: var(--mrs-accent);
-  border: 0.5px solid color-mix(in oklab, var(--mrs-accent) 36%, transparent);
-  animation: mrs-pop-in 180ms var(--mrs-ease) both;
+/* ── Beat 1 & 2 & 2.5：视口裁剪框 + 向上卷动胶片轨 + 水平扫描光束 + 悬浮 HUD ── */
+.mrs-mosaic-viewport {
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  isolation: isolate;
 }
 
-.mrs-root[data-surface='dark'] .mrs-match-pill {
-  color: #ffffff;
-  background: color-mix(in oklab, var(--mrs-accent) 44%, rgba(16, 16, 20, 0.55));
+/* 锁定与消融阶段释放视口裁剪，避免边缘命中格 scale(1.035) 被裁切；光束自身保持圆角裁剪 */
+.mrs-mosaic-viewport.is-locking,
+.mrs-mosaic-viewport.is-clearing {
+  overflow: visible;
+}
+
+/* 卷动期间上下边缘柔和渐隐，落位后释放避免裁切命中框微光 */
+.mrs-mosaic-viewport.is-scanning,
+.mrs-mosaic-viewport.is-focusing {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 10%,
+    #000 90%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 10%,
+    #000 90%,
+    transparent 100%
+  );
+}
+
+.mrs-reel-track {
+  position: relative;
+  will-change: transform, filter;
+}
+
+/* 放在落位网格正上方的真实跨历史连续卷动胶片带，绝对定位绝不占布局高度 */
+.mrs-reel-belt {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + var(--mrs-gap));
+  display: flex;
+  flex-direction: column;
+  gap: var(--mrs-gap);
+  pointer-events: none;
+}
+
+.mrs-reel-row {
+  display: grid;
+  grid-template-columns: repeat(var(--mrs-cols, 6), minmax(0, 1fr));
+  gap: var(--mrs-gap);
+}
+
+/* 检索进行中实时发现的线索帧在卷动带掠过时轻点强调色边缘框 */
+.mrs-tile-clue-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1.5px solid color-mix(in oklab, var(--mrs-accent) 88%, #ffffff);
+  box-shadow: inset 0 0 10px color-mix(in oklab, var(--mrs-accent) 36%, transparent);
+  pointer-events: none;
 }
 
 .mrs-mosaic {
   display: grid;
   grid-template-columns: repeat(var(--mrs-cols, 6), minmax(0, 1fr));
-  gap: 6px;
-  transition: filter 240ms var(--mrs-ease), transform 240ms var(--mrs-ease);
-}
-
-.mrs-root[data-size='sm'] .mrs-mosaic {
-  gap: 5px;
-}
-
-.mrs-mosaic.is-scanning {
-  filter: blur(7px) saturate(1.1);
-  transform: scale(1.015);
+  gap: var(--mrs-gap);
 }
 
 .mrs-mosaic-tile {
@@ -129,11 +174,10 @@
   padding: 0;
   border: 0;
   display: block;
+  transform: translate3d(0, 0, 0) scale(1);
   transition:
-    opacity 220ms var(--mrs-ease),
-    transform 240ms var(--mrs-ease),
-    filter 220ms var(--mrs-ease),
-    box-shadow 220ms var(--mrs-ease);
+    opacity 200ms var(--mrs-ease),
+    transform 220ms var(--mrs-ease);
 }
 
 .mrs-mosaic-tile img {
@@ -165,65 +209,292 @@
   }
 }
 
-/* Beat 2：非命中项降亮压暗，命中项亮起强调色锁框并轻微浮起 */
+/* 非命中格的纯合成层压暗遮罩（替代每格独立 filter 动画，零额外滤镜开销） */
+.mrs-mosaic-tile__veil {
+  position: absolute;
+  inset: 0;
+  background: rgba(10, 12, 16, 0.64);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 210ms var(--mrs-ease);
+}
+
+/* ── Beat 2（locking）：随光束抵达所在列精确触发 ── */
 .mrs-mosaic.is-locking .mrs-mosaic-tile.is-ambient {
-  opacity: 0.24;
-  filter: saturate(0.25) brightness(0.75);
-  transform: scale(0.95);
+  opacity: 0.34;
+  transform: translate3d(0, 0, 0) scale(0.955);
+  transition-delay: var(--mrs-sweep-delay, 0ms);
+}
+
+.mrs-mosaic.is-locking .mrs-mosaic-tile.is-ambient .mrs-mosaic-tile__veil {
+  opacity: 1;
+  transition-delay: var(--mrs-sweep-delay, 0ms);
 }
 
 .mrs-mosaic.is-locking .mrs-mosaic-tile.is-matched {
-  z-index: 2;
-  transform: scale(1.045);
-  box-shadow:
-    0 0 0 2px var(--mrs-accent),
-    0 8px 20px rgba(0, 0, 0, 0.22);
-  transition-delay: var(--mrs-lock-delay, 0ms);
+  z-index: 3;
+  transform: translate3d(0, 0, 0) scale(1.035);
+  transition-delay: var(--mrs-sweep-delay, 0ms);
 }
 
-.mrs-mosaic-tile__ring {
+/* 命中格强调色锁框（静态预绘，仅动画 opacity，绝不动画 box-shadow） */
+.mrs-mosaic-tile__lock {
   position: absolute;
   inset: 0;
-  border-radius: 8px;
-  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.55);
+  border-radius: inherit;
+  border: 2px solid var(--mrs-accent);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.42),
+    inset 0 0 12px color-mix(in oklab, var(--mrs-accent) 34%, transparent);
   pointer-events: none;
   opacity: 0;
   transition: opacity 180ms var(--mrs-ease);
-  transition-delay: var(--mrs-lock-delay, 0ms);
 }
 
-.mrs-mosaic.is-locking .mrs-mosaic-tile.is-matched .mrs-mosaic-tile__ring {
+.mrs-mosaic.is-locking .mrs-mosaic-tile.is-matched .mrs-mosaic-tile__lock {
   opacity: 1;
+  transition-delay: var(--mrs-sweep-delay, 0ms);
 }
 
-.mrs-mosaic-tile__badge {
+/* 四角白色取景框（┌ ┐ └ ┘，对齐视频 f_034 / f_038 主体锁定效果） */
+.mrs-reticle {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--mrs-accent);
-  color: #ffffff;
-  font-size: 10px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+  inset: 0;
+  margin: auto;
+  width: 40%;
+  max-width: 42px;
+  min-width: 22px;
+  aspect-ratio: 1 / 1;
+  pointer-events: none;
+  z-index: 4;
   opacity: 0;
-  transform: scale(0.7);
-  transition: opacity 160ms var(--mrs-ease), transform 200ms var(--mrs-ease);
-  transition-delay: var(--mrs-lock-delay, 0ms);
+  transform: scale(1.22);
+  filter: drop-shadow(0 1px 2.5px rgba(0, 0, 0, 0.52));
+  transition:
+    opacity 160ms var(--mrs-ease),
+    transform 210ms var(--mrs-ease);
 }
 
-.mrs-mosaic.is-locking .mrs-mosaic-tile.is-matched .mrs-mosaic-tile__badge {
+.mrs-reticle path {
+  stroke: rgba(255, 255, 255, 0.94);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mrs-mosaic.is-locking .mrs-mosaic-tile.is-matched .mrs-reticle {
   opacity: 1;
   transform: scale(1);
+  transition-delay: var(--mrs-sweep-delay, 0ms);
 }
 
-/* ── 阶段 3 & 4：结论标题 + 精选英雄排 + 原地操作栏 ── */
+/* ── Beat 2.5（clearing）：非命中背景格全部同步消融，仅留命中卡悬空在空白舞台上（对齐视频 f_044） ── */
+.mrs-mosaic.is-clearing .mrs-mosaic-tile.is-ambient {
+  opacity: 0;
+  transform: translate3d(0, 0, 0) scale(0.88);
+  transition-duration: var(--mrs-clear-dur, 200ms);
+  transition-delay: 0ms;
+}
+
+.mrs-mosaic.is-clearing .mrs-mosaic-tile.is-ambient .mrs-mosaic-tile__veil {
+  opacity: 1;
+  transition-delay: 0ms;
+}
+
+.mrs-mosaic.is-clearing .mrs-mosaic-tile.is-matched {
+  z-index: 3;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition-duration: 180ms;
+  transition-delay: 0ms;
+}
+
+.mrs-mosaic.is-clearing .mrs-mosaic-tile.is-matched .mrs-mosaic-tile__lock {
+  opacity: 0;
+  transition-duration: 150ms;
+  transition-delay: 0ms;
+}
+
+.mrs-mosaic.is-clearing .mrs-mosaic-tile.is-matched .mrs-reticle {
+  opacity: 0;
+  transform: scale(0.92);
+  transition-duration: 140ms;
+  transition-delay: 0ms;
+}
+
+/* ── 水平发光扫描光束（右沿即光束核心线，translateX(-100% → 0%) 精准走完 0% → 100% 宽度） ── */
+.mrs-scan-beam {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  overflow: hidden;
+  border-radius: 10px;
+}
+
+.mrs-scan-beam__sweep {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  will-change: transform, opacity;
+  background: linear-gradient(
+    to right,
+    transparent calc(100% - 72px),
+    color-mix(in oklab, var(--mrs-accent) 14%, transparent) calc(100% - 30px),
+    color-mix(in oklab, var(--mrs-accent) 42%, rgba(255, 255, 255, 0.5)) calc(100% - 12px),
+    rgba(255, 255, 255, 0.95) calc(100% - 10px),
+    rgba(255, 255, 255, 0.95) calc(100% - 8.5px),
+    color-mix(in oklab, var(--mrs-accent) 26%, rgba(255, 255, 255, 0.35)) calc(100% - 5px),
+    transparent 100%
+  );
+  animation: mrs-beam-sweep var(--mrs-sweep-dur, 580ms) linear forwards;
+}
+
+@keyframes mrs-beam-sweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-98%, 0, 0);
+  }
+  7% {
+    opacity: 1;
+  }
+  91% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(6%, 0, 0);
+  }
+}
+
+/* ── 左上角真实历史时间片游标胶囊（仅在滚动检索期呈现，随分片推进展示当前回溯日期/时段） ── */
+.mrs-time-hud {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 6;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  max-width: 52%;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(16, 18, 22, 0.72);
+  color: rgba(245, 245, 247, 0.9);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.26);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: -0.005em;
+  animation: mrs-pop-in 180ms var(--mrs-ease) both;
+}
+
+.mrs-root[data-size='sm'] .mrs-time-hud {
+  top: 5px;
+  left: 5px;
+  height: 21px;
+  padding: 0 7px;
+  font-size: 10px;
+}
+
+.mrs-time-hud__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: color-mix(in oklab, var(--mrs-accent) 78%, #ffffff);
+  animation: mrs-dot-pulse 1.1s ease-in-out infinite;
+}
+
+.mrs-time-hud__txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes mrs-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+/* ── 右上角悬浮毛玻璃计数胶囊（对齐视频 f_034 / f_038） ── */
+.mrs-float-hud {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 6;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(16, 18, 22, 0.72);
+  color: rgba(245, 245, 247, 0.92);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  animation: mrs-pop-in 180ms var(--mrs-ease) both;
+  transition: opacity 150ms var(--mrs-ease), transform 150ms var(--mrs-ease);
+}
+
+.mrs-root[data-size='sm'] .mrs-float-hud {
+  top: 5px;
+  right: 5px;
+  height: 21px;
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+
+.mrs-float-hud__icon {
+  flex-shrink: 0;
+  color: rgba(245, 245, 247, 0.75);
+  transition: color 160ms ease;
+}
+
+.mrs-float-hud.has-matches .mrs-float-hud__icon {
+  color: color-mix(in oklab, var(--mrs-accent) 76%, #ffffff);
+}
+
+.mrs-float-hud__txt {
+  display: inline-block;
+  animation: mrs-hud-tick 160ms var(--mrs-ease) both;
+}
+
+.mrs-float-hud.is-exiting {
+  opacity: 0;
+  transform: scale(0.94);
+}
+
+@keyframes mrs-hud-tick {
+  from {
+    opacity: 0.55;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ── Beat 3 & 4：结论标题 + 精选英雄排 + 级联原地操作栏 ── */
 .mrs-settled-head {
   display: flex;
   align-items: flex-start;
@@ -232,7 +503,7 @@
 }
 
 .mrs-settled-head.is-entering {
-  animation: mrs-rise-in 240ms var(--mrs-ease) 75ms both;
+  animation: mrs-rise-in 260ms var(--mrs-ease) 40ms both;
 }
 
 .mrs-settled-title {
@@ -245,7 +516,7 @@
 .mrs-settled-title strong {
   font-size: 14px;
   font-weight: 650;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.012em;
   line-height: 1.25;
   color: var(--mrs-ink);
 }
@@ -287,20 +558,37 @@
   }
 }
 
-/* 精选英雄排（FLIP 飞入的目标网格） */
+/* 精选英雄排（FLIP 飞入的目标网格，单/双卡限制最大单卡宽度避免拉伸变形） */
 .mrs-hero-row {
   display: grid;
   grid-template-columns: repeat(var(--mrs-hero-cols, 4), minmax(0, 1fr));
   gap: 8px;
 }
 
+.mrs-hero-row[data-count='1'] {
+  grid-template-columns: minmax(0, 290px);
+}
+
+.mrs-hero-row[data-count='2'] {
+  grid-template-columns: repeat(2, minmax(0, 240px));
+}
+
 .mrs-root[data-size='sm'] .mrs-hero-row {
   gap: 6px;
 }
 
+.mrs-root[data-size='sm'] .mrs-hero-row[data-count='1'] {
+  grid-template-columns: minmax(0, 210px);
+}
+
+.mrs-root[data-size='sm'] .mrs-hero-row[data-count='2'] {
+  grid-template-columns: repeat(2, minmax(0, 168px));
+}
+
 .mrs-hero-card {
   position: relative;
-  border-radius: 10px;
+  z-index: var(--mrs-z, 1);
+  border-radius: 11px;
   overflow: hidden;
   background: var(--mrs-tile-bg);
   border: 0.5px solid var(--mrs-line);
@@ -309,7 +597,7 @@
   display: flex;
   flex-direction: column;
   will-change: transform;
-  transition: border-color 150ms ease, transform 150ms var(--mrs-ease), box-shadow 150ms ease;
+  transition: border-color 150ms ease, transform 160ms var(--mrs-ease);
 }
 
 .mrs-hero-card:active {
@@ -318,17 +606,22 @@
 
 @media (hover: hover) and (pointer: fine) {
   .mrs-hero-card:hover {
-    border-color: color-mix(in oklab, var(--mrs-accent) 52%, var(--mrs-line));
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.14);
+    z-index: 10;
+    transform: translateY(-2px);
+    border-color: color-mix(in oklab, var(--mrs-accent) 56%, var(--mrs-line));
   }
 }
 
 .mrs-hero-card__media {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 16 / 11;
   overflow: hidden;
   background: var(--mrs-tile-bg);
+}
+
+.mrs-root[data-size='sm'] .mrs-hero-card__media {
+  aspect-ratio: 16 / 10;
 }
 
 .mrs-hero-card__media img {
@@ -338,35 +631,55 @@
   display: block;
 }
 
+/* 干净通透的底部渐变遮罩字幕（含应用名、真实跨日时间与后端提取的真实命中线索） */
 .mrs-hero-card__cap {
   position: absolute;
-  left: 6px;
-  right: 6px;
-  bottom: 6px;
+  left: 0;
+  right: 0;
+  bottom: 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  padding: 3px 7px;
-  border-radius: 6px;
-  background: rgba(16, 16, 20, 0.72);
+  flex-direction: column;
+  gap: 2px;
+  padding: 20px 8px 6px;
+  background: linear-gradient(
+    to top,
+    rgba(10, 12, 16, 0.82) 0%,
+    rgba(10, 12, 16, 0.44) 62%,
+    transparent 100%
+  );
   color: #f5f5f7;
   font-size: 10.5px;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
-.mrs-hero-card__cap strong {
-  font-weight: 500;
+.mrs-hero-card__cap-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mrs-hero-card__cap-top strong {
+  font-weight: 550;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.mrs-hero-card__cap span {
+.mrs-hero-card__cap-top span {
   flex-shrink: 0;
-  opacity: 0.8;
+  opacity: 0.85;
+  font-size: 10px;
+}
+
+.mrs-hero-card__clue {
+  font-size: 9.5px;
+  line-height: 1.25;
+  color: rgba(245, 245, 247, 0.78);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mrs-hero-card__star {
@@ -383,7 +696,7 @@
   justify-content: center;
 }
 
-/* 底部原地行动条（对齐视频 00:08–00:13） */
+/* 底部原地行动条（对齐视频 f_050 → f_053 左→右有机级联入场） */
 .mrs-actions {
   display: flex;
   flex-wrap: wrap;
@@ -391,8 +704,19 @@
   gap: 6px;
 }
 
-.mrs-actions.is-entering {
-  animation: mrs-rise-in 220ms var(--mrs-ease) 125ms both;
+.mrs-actions.is-entering .mrs-act-btn {
+  animation: mrs-pill-in 220ms var(--mrs-ease) var(--mrs-act-delay, 190ms) both;
+}
+
+@keyframes mrs-pill-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
 }
 
 .mrs-act-btn {
@@ -529,18 +853,18 @@
 @keyframes mrs-rise-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translate3d(0, 8px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes mrs-pop-in {
   from {
     opacity: 0;
-    transform: scale(0.96);
+    transform: scale(0.95);
   }
   to {
     opacity: 1;
@@ -549,21 +873,75 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mrs-scan-pulse,
+  .mrs-shimmer-text,
+  .mrs-reel-track,
   .mrs-mosaic-tile__shimmer,
+  .mrs-scan-beam__sweep,
+  .mrs-time-hud,
+  .mrs-time-hud__dot,
+  .mrs-float-hud,
+  .mrs-float-hud__txt,
   .mrs-settled-head.is-entering,
-  .mrs-actions.is-entering,
-  .mrs-banner,
-  .mrs-match-pill {
-    animation: none;
+  .mrs-actions.is-entering .mrs-act-btn,
+  .mrs-banner {
+    animation: none !important;
   }
-  .mrs-mosaic,
+  .mrs-reel-belt {
+    display: none !important;
+  }
+  .mrs-shimmer-text {
+    color: var(--mrs-ink-2);
+    background: none;
+  }
+  .mrs-mosaic-viewport {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .mrs-reel-track,
   .mrs-mosaic-tile,
+  .mrs-reticle,
   .mrs-hero-card {
     transition: opacity 140ms ease;
     filter: none !important;
     transform: none !important;
   }
+}
+
+[data-reduced-motion='true'] .mrs-shimmer-text,
+[data-reduced-motion='true'] .mrs-reel-track,
+[data-reduced-motion='true'] .mrs-mosaic-tile__shimmer,
+[data-reduced-motion='true'] .mrs-scan-beam__sweep,
+[data-reduced-motion='true'] .mrs-time-hud,
+[data-reduced-motion='true'] .mrs-time-hud__dot,
+[data-reduced-motion='true'] .mrs-float-hud,
+[data-reduced-motion='true'] .mrs-float-hud__txt,
+[data-reduced-motion='true'] .mrs-settled-head.is-entering,
+[data-reduced-motion='true'] .mrs-actions.is-entering .mrs-act-btn,
+[data-reduced-motion='true'] .mrs-banner {
+  animation: none !important;
+}
+
+[data-reduced-motion='true'] .mrs-reel-belt {
+  display: none !important;
+}
+
+[data-reduced-motion='true'] .mrs-shimmer-text {
+  color: var(--mrs-ink-2);
+  background: none;
+}
+
+[data-reduced-motion='true'] .mrs-mosaic-viewport {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+[data-reduced-motion='true'] .mrs-reel-track,
+[data-reduced-motion='true'] .mrs-mosaic-tile,
+[data-reduced-motion='true'] .mrs-reticle,
+[data-reduced-motion='true'] .mrs-hero-card {
+  transition: opacity 140ms ease;
+  filter: none !important;
+  transform: none !important;
 }
 
 @media (forced-colors: active) {

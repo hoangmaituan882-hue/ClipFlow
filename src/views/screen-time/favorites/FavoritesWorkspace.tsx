@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { clipboard, screenRecord } from '@/lib/ipc';
-import { assetUrl } from '@/lib/platform';
+import { assetUrl, srThumbUrl } from '@/lib/platform';
 import type { SrFrameItem } from '@/lib/types';
 import { SearchField, Select } from '@/ui/controls';
 import { ContextMenu, type MenuItemSpec, notify } from '@/ui/overlays';
@@ -255,7 +255,7 @@ export function FavoritesWorkspace({
                       >
                         <div className="st-fav-card__thumb">
                           <img
-                            src={assetUrl(frame.relPath)}
+                            src={srThumbUrl(frame.id, frame.fileRev, frame.relPath)}
                             alt=""
                             loading="lazy"
                             decoding="async"

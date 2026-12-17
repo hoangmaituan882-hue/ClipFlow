@@ -127,25 +127,34 @@ pub fn sync_runtime_flags(
         let mut guard = BRIDGE.lock();
         let st = guard.get_or_insert_with(BridgeState::default);
         if !island_sync_enabled {
-            st.last_payload = None;
+            let had_payload = st.last_payload.take().is_some();
             st.stable_scene.clear();
             st.pending_scene.clear();
             st.last_emitted_app.clear();
-            return;
+            if !had_payload {
+                return;
+            }
+            IslandScreenTimePayload {
+                scene: "away".into(),
+                privacy_blur,
+                capture_paused,
+                ..Default::default()
+            }
+        } else {
+            let mut p = st.last_payload.clone().unwrap_or_else(|| IslandScreenTimePayload {
+                scene: if st.stable_scene.is_empty() {
+                    "browse".into()
+                } else {
+                    st.stable_scene.clone()
+                },
+                ..Default::default()
+            });
+            p.privacy_blur = privacy_blur;
+            p.capture_paused = capture_paused;
+            p.trigger_drift_banner = false;
+            st.last_payload = Some(p.clone());
+            p
         }
-        let mut p = st.last_payload.clone().unwrap_or_else(|| IslandScreenTimePayload {
-            scene: if st.stable_scene.is_empty() {
-                "browse".into()
-            } else {
-                st.stable_scene.clone()
-            },
-            ..Default::default()
-        });
-        p.privacy_blur = privacy_blur;
-        p.capture_paused = capture_paused;
-        p.trigger_drift_banner = false;
-        st.last_payload = Some(p.clone());
-        p
     };
     let _ = app.emit_to(crate::island::WINDOW, events::SCREEN_RECORD_ISLAND, &payload);
 }

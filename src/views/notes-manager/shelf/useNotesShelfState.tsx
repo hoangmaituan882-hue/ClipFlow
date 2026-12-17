@@ -814,10 +814,10 @@ export function NotesShelfProvider({
     [t],
   );
 
-  // ── 全局快捷键（Ctrl+N 新建笔记、Ctrl+Shift+N 新建笔记本、Ctrl+O / Ctrl+K 命令面板、Ctrl+\ 切换侧栏） ──
+  // ── 便签工作台快捷键（Ctrl+N 新建笔记、Ctrl+Shift+N 新建笔记本、Ctrl+O 快速打开、Ctrl+\ 切换侧栏；Ctrl+K 交由全局聚合搜索） ──
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing) return;
       const mod = e.ctrlKey || e.metaKey;
       const target = e.target as HTMLElement | null;
       const inEditable =
@@ -827,7 +827,7 @@ export function NotesShelfProvider({
 
       if (mod && !e.altKey) {
         const k = e.key.toLowerCase();
-        if (k === 'o' || (k === 'k' && !inEditable)) {
+        if (k === 'o') {
           e.preventDefault();
           setCommandOpen((v) => !v);
           return;

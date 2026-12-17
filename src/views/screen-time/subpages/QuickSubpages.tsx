@@ -20,7 +20,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { screenRecord } from '@/lib/ipc';
-import { assetUrl } from '@/lib/platform';
+import { assetUrl, srThumbUrl } from '@/lib/platform';
 import type { AppCardSummary, ScreenStage } from '@/lib/types';
 import { Select } from '@/ui/controls';
 import { ContextMenu, type MenuItemSpec, notify } from '@/ui/overlays';
@@ -95,6 +95,8 @@ export function AppsWallTab({
               .then(() => {
                 void qc.invalidateQueries({ queryKey: ['sr-apps'] });
                 void qc.invalidateQueries({ queryKey: ['sr-day'] });
+                void qc.invalidateQueries({ queryKey: ['sr-sidebar'] });
+                void qc.invalidateQueries({ queryKey: ['sr-pulse-categories'] });
                 notify.success(isZh ? `已更新「${item.app.displayName}」分类` : `Updated ${item.app.displayName}`);
               })
               .catch(notify.error);
@@ -116,6 +118,8 @@ export function AppsWallTab({
             .updateApp({ appId: item.app.id, privacyMode: isTrackOnly ? 'capture' : 'track_only' })
             .then(() => {
               void qc.invalidateQueries({ queryKey: ['sr-apps'] });
+              void qc.invalidateQueries({ queryKey: ['sr-app-detail', item.app.id] });
+              void qc.invalidateQueries({ queryKey: ['sr-sidebar'] });
               notify.success(
                 isTrackOnly
                   ? isZh
@@ -175,7 +179,7 @@ export function AppsWallTab({
   }, [apps]);
 
   const filtered = useMemo(() => {
-    const q = (localQuery.trim() || st.searchQuery.trim()).toLowerCase();
+    const q = localQuery.trim().toLowerCase();
     const list = apps.filter((a) => {
       if (stageFilter !== 'all' && a.app.defaultStage !== stageFilter) return false;
       if (!q) return true;
@@ -201,7 +205,7 @@ export function AppsWallTab({
       if (gridSortMode === 'frames') return b.totalFrames - a.totalFrames || b.todayFrames - a.todayFrames;
       return b.todayMs - a.todayMs || b.monthMs - a.monthMs;
     });
-  }, [apps, localQuery, st.searchQuery, stageFilter, viewMode, listSortKey, listSortDir, gridSortMode]);
+  }, [apps, localQuery, stageFilter, viewMode, listSortKey, listSortDir, gridSortMode]);
 
   const nowMs = Date.now();
 
@@ -345,7 +349,7 @@ export function AppsWallTab({
           <ul className="st-apps-list-card">
             {filtered.map((item) => {
               const iconSrc = assetUrl(item.app.iconRelPath);
-              const thumbSrc = assetUrl(item.latestFrameRelPath);
+              const thumbSrc = srThumbUrl(item.latestFrameId, item.latestFrameRev, item.latestFrameRelPath);
               const framePct =
                 item.totalFrames > 0
                   ? Math.max(6, Math.min(100, Math.round((item.totalFrames / summary.maxFrames) * 100)))

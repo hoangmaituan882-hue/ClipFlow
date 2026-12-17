@@ -1214,6 +1214,34 @@ fn plan_day_segments_into(
         rows.collect::<Result<Vec<_>, _>>()?
     };
 
+    // 0. 清理存量极短（< 60s）且无截帧的未归纳缝隙碎片（例如两段 5 分钟截帧之间因去重产生的 20 秒 0 帧缝隙）
+    if matches!(table, SegmentTable::Main) {
+        let mut stale_sliver_ids: Vec<i64> = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT s.id
+                 FROM sr_segments s
+                 WHERE s.day_key = ?1
+                   AND s.status = 'pending'
+                   AND COALESCE(s.frame_count, 0) = 0
+                   AND (s.end_ms - s.start_ms) < 60000
+                   AND EXISTS (
+                       SELECT 1 FROM sr_segments o
+                       WHERE o.day_key = s.day_key
+                         AND o.id <> s.id
+                         AND (ABS(o.start_ms - s.end_ms) <= 5000 OR ABS(s.start_ms - o.end_ms) <= 5000)
+                   )",
+            )?;
+            let rows = stmt.query_map([day_key], |r| r.get::<_, i64>(0))?;
+            for r in rows {
+                stale_sliver_ids.push(r?);
+            }
+        }
+        for sid in stale_sliver_ids {
+            let _ = conn.execute("DELETE FROM sr_segments WHERE id = ?1", [sid]);
+        }
+    }
+
     let mut existing: Vec<(i64, i64)> = match table {
         SegmentTable::Main => {
             let mut stmt = conn.prepare(
@@ -1445,6 +1473,16 @@ fn plan_day_segments_into(
             continue;
         }
 
+        let win_span = win_end - win_start;
+        // 避免在两段已有分段之间生成 < 60s 的 0 帧缝隙碎片（如 18:18–18:18 · 1 分钟）
+        let is_adjacent_seam = covered.iter().any(|&(c_lo, c_hi)| {
+            (win_start - c_hi).abs() <= 5_000 || (c_lo - win_end).abs() <= 5_000
+        });
+        if is_adjacent_seam && win_span < 60_000 {
+            win_cursor = win_end;
+            continue;
+        }
+
         // 计算 [win_start, win_end) 内累计未覆盖活跃时长
         let mut active_ms: i64 = 0;
         for &(ua, ub) in &uncovered[u_idx..] {
@@ -1458,7 +1496,8 @@ fn plan_day_segments_into(
             }
         }
 
-        if active_ms >= 15_000 {
+        let min_active_ms = if is_adjacent_seam { 60_000 } else { 15_000 };
+        if active_ms >= min_active_ms {
             let (apps, titles, fc) = compute_window_activity(conn, win_start, win_end)?;
             if !apps.is_empty() || fc > 0 {
                 let apps_json = serde_json::to_string(&apps).unwrap_or_else(|_| "[]".into());
@@ -1641,7 +1680,7 @@ fn load_frames_by_ids(conn: &Connection, ids: &[i64]) -> AppResult<Vec<SrFrameIt
                 f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                 COALESCE(f.starred, 0), COALESCE(f.note, ''),
                 COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
-                COALESCE(f.ocr_status, 'legacy'), f.ocr_error
+                COALESCE(f.ocr_status, 'legacy'), f.ocr_error, COALESCE(f.file_rev, 1)
          FROM sr_frames f
          JOIN sr_apps a ON a.id = f.app_id
          LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -1679,6 +1718,7 @@ fn load_frames_by_ids(conn: &Connection, ids: &[i64]) -> AppResult<Vec<SrFrameIt
             ocr_upgraded_at: r.get::<_, Option<i64>>(22).unwrap_or(None),
             ocr_status: r.get::<_, String>(23).unwrap_or_else(|_| "legacy".into()),
             ocr_error: r.get::<_, Option<String>>(24).unwrap_or(None),
+            file_rev: r.get::<_, i64>(25).unwrap_or(1).max(1),
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -4341,6 +4381,7 @@ mod tests {
             ocr_upgraded_at: None,
             ocr_status: "done".into(),
             ocr_error: None,
+            file_rev: 1,
         };
         let frames = vec![
             mk_frame(101, 1000),
@@ -5338,5 +5379,85 @@ mod tests {
             evaluate_auto_daily_budget_update(Ok(AUTO_DAILY_FAILURE_BUDGET)),
             AutoBudgetUpdate::BudgetExhaustedDisableAuto
         );
+    }
+
+    #[test]
+    fn plan_day_segments_skips_short_zero_frame_seam_slivers() {
+        let db = crate::storage::Db::open_in_memory().unwrap();
+        let day_key = "2026-12-16";
+        let (day_start, _) = repo::local_day_bounds(day_key).unwrap();
+        let base = day_start + 18 * 3_600_000; // 18:00:00
+        let now = base + 30 * 60_000; // 18:30:00
+
+        db.with(|c| {
+            let app = repo::upsert_app(
+                c,
+                &repo::UpsertAppParams {
+                    exe_key: "code.exe",
+                    display_name: "VS Code",
+                    exe_path: None,
+                    icon_rel_path: None,
+                    dominant_color: None,
+                    default_stage: "flow",
+                },
+            )?;
+            // 连续 15 分钟前台会话（18:02 ~ 18:17）
+            repo::record_session_slice(
+                c,
+                &repo::SessionSliceInput {
+                    start_ms: base + 2 * 60_000,
+                    end_ms: base + 17 * 60_000,
+                    app_id: Some(app.id),
+                    title_id: None,
+                    stage: "flow",
+                    project_id: None,
+                    rule_id: None,
+                    source: "auto",
+                    manual_note: None,
+                    keystrokes_delta: 200,
+                },
+            )?;
+            // 两段 5 分钟截帧之间留出 35 秒无帧缝隙（18:02:00..18:07:00 与 18:07:35..18:12:35）
+            for ts in [base + 2 * 60_000, base + 4 * 60_000, base + 7 * 60_000 + 35_000, base + 10 * 60_000] {
+                let rel = format!("screen_record/2026-12-16/f_{ts}.webp");
+                repo::insert_frame(
+                    c,
+                    &repo::InsertFrameParams {
+                        ts_ms: ts,
+                        session_id: None,
+                        app_id: app.id,
+                        title_id: None,
+                        rel_path: &rel,
+                        width: 1920,
+                        height: 1080,
+                        bytes: 80_000,
+                        dhash_hex: "aa",
+                        ocr_text: "code",
+                        ocr_blocks_json: None,
+                        redactions_json: None,
+                        kpm: 20,
+                        fts_extra: "VS Code",
+                    },
+                )?;
+            }
+
+            plan_day_segments_into(c, day_key, now, 300_000, 20_000, SegmentTable::Main)?;
+            let mut stmt = c.prepare(
+                "SELECT start_ms, end_ms, frame_count FROM sr_segments WHERE day_key = ?1 ORDER BY start_ms ASC",
+            )?;
+            let segs: Vec<(i64, i64, i64)> = stmt
+                .query_map([day_key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for &(s, e, fc) in &segs {
+                assert!(
+                    !(fc == 0 && (e - s) < 60_000),
+                    "must not emit <60s 0-frame seam sliver: span={}ms",
+                    e - s
+                );
+            }
+            assert_eq!(segs.len(), 3, "expected 2 frame segments + 1 full trailing session segment, got {:?}", segs);
+            Ok(())
+        })
+        .unwrap();
     }
 }

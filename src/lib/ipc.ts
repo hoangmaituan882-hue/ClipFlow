@@ -200,10 +200,10 @@ export const pin = {
 /** 自己画的右键菜单（贴图用）：单独一个小窗口，菜单项交过去，选了哪项发 `popmenu-select` 回来 */
 export const popmenu = {
   open: (owner: string, items: PopItem[]) => call<void>('popmenu_open', { owner, items }),
-  items: () => call<{ owner: string; items: PopItem[] } | null>('popmenu_items'),
-  place: (width: number, height: number, margin: number) => call<void>('popmenu_place', { width, height, margin }),
-  pick: (id: string) => call<void>('popmenu_pick', { id }),
-  close: () => call<void>('popmenu_close'),
+  items: () => call<{ seq: number; owner: string; items: PopItem[] } | null>('popmenu_items'),
+  place: (width: number, height: number, margin: number, seq?: number) => call<void>('popmenu_place', { width, height, margin, seq }),
+  pick: (id: string, seq?: number) => call<void>('popmenu_pick', { id, seq }),
+  close: (seq?: number) => call<void>('popmenu_close', { seq }),
 };
 
 export const editor = {
@@ -733,6 +733,20 @@ export const screenRecord = {
       question,
       dayKey: dayKey ?? null,
     }),
+  askMemoryStream: (
+    params: { runId: string; question: string; dayKey?: string | null },
+    onEvent: (e: import('./types').RecallStreamEvent) => void,
+  ) => {
+    const channel = new Channel<import('./types').RecallStreamEvent>();
+    channel.onmessage = onEvent;
+    return call<void>('screen_record_ask_memory_stream', {
+      runId: params.runId,
+      question: params.question,
+      dayKey: params.dayKey ?? null,
+      onEvent: channel,
+    });
+  },
+  askMemoryCancel: (runId: string) => call<void>('screen_record_ask_memory_cancel', { runId }),
   islandState: () => call<import('./types').IslandScreenTimePayload | null>('screen_record_island_state'),
   islandRest: (minutes = 15) => call<number>('screen_record_island_rest', { minutes }),
   islandEndRest: () => call<void>('screen_record_island_end_rest'),
@@ -751,8 +765,20 @@ export const screenRecord = {
       migrateExisting,
     }),
   openFramesDir: () => call<void>('screen_record_open_frames_dir'),
-  clearCache: (kind: 'temp' | 'exports' | 'icons') =>
+  clearCache: (kind: 'temp' | 'exports' | 'icons' | 'thumbs') =>
     call<import('./types').ClearCacheResult>('screen_record_clear_cache', { kind }),
+  recompressLegacyPreview: (keepStarred = true) =>
+    call<import('./types').LegacyRecompressPreview>('screen_record_recompress_legacy_preview', {
+      keepStarred,
+    }),
+  recompressLegacyStatus: () =>
+    call<import('./types').LegacyRecompressStatus>('screen_record_recompress_legacy_status'),
+  recompressLegacyStart: (keepStarred = true) =>
+    call<import('./types').LegacyRecompressStatus>('screen_record_recompress_legacy_start', {
+      keepStarred,
+    }),
+  recompressLegacyCancel: () =>
+    call<import('./types').LegacyRecompressStatus>('screen_record_recompress_legacy_cancel'),
   toggleFrameStar: (frameId: number, starred: boolean) =>
     call<boolean>('screen_record_toggle_frame_star', { frameId, starred }),
   // ScreenMemo 底层动态分段与 AI 归纳

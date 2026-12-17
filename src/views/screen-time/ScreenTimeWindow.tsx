@@ -1,4 +1,4 @@
-// 「屏幕时间」独立工作台窗口（window label: `screen-time`，默认快捷键 Alt+Shift+T）。
+// 「屏幕时间」独立工作台窗口（window label: `screen-time`）。
 
 import './privacy.css';
 import './screen-time.css';
@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 
 import { useEvent } from '@/lib/events';
 import { useLiveInvalidation } from '@/lib/queries';
+import { GlobalSearchModal } from '@/ui/GlobalSearchModal';
 import { TitleBar } from '@/ui/TitleBar';
 
 import { ScreenTimeFrostedSidebar } from './ScreenTimeFrostedSidebar';
@@ -49,7 +50,7 @@ function ScreenTimeWindowInner() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (st.manualOpen || st.projectModalOpen) return;
+      if (st.manualOpen || st.projectModalOpen || st.onboardingOpen) return;
       if (document.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) return;
       const active = document.activeElement as HTMLElement | null;
       if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) {
@@ -60,7 +61,7 @@ function ScreenTimeWindowInner() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [st.manualOpen, st.projectModalOpen]);
+  }, [st.manualOpen, st.projectModalOpen, st.onboardingOpen]);
 
   return (
     <div
@@ -75,6 +76,7 @@ function ScreenTimeWindowInner() {
         <TitleBar />
         <ScreenTimeStage />
       </main>
+      <GlobalSearchModal privacyBlur={st.privacyBlur} />
     </div>
   );
 }

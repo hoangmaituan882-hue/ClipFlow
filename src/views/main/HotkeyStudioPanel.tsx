@@ -10,7 +10,6 @@ import {
   CheckCircle2,
   ClipboardList,
   Crop,
-  Hourglass,
   Languages,
   type LucideIcon,
   Pin,
@@ -65,7 +64,6 @@ const HOTKEY_GROUPS: { id: 'capture' | 'workflow' | 'notes'; items: ActionMeta[]
       { action: 'inputTranslate', icon: Languages, scene: 'translate' },
       { action: 'ai', icon: Sparkles, scene: 'ai' },
       { action: 'islandAsk', icon: Sparkles, scene: 'ai' },
-      { action: 'screenTime', icon: Hourglass, scene: 'notes' },
     ],
   },
   {

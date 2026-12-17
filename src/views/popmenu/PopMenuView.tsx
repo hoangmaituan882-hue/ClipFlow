@@ -48,7 +48,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { useEvent } from '@/lib/events';
 import { popmenu } from '@/lib/ipc';
@@ -121,30 +121,43 @@ export default function PopMenuView() {
   // 展开着的子菜单（"移动到分组"这种）：就地在下面展开，不另开一层
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const box = useRef<HTMLDivElement>(null);
+  const seqRef = useRef<number>(0);
+  const placedGenRef = useRef<number>(0);
 
-  useEffect(() => {
-    void popmenu.items().then((p) => {
-      if (!p) return;
-      setItems(p.items);
-      setGen((g) => g + 1);
-    });
-  }, []);
-  useEvent('popmenu-items', (p) => {
+  const adopt = useCallback((p: { seq: number; items: PopItem[] } | null) => {
+    if (!p || p.seq <= seqRef.current) return;
+    seqRef.current = p.seq;
     setItems(p.items);
     setActive(-1);
     setOpen(new Set());
     setGen((g) => g + 1);
-  });
+  }, []);
 
-  // 量好最终展开高度再让 Rust 摆到鼠标那里显示（展开时立即预留高度防裁切；收起时待 2g 折叠动画结束后再回缩窗口）
+  useEffect(() => {
+    void popmenu.items().then(adopt);
+  }, [adopt]);
+  useEvent('popmenu-items', adopt);
+  // 从 WebView2 隐藏挂起唤醒（SetIsVisible(false -> true)）时兜底同步一次最新菜单项；已通过 seq 去重不重复触发
+  useEffect(() => {
+    const onVisible = () => {
+      if (!document.hidden) void popmenu.items().then(adopt);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [adopt]);
+
+  // 量好最终展开高度再让 Rust 摆到鼠标那里显示（首次弹出立即定位；同一次菜单内收起子菜单时待 2g 折叠动画结束后再回缩窗口）
   const shrinkTimerRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     const el = box.current;
-    if (!el || !items.length) return;
+    if (!el || !items.length || gen === 0) return;
     if (shrinkTimerRef.current !== null) {
       window.clearTimeout(shrinkTimerRef.current);
       shrinkTimerRef.current = null;
     }
+    const seq = seqRef.current;
+    const isFreshOpen = placedGenRef.current !== gen;
+    placedGenRef.current = gen;
     let targetH = 12; // padding 6*2
     const calcHeight = (list: PopItem[], depth: number) => {
       for (const it of list) {
@@ -159,15 +172,15 @@ export default function PopMenuView() {
     calcHeight(items, 0);
     const w = el.offsetWidth;
     const curH = el.offsetHeight;
-    if (targetH >= curH) {
-      void popmenu.place(w + MARGIN * 2, targetH + MARGIN * 2, MARGIN);
+    if (isFreshOpen || targetH >= curH) {
+      void popmenu.place(w + MARGIN * 2, targetH + MARGIN * 2, MARGIN, seq);
     } else {
       const { config, playbackRate } = useMotionStore.getState();
       const waitMs = Math.round(((config.accordionDuration * 200) / 280 * config.accordionSpeed) / playbackRate) + 24;
       shrinkTimerRef.current = window.setTimeout(() => {
         shrinkTimerRef.current = null;
-        if (box.current) {
-          void popmenu.place(box.current.offsetWidth + MARGIN * 2, targetH + MARGIN * 2, MARGIN);
+        if (box.current && seqRef.current === seq) {
+          void popmenu.place(box.current.offsetWidth + MARGIN * 2, targetH + MARGIN * 2, MARGIN, seq);
         }
       }, waitMs);
     }
@@ -177,12 +190,12 @@ export default function PopMenuView() {
         shrinkTimerRef.current = null;
       }
     };
-  }, [items, open]);
+  }, [items, open, gen]);
 
-  // 点别处：窗口失焦就收起
+  // 点别处：窗口失焦就收起（带上当时展示的 seq，避免旧菜单异步失焦误关快速二次右键的新菜单）
   useEffect(() => {
     const unlisten = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (!focused) void popmenu.close();
+      if (!focused && seqRef.current > 0) void popmenu.close(seqRef.current);
     });
     return () => void unlisten.then((fn) => fn());
   }, []);
@@ -207,14 +220,14 @@ export default function PopMenuView() {
   const choose = (it: PopItem) => {
     if (it.kind !== 'item' || it.disabled) return;
     if (it.submenu) toggle(it.id);
-    else void popmenu.pick(it.id);
+    else void popmenu.pick(it.id, seqRef.current || undefined);
   };
 
   const pickable = rows.map((r, i) => (r.it.kind === 'item' && !r.it.disabled ? i : -1)).filter((i) => i >= 0);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const cur = rows[active]?.it;
-      if (e.key === 'Escape') void popmenu.close();
+      if (e.key === 'Escape') void popmenu.close(seqRef.current || undefined);
       else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         const at = pickable.indexOf(active);
@@ -245,7 +258,7 @@ export default function PopMenuView() {
                   title={b.label}
                   aria-label={b.label}
                   aria-pressed={b.on}
-                  onClick={() => void popmenu.pick(b.id)}
+                  onClick={() => void popmenu.pick(b.id, seqRef.current || undefined)}
                 >
                   {b.text ?? <I size={16} strokeWidth={1.6} />}
                 </button>

@@ -170,7 +170,6 @@ pub fn register_all(app: &AppHandle) -> Vec<HotkeyStatus> {
         (HotkeyAction::NotesToggleDeck, hk.notes_toggle_deck),
         (HotkeyAction::NotesOpenLast, hk.notes_open_last),
         (HotkeyAction::IslandAsk, hk.island_ask),
-        (HotkeyAction::ScreenTime, hk.screen_time),
     ];
     for (action, accel) in wanted {
         let accel = accel.trim().to_string();

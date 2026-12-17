@@ -8,12 +8,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::error::{AppError, AppResult};
 use crate::state::state;
+use crate::storage::screen_record as repo;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PulseCategoryDef {
@@ -275,6 +277,7 @@ pub fn validate_categories(file: &PulseCategoriesFile) -> AppResult<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn load_or_init_from_dir(data_dir: &Path) -> AppResult<PulseCategoriesDocument> {
     let path = categories_file_path(data_dir);
     if !path.exists() {
@@ -328,9 +331,125 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
     Ok(())
 }
 
+/// 统一分类单一真源投影（冲突 5 收口）：
+/// 直接从屏幕时间主库 `sr_rules`（按优先级）+ `sr_apps.default_stage` 投影出系统多轨分类表，
+/// 与总览 / 日历 / 明细 / 应用共享完全一致的 4 档分期（深度 / 工作 / 浏览 / 娱乐），消除两套分类规则并存。
+pub fn build_unified_categories_from_db(conn: &Connection) -> AppResult<PulseCategoriesFile> {
+    let categories = vec![
+        PulseCategoryDef {
+            id: "flow".into(),
+            name: "深度".into(),
+            parent_id: None,
+            color: Some("#2563eb".into()),
+        },
+        PulseCategoryDef {
+            id: "create".into(),
+            name: "工作".into(),
+            parent_id: None,
+            color: Some("#30d158".into()),
+        },
+        PulseCategoryDef {
+            id: "browse".into(),
+            name: "浏览".into(),
+            parent_id: None,
+            color: Some("#0a84ff".into()),
+        },
+        PulseCategoryDef {
+            id: "distract".into(),
+            name: "娱乐".into(),
+            parent_id: None,
+            color: Some("#ff9f0a".into()),
+        },
+    ];
+
+    let apps: Vec<(i64, String, String)> = {
+        let mut stmt = conn.prepare("SELECT id, exe_key, default_stage FROM sr_apps")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let rules_db = repo::list_rules(conn)?;
+    let app_exe_by_id: HashMap<i64, String> = apps
+        .iter()
+        .map(|(id, exe, _)| (*id, exe.clone()))
+        .collect();
+
+    let mut rules: Vec<PulseCategoryRule> = Vec::new();
+    for r in &rules_db {
+        if !r.enabled {
+            continue;
+        }
+        let Some(stage) = r.target_stage.as_deref() else {
+            continue;
+        };
+        if !matches!(stage, "flow" | "create" | "browse" | "distract") {
+            continue;
+        }
+        let pat = r.pattern.trim();
+        if pat.is_empty() {
+            continue;
+        }
+        let scoped_exe = r.app_id.and_then(|aid| app_exe_by_id.get(&aid).cloned());
+        match r.match_kind.as_str() {
+            "domain" => rules.push(PulseCategoryRule {
+                exe: scoped_exe,
+                domain: Some(pat.to_string()),
+                title_contains: None,
+                category_id: stage.to_string(),
+            }),
+            "title" | "keyword" | "path" => rules.push(PulseCategoryRule {
+                exe: scoped_exe,
+                domain: None,
+                title_contains: Some(pat.to_string()),
+                category_id: stage.to_string(),
+            }),
+            "app" => rules.push(PulseCategoryRule {
+                exe: Some(pat.to_string()),
+                domain: None,
+                title_contains: None,
+                category_id: stage.to_string(),
+            }),
+            _ => {}
+        }
+    }
+
+    for (_, exe_key, default_stage) in &apps {
+        let stage = match default_stage.as_str() {
+            "flow" | "create" | "browse" | "distract" => default_stage.as_str(),
+            _ => "browse",
+        };
+        rules.push(PulseCategoryRule {
+            exe: Some(exe_key.clone()),
+            domain: None,
+            title_contains: None,
+            category_id: stage.to_string(),
+        });
+    }
+
+    Ok(PulseCategoriesFile {
+        version: 1,
+        categories,
+        rules,
+    })
+}
+
 pub fn get_categories(app: &AppHandle) -> AppResult<PulseCategoriesDocument> {
     let st = state(app);
-    load_or_init_from_dir(st.paths.root())
+    let data = st.db.with(|c| build_unified_categories_from_db(c))?;
+    let raw_json = serde_json::to_string_pretty(&data)
+        .map_err(|e| AppError::msg(format!("序列化统一分类规则失败：{e}")))?;
+    Ok(PulseCategoriesDocument {
+        path: categories_file_path(st.paths.root())
+            .to_string_lossy()
+            .into_owned(),
+        raw_json,
+        data,
+    })
 }
 
 pub fn save_categories(app: &AppHandle, raw_json: &str) -> AppResult<PulseCategoriesDocument> {
@@ -405,5 +524,49 @@ mod tests {
             }],
         };
         assert!(validate_categories(&bad).is_err());
+    }
+
+    #[test]
+    fn unified_categories_project_from_main_screen_time_rules_and_apps() {
+        let db = crate::storage::Db::open_in_memory().unwrap();
+        let file = db
+            .with(|c| {
+                let app = repo::upsert_app(
+                    c,
+                    &repo::UpsertAppParams {
+                        exe_key: "code.exe",
+                        display_name: "VS Code",
+                        exe_path: None,
+                        icon_rel_path: None,
+                        dominant_color: None,
+                        default_stage: "flow",
+                    },
+                )?;
+                repo::create_rule(
+                    c,
+                    &repo::UpsertRuleInput {
+                        match_kind: "domain".into(),
+                        pattern: "bilibili.com".into(),
+                        app_id: None,
+                        target_stage: Some("distract".into()),
+                        target_project_id: None,
+                        priority: Some(80),
+                        origin: Some("manual".into()),
+                    },
+                )?;
+                let _ = app;
+                build_unified_categories_from_db(c)
+            })
+            .unwrap();
+        assert!(validate_categories(&file).is_ok());
+        assert_eq!(file.categories.len(), 4);
+        assert!(file
+            .rules
+            .iter()
+            .any(|r| r.domain.as_deref() == Some("bilibili.com") && r.category_id == "distract"));
+        assert!(file
+            .rules
+            .iter()
+            .any(|r| r.exe.as_deref() == Some("code.exe") && r.category_id == "flow"));
     }
 }

@@ -20,7 +20,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { screenRecord } from '@/lib/ipc';
-import { assetUrl } from '@/lib/platform';
+import { assetUrl, srThumbUrl } from '@/lib/platform';
 import type {
   DynamicsSegmentRow,
   ScreenStage,
@@ -521,7 +521,7 @@ export function DayflowTimelineView({
             {activeFrame ? (
               <div className="st-df-insp__media">
                 <img
-                  src={assetUrl(activeFrame.relPath)}
+                  src={srThumbUrl(activeFrame.id, activeFrame.fileRev, activeFrame.relPath)}
                   alt=""
                   className="st-sensitive"
                   onClick={() => onOpenLightbox?.(activeBlock.frames, frameIdx)}

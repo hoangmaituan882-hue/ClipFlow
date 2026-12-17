@@ -32,6 +32,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
+# 真有损 WebP 编码（libwebp，BSD-3-Clause）：image 0.25 仅自带无损 WebP，屏幕记忆原图瘦身与 420px 缩略图使用有损 WebP
+webp = { version = "0.3", default-features = false }
 # 二维码识别（Windows 用；macOS 走系统的 Vision，认得的码更多）
 rqrr = { version = "0.10", default-features = false }
 # 识别出来的表格导出成 Excel 文件

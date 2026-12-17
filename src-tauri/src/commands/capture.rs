@@ -832,20 +832,21 @@ pub async fn popmenu_place(
     width: f64,
     height: f64,
     margin: Option<f64>,
+    seq: Option<u64>,
 ) -> AppResult<()> {
-    crate::popmenu::place(&app, width, height, margin.unwrap_or(0.0))
+    crate::popmenu::place(&app, width, height, margin.unwrap_or(0.0), seq)
 }
 
 /// 选了一项
 #[tauri::command]
-pub async fn popmenu_pick(app: AppHandle, id: String) -> AppResult<()> {
-    crate::popmenu::pick(&app, id);
+pub async fn popmenu_pick(app: AppHandle, id: String, seq: Option<u64>) -> AppResult<()> {
+    crate::popmenu::pick(&app, id, seq);
     Ok(())
 }
 
 /// 不选了（点别处、Esc）
 #[tauri::command]
-pub async fn popmenu_close(app: AppHandle) -> AppResult<()> {
-    crate::popmenu::close(&app);
+pub async fn popmenu_close(app: AppHandle, seq: Option<u64>) -> AppResult<()> {
+    crate::popmenu::close_if_seq(&app, seq);
     Ok(())
 }

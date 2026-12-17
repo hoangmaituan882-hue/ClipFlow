@@ -1,43 +1,32 @@
 // LUCI 风格「Life · 本机日常手记」页面：
 // - 衬线标题 × 无衬线数据排版对比 + 「由 AI / 本地引擎整理」来源徽章 + 悬浮「Life · 本机文件夹」纯文本浮窗
-// - 3 子标签：
-//   1. 时间线（Timeline）：每日编辑风叙事摘要 + 日程/重点胶囊 + LUCI 24 刻度橙灰活动条 + 右侧 Markdown 阅读/编辑抽屉
-//   2. 项目与主题（Projects & Topics）：跨日项目投入与关联应用档案
-//   3. 隐私与规则（Privacy & Rules）：LUCI 实景局部涂黑演示卡（直连 skipPrivateWindows / autoRedactSensitive）+ Memory.md 速编
+// - 专注每日编辑风手记时间线 + 日程/重点胶囊 + LUCI 24 刻度活动条 + 右侧 Markdown 阅读/编辑抽屉
+//   （项目档案已在侧栏项目与活动明细管理，隐私脱敏已统一归入主设置 → 屏幕时间）
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUpRight,
   Calendar,
-  Check,
   Edit3,
   Eye,
   FileText,
   FolderOpen,
-  KeyRound,
   Loader2,
-  Lock,
   RefreshCw,
   Save,
-  Shield,
-  SlidersHorizontal,
   Sparkles,
-  WifiOff,
   X,
 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { screenRecord } from '@/lib/ipc';
-import { useSettings, useSettingsStore } from '@/lib/settings';
 import type { LifeDayRow, LifeFileContent } from '@/lib/types';
 import { confirmDialog, notify } from '@/ui/overlays';
 
 import { formatClock, formatDuration, formatRelativeAgo, todayDayKey } from '../format';
 import { fmtSize } from '../storage/storageModel';
 import { useScreenTime } from '../useScreenTimeState';
-
-type LifeSubTab = 'timeline' | 'projects' | 'privacy';
 
 /** 跨页签卸载保活的未保存手记草稿表：切出 Life 页再切回时自动恢复，避免静默丢稿（Important 5）。 */
 const unsavedLifeDrafts = new Map<string, string>();
@@ -115,10 +104,7 @@ export function LifeWorkspace() {
   const isZh = i18n.language.startsWith('zh');
   const st = useScreenTime();
   const qc = useQueryClient();
-  const settings = useSettings();
-  const updateSettings = useSettingsStore((s) => s.update);
 
-  const [subTab, setSubTab] = useState<LifeSubTab>('timeline');
   const [folderOpen, setFolderOpen] = useState(false);
   const [generatingDay, setGeneratingDay] = useState<string | null>(null);
   const [activeFile, setActiveFile] = useState<LifeFileContent | null>(() => lastOpenLifeState?.file ?? null);
@@ -307,21 +293,6 @@ export function LifeWorkspace() {
     }
   };
 
-  const skipPrivate = settings?.screenRecord?.skipPrivateWindows ?? true;
-  const autoRedact = settings?.screenRecord?.autoRedactSensitive ?? true;
-
-  const togglePrivacyFlag = async (key: 'skipPrivateWindows' | 'autoRedactSensitive') => {
-    if (!settings) return;
-    const next = !settings.screenRecord[key];
-    try {
-      await updateSettings((d) => {
-        d.screenRecord[key] = next;
-      });
-    } catch (err) {
-      notify.error(err);
-    }
-  };
-
   const today = todayDayKey();
   const hasDrawer = activeFile !== null;
 
@@ -447,41 +418,8 @@ export function LifeWorkspace() {
           </div>
         </header>
 
-        {/* LUCI 细下划线二级导航 */}
-        <nav className="st-life-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'timeline'}
-            className={`st-life-tab${subTab === 'timeline' ? ' is-active' : ''}`}
-            onClick={() => setSubTab('timeline')}
-          >
-            {isZh ? '时间线' : 'Timeline'}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'projects'}
-            className={`st-life-tab${subTab === 'projects' ? ' is-active' : ''}`}
-            onClick={() => setSubTab('projects')}
-          >
-            <span>{isZh ? '项目与主题' : 'Projects & topics'}</span>
-            <span className="st-life-tab__cnt cn-numeric">{overview?.projects.length ?? 0}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'privacy'}
-            className={`st-life-tab${subTab === 'privacy' ? ' is-active' : ''}`}
-            onClick={() => setSubTab('privacy')}
-          >
-            {isZh ? '隐私与脱敏' : 'Privacy & rules'}
-          </button>
-        </nav>
-
-        {/* 分页 1：LUCI 每日手记时间线 */}
-        {subTab === 'timeline' && (
-          <section className="st-life-card">
+        {/* 每日手记时间线 */}
+        <section className="st-life-card">
             {isLoading && !overview ? (
               <div className="st-empty">
                 <span className="st-empty__sub">…</span>
@@ -613,213 +551,7 @@ export function LifeWorkspace() {
                 })}
               </div>
             )}
-          </section>
-        )}
-
-        {/* 分页 2：项目与主题（Projects & Topics） */}
-        {subTab === 'projects' && (
-          <section className="st-life-card" style={{ padding: 18 }}>
-            {(overview?.projects.length ?? 0) === 0 ? (
-              <div className="st-empty" style={{ padding: '32px 16px' }}>
-                <p className="st-empty__sub">
-                  {isZh
-                    ? '在左侧边栏新建项目并绑定应用/关键词后，这里会自动沉淀跨日项目档案'
-                    : 'Create projects in the sidebar to aggregate cross-day effort here'}
-                </p>
-                <button type="button" className="st-pill-btn" onClick={() => st.setProjectModalOpen(true)}>
-                  <span>{isZh ? '新建项目' : 'New Project'}</span>
-                </button>
-              </div>
-            ) : (
-              <div className="st-life-proj-grid">
-                {overview!.projects.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="st-life-proj-card"
-                    onClick={() => {
-                      st.setSelectedProjectId(p.id);
-                      st.navigate('activities');
-                    }}
-                  >
-                    <div className="st-life-proj-card__head">
-                      <span className="st-legend-dot" style={{ background: p.color, width: 9, height: 9 }} />
-                      <strong className="cn-truncate">{p.name}</strong>
-                      <span className="st-life-proj-card__grp">{p.groupName}</span>
-                      <ArrowUpRight size={13} style={{ marginLeft: 'auto', color: 'var(--st-ink-3)' }} />
-                    </div>
-                    <div className="st-life-proj-card__stats cn-numeric">
-                      <span>
-                        {isZh ? `投入 ${formatDuration(p.totalMs)}` : `${formatDuration(p.totalMs)} total`}
-                      </span>
-                      <span>·</span>
-                      <span>{isZh ? `活跃 ${p.daysCount} 天` : `${p.daysCount} active days`}</span>
-                      <span>·</span>
-                      <span>
-                        {isZh ? '最近' : 'Last'} {formatDayShort(p.lastDayKey, i18n.language)}
-                      </span>
-                    </div>
-                    {p.topApps.length > 0 && (
-                      <div className="st-life-proj-card__apps">
-                        {p.topApps.map((a) => (
-                          <span key={a} className="st-life-proj-app">
-                            {a}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* 分页 3：LUCI 可视化隐私脱敏演示 + Memory.md / 规则直达 */}
-        {subTab === 'privacy' && (
-          <div className="st-life-privacy-grid">
-            {/* 左：LUCI 实景 Billing 涂黑演示卡 + 真实开关 */}
-            <section className="st-life-card st-life-redact-card">
-              <div className="st-life-redact-preview">
-                <div className="st-life-redact-preview__bar">
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
-                    <Lock size={12} />
-                    <span>{isZh ? '账单与密钥画面示例' : 'Billing & Secret Preview'}</span>
-                  </span>
-                  <span className="cn-numeric" style={{ color: 'var(--st-ink-3)', fontSize: 11 }}>
-                    {isZh ? '落盘前本机实时脱敏' : 'Redacted before disk write'}
-                  </span>
-                </div>
-
-                <div className="st-life-redact-row">
-                  <span className="st-life-redact-lbl">{isZh ? '持卡人' : 'Name on card'}</span>
-                  <span className="st-life-redact-val">Maya Chen</span>
-                </div>
-                <div className="st-life-redact-row">
-                  <span className="st-life-redact-lbl">{isZh ? '银行卡号' : 'Card number'}</span>
-                  {autoRedact ? (
-                    <span className="st-life-blackout" style={{ width: 138 }} aria-label="Redacted" />
-                  ) : (
-                    <span className="st-life-redact-val cn-numeric">4242 •••• •••• 4242</span>
-                  )}
-                </div>
-                <div className="st-life-redact-row">
-                  <span className="st-life-redact-lbl">{isZh ? '有效期' : 'Expires'}</span>
-                  <span className="st-life-redact-val cn-numeric">08 / 28</span>
-                </div>
-                <div className="st-life-redact-row">
-                  <span className="st-life-redact-lbl">{isZh ? '密码 / API Key' : 'Password / Key'}</span>
-                  {autoRedact ? (
-                    <span className="st-life-blackout" style={{ width: 112 }} aria-label="Redacted" />
-                  ) : (
-                    <span className="st-life-redact-val cn-numeric">sk-live-••••••••</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="st-life-redact-toggles">
-                <button
-                  type="button"
-                  className="st-life-toggle-row"
-                  onClick={() => void togglePrivacyFlag('skipPrivateWindows')}
-                >
-                  <div className="st-life-toggle-row__info">
-                    <KeyRound size={14} style={{ color: 'var(--st-ink-2)' }} />
-                    <div>
-                      <strong>{isZh ? '隐私应用与无痕窗口不录制' : 'Skip privacy apps & incognito'}</strong>
-                      <span>
-                        {isZh
-                          ? '密码管理器、无痕浏览器与敏感页面自动跳过，不留任何帧'
-                          : 'Password managers and incognito windows are skipped cleanly'}
-                      </span>
-                    </div>
-                  </div>
-                  <span className={`st-life-check${skipPrivate ? ' is-on' : ''}`}>
-                    {skipPrivate && <Check size={12} strokeWidth={2.8} />}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  className="st-life-toggle-row"
-                  onClick={() => void togglePrivacyFlag('autoRedactSensitive')}
-                >
-                  <div className="st-life-toggle-row__info">
-                    <Shield size={14} style={{ color: 'var(--st-good)' }} />
-                    <div>
-                      <strong>{isZh ? '画面内敏感信息落盘前涂黑' : 'Sensitive info blacked out'}</strong>
-                      <span>
-                        {isZh
-                          ? '截屏写入磁盘前自动涂黑卡号、密码与 API Key，其余画面照常保留'
-                          : 'Cards, keys, and secrets are blacked out before saving frames'}
-                      </span>
-                    </div>
-                  </div>
-                  <span className={`st-life-check${autoRedact ? ' is-on' : ''}`}>
-                    {autoRedact && <Check size={12} strokeWidth={2.8} />}
-                  </span>
-                </button>
-
-                <div className="st-life-toggle-row is-static">
-                  <div className="st-life-toggle-row__info">
-                    <WifiOff size={14} style={{ color: 'var(--st-flow)' }} />
-                    <div>
-                      <strong>{isZh ? '断网照常记录、检索与手记归档' : 'Works with network unplugged'}</strong>
-                      <span>
-                        {isZh
-                          ? 'SQLite + FTS5 + 纯文本 Life 文件夹全存本机，外部 Agent 仅在提问时只读调用'
-                          : 'SQLite, FTS5, and Life Markdown stay 100% local on your machine'}
-                      </span>
-                    </div>
-                  </div>
-                  <span className="st-life-check is-on">
-                    <Check size={12} strokeWidth={2.8} />
-                  </span>
-                </div>
-              </div>
-            </section>
-
-            {/* 右：Memory.md & 分类规则引擎入口 */}
-            <section className="st-life-card" style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <strong style={{ fontSize: 15, color: 'var(--st-ink)' }}>
-                  {isZh ? '你的个人偏好与分类规则' : 'Memory.md & Rules'}
-                </strong>
-                <button
-                  type="button"
-                  className="st-pill-btn"
-                  onClick={() => st.setTab('rules')}
-                >
-                  <SlidersHorizontal size={12} />
-                  <span>{isZh ? '管理全部规则' : 'Open Rules'}</span>
-                </button>
-              </div>
-              <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.6, color: 'var(--st-ink-2)' }}>
-                {isZh
-                  ? 'Memory.md 与每日手记（daily/YYYY-MM-DD.md）同属本机纯文本文件。AI 归纳手记、灵动岛分心判定以及通过 MCP 接入的 Claude Code / Cursor 都会优先参考这里。'
-                  : 'Memory.md and daily/*.md live as plain local Markdown files read by both ClipFlow AI and external MCP agents.'}
-              </p>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="st-pill-btn st-pill-btn--primary"
-                  onClick={() => void openFile('Memory.md')}
-                >
-                  <FileText size={13} />
-                  <span>{isZh ? '阅读 / 编辑 Memory.md' : 'Edit Memory.md'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="st-pill-btn"
-                  onClick={() => void screenRecord.lifeOpenFolder().catch(notify.error)}
-                >
-                  <FolderOpen size={13} />
-                  <span>{isZh ? '打开 Life 本地目录' : 'Open Life Folder'}</span>
-                </button>
-              </div>
-            </section>
-          </div>
-        )}
+        </section>
       </div>
 
       {/* 右侧 Markdown 阅读 / 编辑抽屉 */}

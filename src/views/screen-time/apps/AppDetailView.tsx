@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { screenRecord } from '@/lib/ipc';
-import { assetUrl } from '@/lib/platform';
+import { assetUrl, srThumbUrl } from '@/lib/platform';
 import type { ScreenStage, SrFrameItem } from '@/lib/types';
 import { AnimatedValue, Collapsible, Select, Switch } from '@/ui/controls';
 import { confirmDialog, notify } from '@/ui/overlays';
@@ -127,8 +127,13 @@ export function AppDetailView({
   const handlePatchApp = async (patch: Parameters<typeof screenRecord.updateApp>[0]) => {
     try {
       await screenRecord.updateApp(patch);
-      await qc.invalidateQueries({ queryKey: ['sr-app-detail', appId] });
-      await qc.invalidateQueries({ queryKey: ['sr-apps'] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['sr-app-detail', appId] }),
+        qc.invalidateQueries({ queryKey: ['sr-apps'] }),
+        qc.invalidateQueries({ queryKey: ['sr-day'] }),
+        qc.invalidateQueries({ queryKey: ['sr-sidebar'] }),
+        qc.invalidateQueries({ queryKey: ['sr-pulse-categories'] }),
+      ]);
     } catch (err) {
       notify.error(err);
     }
@@ -147,7 +152,15 @@ export function AppDetailView({
     try {
       const removed = await screenRecord.deleteAppFrames(app.id);
       notify.success(isZh ? `已清理 ${removed} 帧截图` : `Deleted ${removed} frames`);
-      await qc.invalidateQueries({ queryKey: ['sr-app-detail', appId] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['sr-app-detail', appId] }),
+        qc.invalidateQueries({ queryKey: ['sr-apps'] }),
+        qc.invalidateQueries({ queryKey: ['sr-day'] }),
+        qc.invalidateQueries({ queryKey: ['sr-day-frames'] }),
+        qc.invalidateQueries({ queryKey: ['sr-sidebar'] }),
+        qc.invalidateQueries({ queryKey: ['sr-storage-overview'] }),
+        qc.invalidateQueries({ queryKey: ['sr-favorites'] }),
+      ]);
     } catch (err) {
       notify.error(err);
     }
@@ -338,7 +351,7 @@ export function AppDetailView({
                   }
                   options={[
                     { value: 'global', label: isZh ? '跟随全局' : 'Follow global' },
-                    { value: '0', label: isZh ? '不限制（保存原图）' : 'Unlimited (original)' },
+                    { value: '0', label: isZh ? '不限体积（按全局画质）' : 'No KB cap (global quality)' },
                     { value: '120', label: '120 KB' },
                     { value: '180', label: '180 KB' },
                     { value: '240', label: '240 KB' },
@@ -347,7 +360,7 @@ export function AppDetailView({
                   ]}
                 />
                 <span style={{ fontSize: 11, color: 'var(--st-ink-3)' }}>
-                  {isZh ? '限制每帧大小时自动调节质量并保存为 JPEG' : 'Caps size per frame using JPEG compression'}
+                  {isZh ? '限制单帧体积上限时自动调节有损 WebP 质量' : 'Caps size per frame using adaptive lossy WebP'}
                 </span>
               </div>
 
@@ -559,7 +572,7 @@ export function AppDetailView({
                     }}
                   >
                     <img
-                      src={assetUrl(preview.relPath)}
+                      src={srThumbUrl(preview.id, preview.fileRev, preview.relPath)}
                       alt=""
                       className="st-sensitive"
                       style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
@@ -664,7 +677,7 @@ export function AppDetailView({
                   }}
                 >
                   <img
-                    src={assetUrl(f.relPath)}
+                    src={srThumbUrl(f.id, f.fileRev, f.relPath)}
                     alt=""
                     loading="lazy"
                     className="st-sensitive"

@@ -142,7 +142,7 @@ export function ActivitiesWorkspace({
   );
 
   const sessions = useMemo(() => {
-    const q = (inlineQuery.trim() || st.searchQuery.trim()).toLowerCase();
+    const q = inlineQuery.trim().toLowerCase();
     return (data?.sessions ?? []).filter((s) => {
       if (st.selectedProjectId && s.projectId !== st.selectedProjectId) return false;
       if (onlyUnassigned && (s.projectId !== null || s.stage === 'away')) return false;
@@ -156,7 +156,7 @@ export function ActivitiesWorkspace({
         (s.projectName ?? '').toLowerCase().includes(q)
       );
     });
-  }, [data?.sessions, inlineQuery, st.searchQuery, st.selectedProjectId, onlyUnassigned]);
+  }, [data?.sessions, inlineQuery, st.selectedProjectId, onlyUnassigned]);
 
   // 顶部可视化分期占比条汇总
   const stageTotals = useMemo(() => {

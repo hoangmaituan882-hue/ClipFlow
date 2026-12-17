@@ -418,6 +418,11 @@ pub struct AppCardSummary {
     pub last_seen_ms: i64,
     /// 最近一帧截图相对路径（用于列表视图「最近画面」缩略图）
     pub latest_frame_rel_path: Option<String>,
+    /// 最近一帧截图 ID 与版本号（走 `srthumb:` 420px 缩略图协议）
+    #[serde(default)]
+    pub latest_frame_id: Option<i64>,
+    #[serde(default = "default_file_rev")]
+    pub latest_frame_rev: i64,
     pub active_days_30: i64,
     pub peak_window: Option<String>,
     /// 近 30 日每日活跃毫秒数（最旧 → 最新），用于 ScreenMemo 风格 30 日热力微条
@@ -1830,7 +1835,7 @@ pub fn reclassify_session(
 
 // ───────────────────────── 日 / 周 / 月 / 侧栏 / 应用墙查询 ─────────────────────────
 
-fn load_sessions_in_range(
+pub(crate) fn load_sessions_in_range(
     conn: &Connection,
     start_ms: i64,
     end_ms: i64,
@@ -3286,23 +3291,37 @@ fn query_apps_summary_filtered(
     let mut f_bytes: HashMap<i64, i64> = HashMap::new();
     let mut f_latest_ts: HashMap<i64, i64> = HashMap::new();
     let mut f_latest_path: HashMap<i64, String> = HashMap::new();
+    let mut f_latest_id: HashMap<i64, i64> = HashMap::new();
+    let mut f_latest_rev: HashMap<i64, i64> = HashMap::new();
     {
-        let mut record_frame_agg = |aid: i64, cnt: i64, bytes: i64, max_ts: i64, rel_path: Option<String>| {
-            if cnt <= 0 {
-                return;
-            }
-            f_total.insert(aid, cnt);
-            f_bytes.insert(aid, bytes);
-            f_latest_ts.insert(aid, max_ts);
-            if let Some(p) = rel_path {
-                if !p.is_empty() {
-                    f_latest_path.insert(aid, p);
+        let mut record_frame_agg =
+            |aid: i64,
+             cnt: i64,
+             bytes: i64,
+             max_ts: i64,
+             rel_path: Option<String>,
+             frame_id: Option<i64>,
+             file_rev: i64| {
+                if cnt <= 0 {
+                    return;
                 }
-            }
-        };
+                f_total.insert(aid, cnt);
+                f_bytes.insert(aid, bytes);
+                f_latest_ts.insert(aid, max_ts);
+                if let Some(p) = rel_path {
+                    if !p.is_empty() {
+                        f_latest_path.insert(aid, p);
+                    }
+                }
+                if let Some(fid) = frame_id {
+                    f_latest_id.insert(aid, fid);
+                    f_latest_rev.insert(aid, file_rev.max(1));
+                }
+            };
         if let Some(aid) = only_app_id {
             let mut stmt = conn.prepare(
-                "SELECT app_id, COUNT(*), COALESCE(SUM(bytes), 0), COALESCE(MAX(ts_ms), 0), rel_path
+                "SELECT app_id, COUNT(*), COALESCE(SUM(bytes), 0), COALESCE(MAX(ts_ms), 0),
+                        rel_path, id, COALESCE(file_rev, 1)
                  FROM sr_frames
                  WHERE app_id = ?1",
             )?;
@@ -3313,17 +3332,20 @@ fn query_apps_summary_filtered(
                     r.get::<_, i64>(2)?,
                     r.get::<_, i64>(3)?,
                     r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<i64>>(6)?.unwrap_or(1),
                 ))
             })?;
             for r in rows {
-                let (opt_aid, cnt, bytes, max_ts, rel_path) = r?;
+                let (opt_aid, cnt, bytes, max_ts, rel_path, frame_id, file_rev) = r?;
                 if let Some(a) = opt_aid {
-                    record_frame_agg(a, cnt, bytes, max_ts, rel_path);
+                    record_frame_agg(a, cnt, bytes, max_ts, rel_path, frame_id, file_rev);
                 }
             }
         } else {
             let mut stmt = conn.prepare(
-                "SELECT app_id, COUNT(*), COALESCE(SUM(bytes), 0), MAX(ts_ms), rel_path
+                "SELECT app_id, COUNT(*), COALESCE(SUM(bytes), 0), MAX(ts_ms),
+                        rel_path, id, COALESCE(file_rev, 1)
                  FROM sr_frames
                  GROUP BY app_id",
             )?;
@@ -3334,11 +3356,13 @@ fn query_apps_summary_filtered(
                     r.get::<_, i64>(2)?,
                     r.get::<_, i64>(3)?,
                     r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<i64>>(6)?.unwrap_or(1),
                 ))
             })?;
             for r in rows {
-                let (a, cnt, bytes, max_ts, rel_path) = r?;
-                record_frame_agg(a, cnt, bytes, max_ts, rel_path);
+                let (a, cnt, bytes, max_ts, rel_path, frame_id, file_rev) = r?;
+                record_frame_agg(a, cnt, bytes, max_ts, rel_path, frame_id, file_rev);
             }
         }
     }
@@ -3411,6 +3435,8 @@ fn query_apps_summary_filtered(
                 total_bytes: *f_bytes.get(&aid).unwrap_or(&0),
                 last_seen_ms,
                 latest_frame_rel_path: f_latest_path.remove(&aid),
+                latest_frame_id: f_latest_id.remove(&aid),
+                latest_frame_rev: f_latest_rev.remove(&aid).unwrap_or(1),
                 active_days_30,
                 peak_window,
                 sparkline_30d: spark,
@@ -3464,6 +3490,12 @@ pub struct SrFrameItem {
     pub ocr_status: String,
     #[serde(default)]
     pub ocr_error: Option<String>,
+    #[serde(default = "default_file_rev")]
+    pub file_rev: i64,
+}
+
+fn default_file_rev() -> i64 {
+    1
 }
 
 fn default_ocr_engine() -> String {
@@ -3908,7 +3940,7 @@ pub fn query_day_frames_page(
                 f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                 COALESCE(f.starred, 0), COALESCE(f.note, ''),
                 COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
-                COALESCE(f.ocr_status, 'legacy'), f.ocr_error
+                COALESCE(f.ocr_status, 'legacy'), f.ocr_error, COALESCE(f.file_rev, 1)
          FROM sr_frames f
          JOIN sr_apps a ON a.id = f.app_id
          LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -3969,6 +4001,7 @@ fn row_to_frame(r: &rusqlite::Row<'_>) -> rusqlite::Result<SrFrameItem> {
         ocr_upgraded_at: r.get::<_, Option<i64>>(22).unwrap_or(None),
         ocr_status: r.get::<_, String>(23).unwrap_or_else(|_| "legacy".into()),
         ocr_error: r.get::<_, Option<String>>(24).unwrap_or(None),
+        file_rev: r.get::<_, i64>(25).unwrap_or(1).max(1),
     })
 }
 
@@ -3981,7 +4014,7 @@ pub fn get_frame_by_id(conn: &Connection, frame_id: i64) -> AppResult<Option<SrF
                     f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                     COALESCE(f.starred, 0), COALESCE(f.note, ''),
                     COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
-                    COALESCE(f.ocr_status, 'legacy'), f.ocr_error
+                    COALESCE(f.ocr_status, 'legacy'), f.ocr_error, COALESCE(f.file_rev, 1)
              FROM sr_frames f
              JOIN sr_apps a ON a.id = f.app_id
              LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -4349,7 +4382,7 @@ fn search_frames_fts_bounds(
                     f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                     COALESCE(f.starred, 0), COALESCE(f.note, ''),
                     COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
-                    COALESCE(f.ocr_status, 'legacy'), f.ocr_error
+                    COALESCE(f.ocr_status, 'legacy'), f.ocr_error, COALESCE(f.file_rev, 1)
              FROM sr_frames_fts
              JOIN sr_frames f ON f.id = sr_frames_fts.rowid
              JOIN sr_apps a ON a.id = f.app_id
@@ -4382,7 +4415,7 @@ fn search_frames_fts_bounds(
                 f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                 COALESCE(f.starred, 0), COALESCE(f.note, ''),
                 COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
-                COALESCE(f.ocr_status, 'legacy'), f.ocr_error
+                COALESCE(f.ocr_status, 'legacy'), f.ocr_error, COALESCE(f.file_rev, 1)
          FROM sr_frames f
          JOIN sr_apps a ON a.id = f.app_id
          LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -4465,7 +4498,7 @@ pub fn list_frames_in_range_sampled(
                     f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                     COALESCE(f.starred, 0), COALESCE(f.note, ''),
                     COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
-                    COALESCE(f.ocr_status, 'legacy'), f.ocr_error
+                    COALESCE(f.ocr_status, 'legacy'), f.ocr_error, COALESCE(f.file_rev, 1)
              FROM sr_frames f
              JOIN sr_apps a ON a.id = f.app_id
              LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -4537,7 +4570,7 @@ fn list_frames_in_range_inner(
                 f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
                 COALESCE(f.starred, 0), COALESCE(f.note, ''),
                 COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
-                COALESCE(f.ocr_status, 'legacy'), f.ocr_error
+                COALESCE(f.ocr_status, 'legacy'), f.ocr_error, COALESCE(f.file_rev, 1)
          FROM sr_frames f
          JOIN sr_apps a ON a.id = f.app_id
          LEFT JOIN sr_title_dict t ON t.id = f.title_id
@@ -5140,53 +5173,103 @@ pub fn count_total_frames(conn: &Connection) -> i64 {
         .unwrap_or(0)
 }
 
-/// 采样近期多样化的背景截帧（排除已命中帧 ID），供视觉记忆召回海选矩阵展示真实本机画面。
-pub fn sample_ambient_frames(
+/// 按指定 ID 顺序批量拉取允许采集且 OCR 就绪的截帧（供跨历史分层采样与流式视觉召回共用）。
+pub(crate) fn fetch_frames_by_ids_capture_only(
     conn: &Connection,
-    exclude_ids: &[i64],
-    limit: usize,
+    ids: &[i64],
 ) -> AppResult<Vec<SrFrameItem>> {
-    let want = limit.clamp(1, 24);
-    let fetch_lim = ((want + exclude_ids.len()) * 3).clamp(18, 96) as i64;
-    let mut stmt = conn.prepare(
-        "SELECT f.id, f.ts_ms, f.session_id, f.app_id,
-                a.exe_key, a.display_name, a.icon_rel_path, a.dominant_color,
-                COALESCE(t.subwindow_name, ''), t.domain,
-                f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
-                COALESCE(f.starred, 0), COALESCE(f.note, ''),
-                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
-                COALESCE(f.ocr_status, 'legacy'), f.ocr_error
-         FROM sr_frames f
-         JOIN sr_apps a ON a.id = f.app_id
-         LEFT JOIN sr_title_dict t ON t.id = f.title_id
-         WHERE a.privacy_mode = 'capture'
-           AND COALESCE(f.ocr_status, 'legacy') IN ('done', 'legacy')
-         ORDER BY f.ts_ms DESC
-         LIMIT ?1",
-    )?;
-    let rows = stmt.query_map([fetch_lim], row_to_frame)?;
-    let mut pool = Vec::new();
-    for r in rows {
-        let item = r?;
-        if !exclude_ids.contains(&item.id) {
-            pool.push(item);
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut by_id = HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(200) {
+        let placeholders = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "SELECT f.id, f.ts_ms, f.session_id, f.app_id,
+                    a.exe_key, a.display_name, a.icon_rel_path, a.dominant_color,
+                    COALESCE(t.subwindow_name, ''), t.domain,
+                    f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
+                    COALESCE(f.starred, 0), COALESCE(f.note, ''),
+                    COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
+                    COALESCE(f.ocr_status, 'legacy'), f.ocr_error, COALESCE(f.file_rev, 1)
+             FROM sr_frames f
+             JOIN sr_apps a ON a.id = f.app_id
+             LEFT JOIN sr_title_dict t ON t.id = f.title_id
+             WHERE f.id IN ({placeholders})
+               AND a.privacy_mode = 'capture'
+               AND COALESCE(f.ocr_status, 'legacy') IN ('done', 'legacy')"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), row_to_frame)?;
+        for r in rows {
+            let item = r?;
+            by_id.insert(item.id, item);
         }
     }
-    if pool.len() <= want {
-        return Ok(pool);
-    }
-    let step = pool.len() as f64 / want as f64;
-    let mut out = Vec::with_capacity(want);
-    for i in 0..want {
-        let idx = ((i as f64) * step).floor() as usize;
-        if let Some(item) = pool.get(idx.min(pool.len() - 1)) {
-            out.push(item.clone());
+    let mut out = Vec::with_capacity(by_id.len());
+    for id in ids {
+        if let Some(item) = by_id.remove(id) {
+            out.push(item);
         }
     }
     Ok(out)
 }
 
-fn extract_recall_terms(question: &str) -> Vec<String> {
+/// 跨全量历史分层采样多样化的背景截帧（排除已命中帧 ID），
+/// 覆盖从最新到最早的不同日期/时段并主动错开相邻应用，供视觉记忆召回胶片卷动展示真实分布画面。
+pub fn sample_ambient_frames(
+    conn: &Connection,
+    exclude_ids: &[i64],
+    limit: usize,
+) -> AppResult<Vec<SrFrameItem>> {
+    let want = limit.clamp(1, 48);
+    let excl: std::collections::HashSet<i64> = exclude_ids.iter().copied().collect();
+    let mut stmt = conn.prepare(
+        "SELECT f.id, f.ts_ms, f.app_id
+         FROM sr_frames f
+         JOIN sr_apps a ON a.id = f.app_id
+         WHERE a.privacy_mode = 'capture'
+           AND COALESCE(f.ocr_status, 'legacy') IN ('done', 'legacy')
+         ORDER BY f.ts_ms DESC, f.id DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+    })?;
+    let mut pool: Vec<(i64, i64, i64)> = Vec::new();
+    for r in rows {
+        let row = r?;
+        if !excl.contains(&row.0) {
+            pool.push(row);
+        }
+    }
+    if pool.is_empty() {
+        return Ok(Vec::new());
+    }
+    let picked_ids: Vec<i64> = if pool.len() <= want {
+        pool.into_iter().map(|(id, _, _)| id).collect()
+    } else {
+        let mut picked = Vec::with_capacity(want);
+        let mut recent_apps: [Option<i64>; 2] = [None, None];
+        let total = pool.len();
+        for i in 0..want {
+            let lo = (i * total) / want;
+            let hi = (((i + 1) * total) / want).max(lo + 1).min(total);
+            let slice = &pool[lo..hi];
+            let chosen = slice
+                .iter()
+                .find(|(_, _, aid)| Some(*aid) != recent_apps[0] && Some(*aid) != recent_apps[1])
+                .or_else(|| slice.iter().find(|(_, _, aid)| Some(*aid) != recent_apps[0]))
+                .unwrap_or(&slice[0]);
+            picked.push(chosen.0);
+            recent_apps[1] = recent_apps[0];
+            recent_apps[0] = Some(chosen.2);
+        }
+        picked
+    };
+    fetch_frames_by_ids_capture_only(conn, &picked_ids)
+}
+
+pub(crate) fn extract_recall_terms(question: &str) -> Vec<String> {
     const STOP: &[&str] = &[
         "帮我", "找一下", "找找", "查找", "搜索", "看看", "一下", "那个", "这个", "什么", "哪里",
         "在哪", "今天", "昨天", "刚才", "刚刚", "上午", "下午", "晚上", "照片", "图片", "画面",
@@ -5351,7 +5434,7 @@ pub fn answer_memory_question(
     }
 
     let exclude_ids: Vec<i64> = frames.iter().map(|f| f.id).collect();
-    let ambient_frames = sample_ambient_frames(conn, &exclude_ids, 14).unwrap_or_default();
+    let ambient_frames = sample_ambient_frames(conn, &exclude_ids, 24).unwrap_or_default();
 
     let mut md = String::new();
     if frames.is_empty() && sessions.is_empty() {

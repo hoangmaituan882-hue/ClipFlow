@@ -66,10 +66,14 @@ pub struct ScreenRecordSettings {
     pub capture_interval_secs: u32,
     /// 画面去重灵敏度（`"off"` | `"loose"` | `"balanced"` | `"strict"`，默认 `"balanced"`）
     pub dedupe_sensitivity: String,
-    /// 是否限制每帧目标体积（关闭时按下方格式保存清晰原图，开启后自动质量二分压缩为 JPEG）
+    /// 是否限制每帧目标体积（关闭时按下方画质档位保存，开启后按单帧目标 KB 自动压缩）
     pub target_size_enabled: bool,
-    /// 原图保存格式（`"webp"` | `"jpeg"` | `"png"`，默认 `"webp"`）
+    /// 原图保存格式（`"webp"` | `"jpeg"` | `"png"`，默认 `"webp"`；无损档位生效）
     pub image_format: String,
+    /// 截图画质档位：`"compact"`（省空间，默认，1920px 有损 WebP q78）| `"high"`（高清，原分辨率有损 WebP q85）| `"lossless"`（无损原图）
+    pub image_quality_tier: String,
+    /// 空闲多久后自动在后台执行本地 OCR 与敏感脱敏（秒，0 = 关闭，默认 120；鼠标或键盘一旦活动立即暂停并释放内存）
+    pub idle_ocr_after_secs: u32,
     /// 打开窗口时若未在录制则自动开始录制
     pub auto_start_capture_on_open: bool,
     /// 全局每帧目标体积上限（KB，开启 target_size_enabled 时生效，默认 240）
@@ -174,6 +178,8 @@ impl Default for ScreenRecordSettings {
             dedupe_sensitivity: "balanced".into(),
             target_size_enabled: false,
             image_format: "webp".into(),
+            image_quality_tier: "compact".into(),
+            idle_ocr_after_secs: 120,
             auto_start_capture_on_open: false,
             target_kb: 240,
             storage_quota_mb: 500,
@@ -2016,9 +2022,24 @@ pub(crate) fn parse_settings_str(text: &str) -> Result<Settings, serde_json::Err
                     .and_then(Value::as_bool)
                     .unwrap_or(true)
         });
+    let legacy_clear_global_target_size = raw
+        .as_object()
+        .and_then(|root| root.get("screenRecord"))
+        .and_then(Value::as_object)
+        .is_some_and(|sr| {
+            !sr.contains_key("imageQualityTier")
+                && sr
+                    .get("targetSizeEnabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+        });
     let mut settings: Settings = serde_json::from_value(raw)?;
     if legacy_preserve_realtime {
         settings.screen_record.capture_ocr_mode = "realtime".into();
+    }
+    if legacy_clear_global_target_size {
+        // 旧版全局固定体积上限已由 3 档画质（compact/high/lossless）取代，迁移时解除其对新画质档位的静默覆盖
+        settings.screen_record.target_size_enabled = false;
     }
     Ok(settings)
 }
@@ -2419,6 +2440,15 @@ impl Settings {
         }
         let sr = &mut self.screen_record;
         sr.capture_interval_secs = sr.capture_interval_secs.clamp(1, 300);
+        let tier_norm = sr.image_quality_tier.trim().to_ascii_lowercase();
+        if matches!(tier_norm.as_str(), "compact" | "high" | "lossless") {
+            sr.image_quality_tier = tier_norm;
+        } else {
+            sr.image_quality_tier = "compact".into();
+        }
+        if sr.idle_ocr_after_secs != 0 {
+            sr.idle_ocr_after_secs = sr.idle_ocr_after_secs.clamp(30, 3600);
+        }
         sr.target_kb = sr.target_kb.min(2048);
         sr.storage_quota_mb = sr.storage_quota_mb.clamp(100, 10_000);
         if !matches!(sr.retention_days, 0 | 7 | 14 | 30 | 90) {
@@ -2433,10 +2463,16 @@ impl Settings {
         if !matches!(sr.event_window_mins, 5 | 15 | 30) {
             sr.event_window_mins = 5;
         }
-        if !matches!(
-            sr.ocr_upgrade_mode.trim().to_ascii_lowercase().as_str(),
+        sr.merge_max_span_secs = sr.merge_max_span_secs.clamp(600, 43_200);
+        sr.merge_max_gap_secs = sr.merge_max_gap_secs.clamp(60, 7_200);
+        sr.merge_max_events = sr.merge_max_events.clamp(1, 60);
+        let upgrade_norm = sr.ocr_upgrade_mode.trim().to_ascii_lowercase();
+        if matches!(
+            upgrade_norm.as_str(),
             "local_only" | "manual" | "smart_low_conf" | "background_slow"
         ) {
+            sr.ocr_upgrade_mode = upgrade_norm;
+        } else {
             sr.ocr_upgrade_mode = "local_only".into();
         }
         let capture_ocr_norm = sr.capture_ocr_mode.trim().to_ascii_lowercase();
@@ -2878,5 +2914,31 @@ mod tests {
         let no_sr = r#"{}"#;
         let parsed_no_sr = parse_settings_str(no_sr).unwrap().sanitized();
         assert_eq!(parsed_no_sr.screen_record.capture_ocr_mode, "deferred");
+    }
+
+    #[test]
+    fn screen_record_quality_tier_and_idle_ocr_sanitize_correctly() {
+        let def = Settings::default().sanitized();
+        assert_eq!(def.screen_record.image_quality_tier, "compact");
+        assert_eq!(def.screen_record.idle_ocr_after_secs, 120);
+
+        let custom = r#"{"screenRecord":{"imageQualityTier":"HIGH","idleOcrAfterSecs":60}}"#;
+        let parsed = parse_settings_str(custom).unwrap().sanitized();
+        assert_eq!(parsed.screen_record.image_quality_tier, "high");
+        assert_eq!(parsed.screen_record.idle_ocr_after_secs, 60);
+
+        let off_and_bad = r#"{"screenRecord":{"imageQualityTier":"ultra","idleOcrAfterSecs":0}}"#;
+        let parsed_bad = parse_settings_str(off_and_bad).unwrap().sanitized();
+        assert_eq!(parsed_bad.screen_record.image_quality_tier, "compact");
+        assert_eq!(parsed_bad.screen_record.idle_ocr_after_secs, 0);
+
+        // 旧版配置仅设 targetSizeEnabled=true 而缺失 imageQualityTier 时，迁移自动关闭以免静默覆盖三档画质
+        let legacy_target = r#"{"screenRecord":{"targetSizeEnabled":true,"ocrUpgradeMode":"SMART_LOW_CONF","mergeMaxSpanSecs":0,"mergeMaxGapSecs":0,"mergeMaxEvents":0}}"#;
+        let parsed_legacy = parse_settings_str(legacy_target).unwrap().sanitized();
+        assert!(!parsed_legacy.screen_record.target_size_enabled);
+        assert_eq!(parsed_legacy.screen_record.ocr_upgrade_mode, "smart_low_conf");
+        assert_eq!(parsed_legacy.screen_record.merge_max_span_secs, 600);
+        assert_eq!(parsed_legacy.screen_record.merge_max_gap_secs, 60);
+        assert_eq!(parsed_legacy.screen_record.merge_max_events, 1);
     }
 }

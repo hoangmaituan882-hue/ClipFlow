@@ -1,4 +1,4 @@
-//! 纯 Rust `256-bit dHash` 帧差去重与多格式（WebP 无损 / PNG / JPEG 目标体积二分）图像编码引擎。
+//! 纯 Rust `256-bit dHash` 帧差去重与多档位图像编码引擎（libwebp 真有损 WebP / 420px 缩略图 / 无损原图 / 目标体积二分）。
 //!
 //! 版权致谢：256-bit dHash 算法（17×16 灰度 Lanczos3 缩放 + 逐行相邻像素比较 + Hamming 距离去重）
 //! 移植自 ScreenMemoDesktop (https://github.com/woijfwefw/ScreenMemoDesktop, AGPL-3.0)。
@@ -195,7 +195,145 @@ impl FrameDeduper {
     }
 }
 
-/// 按设置编码截屏图像：
+/// 列表/时间轴统一缩略图最大宽度（像素）与有损 WebP 品质：单张约 8–15 KB，零常驻内存。
+pub const THUMB_MAX_WIDTH: u32 = 420;
+pub const THUMB_WEBP_QUALITY: f32 = 72.0;
+pub const COMPACT_MAX_WIDTH: u32 = 1920;
+pub const COMPACT_WEBP_QUALITY: f32 = 78.0;
+pub const HIGH_WEBP_QUALITY: f32 = 85.0;
+
+enum MaybeResized<'a> {
+    Borrowed(&'a RgbaImage),
+    Owned(RgbaImage),
+}
+
+impl<'a> MaybeResized<'a> {
+    fn as_img(&self) -> &RgbaImage {
+        match self {
+            Self::Borrowed(i) => i,
+            Self::Owned(i) => i,
+        }
+    }
+}
+
+/// 按最长边上限等比缩放（同时覆盖横屏与竖屏显示器，避免竖屏 1440×2560 漏缩）。
+fn downscale_if_wider(img: &RgbaImage, max_edge: Option<u32>) -> MaybeResized<'_> {
+    let Some(limit) = max_edge.filter(|&e| e > 0) else {
+        return MaybeResized::Borrowed(img);
+    };
+    let (w, h) = (img.width(), img.height());
+    let longest = w.max(h);
+    if longest <= limit || w == 0 || h == 0 {
+        return MaybeResized::Borrowed(img);
+    }
+    let scale = (limit as f64) / (longest as f64);
+    let (new_w, new_h) = if w >= h {
+        (limit, ((h as f64) * scale).round().max(1.0) as u32)
+    } else {
+        (((w as f64) * scale).round().max(1.0) as u32, limit)
+    };
+    let scaled = imageops::resize(img, new_w, new_h, FilterType::Triangle);
+    MaybeResized::Owned(scaled)
+}
+
+/// 真有损 WebP 编码（基于 `libwebp`）：同等文字清晰度下体积约为无损 WebP 的 1/20–1/30，
+/// 相比 JPEG 边缘文字更锐利、体积更小。
+pub fn encode_webp_lossy(
+    img: &RgbaImage,
+    quality: f32,
+    max_width: Option<u32>,
+) -> AppResult<Vec<u8>> {
+    if img.width() == 0 || img.height() == 0 {
+        return Err(AppError::msg("无法编码空尺寸图像"));
+    }
+    let prepared = downscale_if_wider(img, max_width);
+    let src = prepared.as_img();
+    let enc = webp::Encoder::from_rgba(src.as_raw(), src.width(), src.height());
+    let mem = enc.encode(quality.clamp(10.0, 100.0));
+    if mem.is_empty() {
+        return Err(AppError::msg("有损 WebP 编码输出为空"));
+    }
+    Ok(mem.to_vec())
+}
+
+/// 编码 420px 宽的轻量化时间轴缩略图（有损 WebP q72，单张约 8–15 KB）。
+pub fn encode_frame_thumbnail(img: &RgbaImage) -> AppResult<Vec<u8>> {
+    encode_webp_lossy(img, THUMB_WEBP_QUALITY, Some(THUMB_MAX_WIDTH))
+}
+
+/// 按目标体积 KB 二分搜索有损 WebP 品质（用于历史原图压缩与单应用自定义体积上限）。
+pub fn encode_webp_target_kb(
+    img: &RgbaImage,
+    target_kb: u32,
+    max_width: Option<u32>,
+) -> AppResult<Vec<u8>> {
+    if img.width() == 0 || img.height() == 0 {
+        return Err(AppError::msg("无法编码空尺寸图像"));
+    }
+    let prepared = downscale_if_wider(img, max_width.or(Some(COMPACT_MAX_WIDTH)));
+    let src = prepared.as_img();
+    if target_kb == 0 {
+        return encode_webp_lossy(src, COMPACT_WEBP_QUALITY, None);
+    }
+
+    let max_bytes = (target_kb as usize).saturating_mul(1024);
+    let mut lo: u8 = 28;
+    let mut hi: u8 = 88;
+    let mut best: Option<Vec<u8>> = None;
+
+    for _ in 0..5 {
+        let mid = lo + (hi - lo) / 2;
+        let bytes = encode_webp_lossy(src, f32::from(mid), None)?;
+        if bytes.len() <= max_bytes {
+            best = Some(bytes);
+            if mid >= hi {
+                break;
+            }
+            lo = mid.saturating_add(1);
+        } else {
+            if mid <= lo {
+                if best.is_none() {
+                    best = Some(bytes);
+                }
+                break;
+            }
+            hi = mid.saturating_sub(1);
+        }
+    }
+
+    match best {
+        Some(b) => Ok(b),
+        None => encode_webp_lossy(src, f32::from(lo), None),
+    }
+}
+
+/// 按 3 档画质策略编码截屏图像：
+/// - 若开启目标体积上限（含单应用自定义 KB），走有损 WebP 目标体积二分；
+/// - `"compact"`（省空间，默认）：最长宽 1920px + 有损 WebP q78（~60–130 KB/帧）；
+/// - `"high"`（高清）：原生分辨率 + 有损 WebP q85（~180–320 KB/帧）；
+/// - `"lossless"`（无损原图）：原生分辨率，按 `legacy_format`（默认无损 WebP）输出。
+pub fn encode_frame_by_tier(
+    img: &RgbaImage,
+    quality_tier: &str,
+    legacy_format: &str,
+    target_size_enabled: bool,
+    target_kb: u32,
+) -> AppResult<(Vec<u8>, &'static str)> {
+    if target_size_enabled && target_kb > 0 {
+        let bytes = encode_webp_target_kb(img, target_kb, Some(COMPACT_MAX_WIDTH))?;
+        return Ok((bytes, "webp"));
+    }
+    match quality_tier.trim().to_ascii_lowercase().as_str() {
+        "high" => Ok((encode_webp_lossy(img, HIGH_WEBP_QUALITY, None)?, "webp")),
+        "lossless" => encode_frame_image(img, legacy_format, false, 0),
+        _ => Ok((
+            encode_webp_lossy(img, COMPACT_WEBP_QUALITY, Some(COMPACT_MAX_WIDTH))?,
+            "webp",
+        )),
+    }
+}
+
+/// 按设置编码截屏图像（保留供无损档位与兼容测试调用）：
 /// - 开启目标体积（`target_size_enabled && target_kb > 0`）时走 JPEG 二分压到目标 KB；
 /// - 否则保留原生分辨率，按 `format`（`webp` 无损 / `png` 无损 / `jpeg` 86%）输出，返回 `(字节, 扩展名)`。
 pub fn encode_frame_image(
@@ -449,5 +587,77 @@ mod tests {
         );
         assert_ne!(h_fast, [0u8; 32]);
         assert!(fast_us < legacy_us, "zero-copy dHash should beat Lanczos3 on 4K");
+    }
+
+    #[test]
+    fn lossy_webp_tiers_and_thumbnail_drastically_reduce_size() {
+        // 构造接近真实桌面 UI + 渐变壁纸 + 代码行纹理的 2560×1440 测试画面
+        let mut img = RgbaImage::new(2560, 1440);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let in_window = x > 180 && x < 2380 && y > 100 && y < 1340;
+            let px = if in_window {
+                // 模拟编辑器浅色背景 + 代码行条纹 + 侧栏色块
+                if x < 460 {
+                    let stripe = if (y % 28) < 12 && x > 210 && x < 410 { 22 } else { 0 };
+                    Rgba([244 - stripe, 245 - stripe, 248 - stripe, 255])
+                } else {
+                    let line = if (y % 22) < 10 && ((x.wrapping_mul(7) ^ y.wrapping_mul(13)) % 5 != 0) {
+                        180u8
+                    } else {
+                        0u8
+                    };
+                    Rgba([252 - line / 2, 252 - line / 3, 254 - line / 4, 255])
+                }
+            } else {
+                // 桌面渐变壁纸
+                let r = ((x * 200) / 2560) as u8;
+                let g = ((y * 180) / 1440 + 40) as u8;
+                let b = (160u32.saturating_add((x ^ y) & 31)) as u8;
+                Rgba([r, g, b, 255])
+            };
+            *p = px;
+        }
+
+        let (lossless, ext_l) = encode_frame_by_tier(&img, "lossless", "webp", false, 0).unwrap();
+        let (high, ext_h) = encode_frame_by_tier(&img, "high", "webp", false, 0).unwrap();
+        let (compact, ext_c) = encode_frame_by_tier(&img, "compact", "webp", false, 0).unwrap();
+        let thumb = encode_frame_thumbnail(&img).unwrap();
+        let capped = encode_webp_target_kb(&img, 120, Some(COMPACT_MAX_WIDTH)).unwrap();
+
+        assert_eq!(ext_l, "webp");
+        assert_eq!(ext_h, "webp");
+        assert_eq!(ext_c, "webp");
+        assert_eq!(&compact[0..4], b"RIFF");
+        assert_eq!(&thumb[0..4], b"RIFF");
+
+        let decoded_compact = image::load_from_memory(&compact).unwrap();
+        assert_eq!(decoded_compact.width(), 1920);
+        assert_eq!(decoded_compact.height(), 1080);
+
+        let decoded_thumb = image::load_from_memory(&thumb).unwrap();
+        assert_eq!(decoded_thumb.width(), 420);
+        assert_eq!(decoded_thumb.height(), 236);
+
+        eprintln!(
+            "[WebP bench 2560x1440] lossless={}KB, high(q85)={}KB, compact(1920/q78)={}KB, thumb(420/q72)={}KB, capped(120KB)={}KB",
+            lossless.len() / 1024,
+            high.len() / 1024,
+            compact.len() / 1024,
+            thumb.len() / 1024,
+            capped.len() / 1024
+        );
+        assert!(compact.len() < lossless.len() / 2, "compact lossy WebP should be much smaller than lossless");
+        assert!(thumb.len() < compact.len(), "420px thumbnail should be smaller than compact frame");
+        assert!(capped.len() <= 130 * 1024, "target_kb binary search should converge near 120KB");
+    }
+
+    #[test]
+    fn compact_tier_downscales_portrait_by_longest_edge() {
+        let portrait = RgbaImage::from_pixel(1440, 2560, Rgba([40, 44, 52, 255]));
+        let (compact, ext) = encode_frame_by_tier(&portrait, "compact", "webp", false, 0).unwrap();
+        assert_eq!(ext, "webp");
+        let decoded = image::load_from_memory(&compact).unwrap();
+        assert_eq!(decoded.width(), 1080);
+        assert_eq!(decoded.height(), 1920);
     }
 }

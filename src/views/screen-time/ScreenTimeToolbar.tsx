@@ -11,6 +11,8 @@ import {
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { shortcutLabel } from '@/lib/platform';
+
 import { DatePickerPopover } from './DatePickerPopover';
 import { todayDayKey } from './format';
 import { ScreenTimeSegmented } from './ScreenTimeSegmented';
@@ -18,7 +20,6 @@ import {
   type AppsViewMode,
   type MomentsSubView,
   type ScreenTimePeriod,
-  type SettingsSubSection,
   type TimelineSubView,
   useScreenTime,
 } from './useScreenTimeState';
@@ -102,14 +103,6 @@ export function ScreenTimeToolbar({
     [isZh, t],
   );
 
-  const settingsOptions = useMemo<{ value: SettingsSubSection; label: string }[]>(
-    () => [
-      { value: 'recording', label: isZh ? '录制与隐私' : 'Recording' },
-      { value: 'ai', label: isZh ? 'AI 与识别' : 'AI & Recognition' },
-    ],
-    [isZh],
-  );
-
   const breadcrumb = useMemo<{ parent?: string; title: string }>(() => {
     switch (st.tab) {
       case 'apps':
@@ -131,22 +124,10 @@ export function ScreenTimeToolbar({
         return { title: t('screenTime.tabs.rules') };
       case 'storage':
         return { title: t('screenTime.tabs.storage') };
-      case 'settings':
-        return {
-          parent: t('screenTime.tabs.settings'),
-          title:
-            st.settingsSection === 'ai'
-              ? isZh
-                ? 'AI 与识别'
-                : 'AI & Recognition'
-              : isZh
-                ? '录制与隐私'
-                : 'Recording & Privacy',
-        };
       default:
         return { title: t('screenTime.title') };
     }
-  }, [inAppDetail, isZh, st.settingsSection, st.tab, t]);
+  }, [inAppDetail, isZh, st.tab, t]);
 
   const showOpenBtn = forceShowSidebarBtn || !st.sidebarOpen;
 
@@ -203,15 +184,6 @@ export function ScreenTimeToolbar({
               value={st.momentsView}
               onChange={st.setMomentsView}
               ariaLabel={t('screenTime.tabs.moments')}
-            />
-          )}
-
-          {st.tab === 'settings' && (
-            <ScreenTimeSegmented
-              options={settingsOptions}
-              value={st.settingsSection}
-              onChange={st.setSettingsSection}
-              ariaLabel={t('screenTime.tabs.settings')}
             />
           )}
         </div>
@@ -287,30 +259,24 @@ export function ScreenTimeToolbar({
               type="button"
               className="st-pill-btn"
               onClick={() => onOpenRecall('ask')}
-              data-tip={isZh ? '问记忆 / 瞬间搜画面 (Ctrl+K)' : 'Search & Ask Memory (Ctrl+K)'}
+              data-tip={isZh ? '本地线索检索历史截图（不联网）' : 'Search local screen memory (offline)'}
             >
               <Sparkles size={13} strokeWidth={1.6} style={{ color: 'var(--cn-accent)' }} />
               <span className="st-toolbar__label-hide">{isZh ? '问记忆' : 'Ask'}</span>
             </button>
           )}
 
-          <label className="st-search-box">
+          <button
+            type="button"
+            className="st-search-trigger"
+            onClick={() => window.dispatchEvent(new CustomEvent('clipflow:open-global-search'))}
+            data-tip={isZh ? `全软件搜索 (${shortcutLabel('Ctrl+K')})` : `Search ClipFlow (${shortcutLabel('Ctrl+K')})`}
+            aria-label={isZh ? '搜索全部' : 'Search all'}
+          >
             <Search size={13} strokeWidth={1.6} style={{ flex: 'none' }} />
-            <input
-              type="search"
-              value={st.searchQuery}
-              onChange={(e) => st.setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Enter' && onOpenRecall) {
-                  e.preventDefault();
-                  onOpenRecall('search', true);
-                }
-              }}
-              placeholder={t('screenTime.toolbar.searchPlaceholder')}
-              aria-label={t('screenTime.toolbar.searchPlaceholder')}
-            />
-          </label>
+            <span className="st-toolbar__label-hide">{isZh ? '搜索全部' : 'Search'}</span>
+            <kbd className="st-search-trigger__kbd">{shortcutLabel('Ctrl+K')}</kbd>
+          </button>
         </div>
       </div>
     </header>

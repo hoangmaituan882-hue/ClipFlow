@@ -3,8 +3,6 @@ import {
   AppWindow,
   ArrowLeft,
   Bot,
-  Camera,
-  CameraOff,
   ChevronDown,
   Clock,
   ExternalLink,
@@ -60,28 +58,24 @@ export function ScreenTimeFrostedSidebar({
   const st = useScreenTime();
   const settings = useSettings();
   const updateSettings = useSettingsStore((s) => s.update);
-  const captureEnabled = Boolean(settings?.screenRecord?.enabled && settings?.screenRecord?.captureEnabled);
+  const trackingEnabled = Boolean(settings?.screenRecord?.enabled);
+  const captureEnabled = trackingEnabled && Boolean(settings?.screenRecord?.captureEnabled);
   const isRecordingLive = captureEnabled && !st.capturePaused;
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
 
-  const toggleVisualCapture = async () => {
+  const handleDockCaptureToggle = async () => {
     if (!settings) return;
-    const next = !isRecordingLive;
+    if (captureEnabled) {
+      st.toggleCapturePaused();
+      return;
+    }
     try {
       await updateSettings((draft) => {
-        if (next) draft.screenRecord.enabled = true;
-        draft.screenRecord.captureEnabled = next;
+        draft.screenRecord.enabled = true;
+        draft.screenRecord.captureEnabled = true;
       });
-      await screenRecord.setPaused(!next);
-      notify.success(
-        next
-          ? isZh
-            ? '已开始自动截图（仅存本机）'
-            : 'Screen capture started (local only)'
-          : isZh
-            ? '已停止自动截图'
-            : 'Screen capture stopped',
-      );
+      await screenRecord.setPaused(false);
+      notify.success(isZh ? '已开启画面记录（仅存本机）' : 'Screen capture enabled (local only)');
     } catch (err) {
       notify.error(err);
     }
@@ -374,41 +368,31 @@ export function ScreenTimeFrostedSidebar({
         </button>
       </div>
 
-      {/* 底部录制状态坞 */}
+      {/* 底部录制状态坞：单一清晰的暂停/继续开关 + 防窥模糊 */}
       <div className="st-dock">
         <span className={`st-dock__dot${!isRecordingLive ? ' is-paused' : ''}`} />
         <div className="st-dock__info">
           <span className="st-dock__status">
             {isRecordingLive
               ? isZh
-                ? '正在录制'
+                ? '正在记录'
                 : 'Recording'
-              : isZh
-                ? '已暂停'
-                : 'Paused'}
+              : captureEnabled
+                ? isZh
+                  ? '已暂停'
+                  : 'Paused'
+                : trackingEnabled
+                  ? isZh
+                    ? '仅统计时长'
+                    : 'Usage Only'
+                  : isZh
+                    ? '已关闭'
+                    : 'Disabled'}
           </span>
           <span className="st-dock__app st-sensitive">
             {st.liveTick?.currentApp || summary?.currentApp || t('screenTime.toolbar.thisDevice')}
           </span>
         </div>
-        <button
-          type="button"
-          className="st-icon-btn"
-          data-active={isRecordingLive}
-          data-tip={
-            isRecordingLive
-              ? isZh
-                ? '自动截图：进行中（点击停止）'
-                : 'Screen capture: On'
-              : isZh
-                ? '自动截图：已停止（点击开始）'
-                : 'Screen capture: Off'
-          }
-          aria-label={isZh ? '开启或停止自动截图' : 'Toggle screen capture'}
-          onClick={() => void toggleVisualCapture()}
-        >
-          {isRecordingLive ? <Camera size={14} strokeWidth={1.7} /> : <CameraOff size={14} strokeWidth={1.7} />}
-        </button>
         <button
           type="button"
           className="st-icon-btn"
@@ -419,21 +403,32 @@ export function ScreenTimeFrostedSidebar({
         >
           {st.privacyBlur ? <EyeOff size={14} strokeWidth={1.7} /> : <Eye size={14} strokeWidth={1.7} />}
         </button>
-        {captureEnabled && (
-          <button
-            type="button"
-            className="st-icon-btn"
-            data-tip={
-              st.capturePaused ? t('screenTime.toolbar.resumeCapture') : t('screenTime.toolbar.pauseCapture')
-            }
-            aria-label={
-              st.capturePaused ? t('screenTime.toolbar.resumeCapture') : t('screenTime.toolbar.pauseCapture')
-            }
-            onClick={st.toggleCapturePaused}
-          >
-            {st.capturePaused ? <Play size={13} strokeWidth={1.8} /> : <Pause size={13} strokeWidth={1.8} />}
-          </button>
-        )}
+        <button
+          type="button"
+          className="st-icon-btn"
+          data-active={isRecordingLive}
+          data-tip={
+            !captureEnabled
+              ? isZh
+                ? '点击开启自动截屏'
+                : 'Enable automatic screen capture'
+              : st.capturePaused
+                ? t('screenTime.toolbar.resumeCapture')
+                : t('screenTime.toolbar.pauseCapture')
+          }
+          aria-label={
+            !captureEnabled
+              ? isZh
+                ? '开启自动截屏'
+                : 'Enable screen capture'
+              : st.capturePaused
+                ? t('screenTime.toolbar.resumeCapture')
+                : t('screenTime.toolbar.pauseCapture')
+          }
+          onClick={() => void handleDockCaptureToggle()}
+        >
+          {isRecordingLive ? <Pause size={13} strokeWidth={1.8} /> : <Play size={13} strokeWidth={1.8} />}
+        </button>
       </div>
     </div>
   );

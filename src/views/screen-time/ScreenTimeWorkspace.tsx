@@ -8,6 +8,7 @@ import { flushSync } from 'react-dom';
 import { useFluidPresence } from '@/lib/fluidSpring';
 import { screenRecord } from '@/lib/ipc';
 import type { SrFrameItem } from '@/lib/types';
+import { consumePendingScreenTimeAction } from '@/ui/GlobalSearchModal';
 
 import { OverviewDay } from './overview/OverviewDay';
 import { ScreenTimeToolbar } from './ScreenTimeToolbar';
@@ -42,14 +43,14 @@ const RulesMemoryWorkspace = lazy(() =>
   import('./rules/RulesMemoryWorkspace').then((m) => ({ default: m.RulesMemoryWorkspace })),
 );
 const StorageWorkspace = lazy(() => import('./storage/StorageWorkspace').then((m) => ({ default: m.StorageWorkspace })));
-const ScreenTimeSettingsWorkspace = lazy(() =>
-  import('./settings/ScreenTimeSettingsWorkspace').then((m) => ({ default: m.ScreenTimeSettingsWorkspace })),
-);
 const ScreenTimeModals = lazy(() => import('./ScreenTimeModals').then((m) => ({ default: m.ScreenTimeModals })));
 const SearchRecallModal = lazy(() =>
   import('./modals/SearchRecallModal').then((m) => ({ default: m.SearchRecallModal })),
 );
 const FrameLightbox = lazy(() => import('./lightbox/FrameLightbox').then((m) => ({ default: m.FrameLightbox })));
+const ScreenTimeOnboarding = lazy(() =>
+  import('./onboarding/ScreenTimeOnboarding').then((m) => ({ default: m.ScreenTimeOnboarding })),
+);
 
 type DocWithVT = Document & {
   startViewTransition?: (cb: () => void) => { finished: Promise<void> };
@@ -79,7 +80,12 @@ export function ScreenTimeStage({
   });
   const [recallMounted, setRecallMounted] = useState(false);
   const [modalsMounted, setModalsMounted] = useState(false);
+  const [onboardingMounted, setOnboardingMounted] = useState(() => st.onboardingOpen);
   const [scrolled, setScrolled] = useState(false);
+
+  useEffect(() => {
+    if (st.onboardingOpen && !onboardingMounted) setOnboardingMounted(true);
+  }, [st.onboardingOpen, onboardingMounted]);
 
   useEffect(() => {
     if (recall.open && !recallMounted) setRecallMounted(true);
@@ -119,89 +125,7 @@ export function ScreenTimeStage({
     }
   }, [st.tab, selectedAppId]);
 
-  // macOS 原生风格全局快捷键体系（Ctrl/⌘ 1~6, , , [ ], T, F, B, \, K）
-  useEffect(() => {
-    const PRIMARY_TABS = ['overview', 'timeline', 'apps', 'moments', 'favorites', 'assistant'] as const;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-      const key = e.key.toLowerCase();
-      const target = e.target as HTMLElement | null;
-      const inEditable = Boolean(
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable),
-      );
-
-      if (key === 'k') {
-        e.preventDefault();
-        setRecall((prev) => ({
-          open: !prev.open,
-          mode: 'search',
-          query: st.searchQuery,
-          instant: true,
-        }));
-        return;
-      }
-
-      if (key === 'f') {
-        const searchInput = document.querySelector<HTMLInputElement>('.st-search-box input');
-        if (searchInput) {
-          e.preventDefault();
-          searchInput.focus();
-          searchInput.select();
-        }
-        return;
-      }
-
-      if (key === ',') {
-        e.preventDefault();
-        void screenRecord.openSettingsWindow('recording');
-        return;
-      }
-
-      if (key === '\\') {
-        e.preventDefault();
-        st.setSidebarOpen(!st.sidebarOpen);
-        return;
-      }
-
-      if (inEditable) return;
-
-      if (key >= '1' && key <= '6') {
-        const idx = Number(key) - 1;
-        const tabId = PRIMARY_TABS[idx];
-        if (tabId) {
-          e.preventDefault();
-          st.setSelectedProjectId(null);
-          st.setTab(tabId);
-        }
-        return;
-      }
-
-      if (key === '[') {
-        e.preventDefault();
-        st.stepDate(-1);
-        return;
-      }
-
-      if (key === ']') {
-        e.preventDefault();
-        st.stepDate(1);
-        return;
-      }
-
-      if (key === 't') {
-        e.preventDefault();
-        st.jumpToday();
-        return;
-      }
-
-      if (key === 'b') {
-        e.preventDefault();
-        st.togglePrivacyBlur();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [st]);
+  // 屏幕时间不再保留局部快捷键（全局统一由 Ctrl/⌘+K 呼出跨全软件搜索面板）
 
   // 遵循 modern-web-guidance same-document-transitions：优先原生 View Transition，优雅降级
   const navigateAppDetail = useCallback(
@@ -237,12 +161,27 @@ export function ScreenTimeStage({
     });
   }, []);
 
-  const openRecall = useCallback(
-    (mode: 'search' | 'ask', query?: string, instant = false) => {
-      setRecall({ open: true, mode, query: query ?? st.searchQuery, instant });
-    },
-    [st.searchQuery],
-  );
+  const openRecall = useCallback((mode: 'search' | 'ask', query?: string, instant = false) => {
+    setRecall({ open: true, mode, query: query ?? '', instant });
+  }, []);
+
+  // 响应全局 Ctrl+K 搜索面板发来的「打开截帧灯箱 / 定位时间轴 / 问记忆」直达请求
+  useEffect(() => {
+    const consume = () => {
+      const act = consumePendingScreenTimeAction();
+      if (!act) return;
+      if (act.kind === 'ask') {
+        openRecall('ask', act.query, false);
+      } else if (act.kind === 'frame') {
+        openLightbox(act.frames, act.index);
+      } else if (act.kind === 'locate') {
+        st.locateFrameInTimeline(act.frame);
+      }
+    };
+    consume();
+    window.addEventListener('clipflow:st-action', consume);
+    return () => window.removeEventListener('clipflow:st-action', consume);
+  }, [openLightbox, openRecall, st]);
 
   const isSystemTimeline = st.tab === 'timeline' && st.timelineView === 'system';
 
@@ -345,7 +284,6 @@ export function ScreenTimeStage({
               )}
               {st.tab === 'rules' && <RulesMemoryWorkspace />}
               {st.tab === 'storage' && <StorageWorkspace onSelectApp={(id) => navigateAppDetail(id)} />}
-              {st.tab === 'settings' && <ScreenTimeSettingsWorkspace />}
             </Suspense>
           </div>
         </div>
@@ -433,6 +371,11 @@ export function ScreenTimeStage({
               void qc.invalidateQueries({ queryKey: ['sr-favorites'] });
             }}
           />
+        </Suspense>
+      )}
+      {onboardingMounted && (
+        <Suspense fallback={null}>
+          <ScreenTimeOnboarding />
         </Suspense>
       )}
     </div>

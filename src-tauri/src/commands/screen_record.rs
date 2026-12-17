@@ -23,9 +23,11 @@ use crate::screen_record::ocr_pipeline::{
 use crate::screen_record::pulse::{self as sr_pulse, PulseRangeSnapshot};
 use crate::screen_record::pulse_categories::{self as sr_cats, PulseCategoriesDocument};
 use crate::screen_record::pulse_sensors::PulseCollectConfig;
+use crate::screen_record::recall_stream::{self as sr_recall, RecallStreamEvent};
 use crate::screen_record::storage_stats::{
-    self as st_store, ClearCacheResult, MaintenancePolicyInput, MaintenancePreview,
-    MaintenanceSettingsView, SetCaptureDirResult, StorageOverview,
+    self as st_store, ClearCacheResult, LegacyRecompressPreview, LegacyRecompressStatus,
+    MaintenancePolicyInput, MaintenancePreview, MaintenanceSettingsView, SetCaptureDirResult,
+    StorageOverview,
 };
 use crate::screen_record::{self as svc, ScreenRecordLiveTick};
 use crate::settings::ScreenRecordMaintenanceRun;
@@ -342,6 +344,26 @@ pub async fn screen_record_ask_memory(
 }
 
 #[tauri::command]
+pub async fn screen_record_ask_memory_stream(
+    app: AppHandle,
+    run_id: String,
+    question: String,
+    day_key: Option<String>,
+    on_event: Channel<RecallStreamEvent>,
+) -> AppResult<()> {
+    blocking(move || {
+        sr_recall::ask_memory_stream(&app, &run_id, &question, day_key.as_deref(), on_event)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_ask_memory_cancel(run_id: String) -> AppResult<()> {
+    sr_recall::cancel_recall_stream(&run_id);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn screen_record_island_state() -> AppResult<Option<IslandScreenTimePayload>> {
     Ok(svc::island_state())
 }
@@ -416,6 +438,32 @@ pub async fn screen_record_clear_cache(
     kind: String,
 ) -> AppResult<ClearCacheResult> {
     blocking(move || st_store::clear_storage_cache(&app, &kind)).await
+}
+
+#[tauri::command]
+pub async fn screen_record_recompress_legacy_preview(
+    app: AppHandle,
+    keep_starred: Option<bool>,
+) -> AppResult<LegacyRecompressPreview> {
+    blocking(move || st_store::preview_legacy_recompress(&app, keep_starred.unwrap_or(true))).await
+}
+
+#[tauri::command]
+pub async fn screen_record_recompress_legacy_status() -> AppResult<LegacyRecompressStatus> {
+    Ok(st_store::legacy_recompress_status())
+}
+
+#[tauri::command]
+pub async fn screen_record_recompress_legacy_start(
+    app: AppHandle,
+    keep_starred: Option<bool>,
+) -> AppResult<LegacyRecompressStatus> {
+    blocking(move || st_store::start_legacy_recompress(&app, keep_starred.unwrap_or(true))).await
+}
+
+#[tauri::command]
+pub async fn screen_record_recompress_legacy_cancel() -> AppResult<LegacyRecompressStatus> {
+    Ok(st_store::cancel_legacy_recompress())
 }
 
 #[tauri::command]

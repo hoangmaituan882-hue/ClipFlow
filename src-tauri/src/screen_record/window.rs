@@ -1,4 +1,4 @@
-//! 「屏幕时间」独立工作台窗口（`screen-time`）与独立设置窗口（`screen-time-settings`）。
+//! 「屏幕时间」独立工作台窗口（`screen-time`）。
 //!
 //! - 复用 `lifecycle::when_ready` 按需创建 + 120s 隐藏闲置自动释放 WebView 进程；
 //! - 窗口打开前校验坐标在当前可见显示器工作区内，防止热插拔副屏后掉到屏外。
@@ -8,17 +8,11 @@ use tauri::{AppHandle, Emitter};
 use crate::{events, lifecycle, platform, wm};
 
 pub const WINDOW: &str = "screen-time";
-pub const SETTINGS_WINDOW: &str = "screen-time-settings";
 
 const DEFAULT_W: f64 = 1280.0;
 const DEFAULT_H: f64 = 820.0;
 const MIN_W: f64 = 860.0;
 const MIN_H: f64 = 580.0;
-
-const SETTINGS_DEFAULT_W: f64 = 920.0;
-const SETTINGS_DEFAULT_H: f64 = 680.0;
-const SETTINGS_MIN_W: f64 = 740.0;
-const SETTINGS_MIN_H: f64 = 520.0;
 
 pub fn open_window(app: &AppHandle, tab: Option<&str>) {
     let target_tab = tab.map(str::to_string);
@@ -35,24 +29,21 @@ pub fn open_window(app: &AppHandle, tab: Option<&str>) {
     });
 }
 
+/// 屏幕时间设置已统一并入主窗口「设置 → 屏幕时间」，不再弹出重复的独立设置窗口。
 pub fn open_settings_window(app: &AppHandle, section: Option<&str>) {
-    let target_section = section.map(str::to_string);
-    let ui = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        lifecycle::when_ready(
-            &ui,
-            SETTINGS_WINDOW,
-            create_settings_window,
-            move |app, window| {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = platform::take_focus(&window);
-                if let Some(sec) = target_section {
-                    let _ = app.emit_to(SETTINGS_WINDOW, events::NAVIGATE, sec);
-                }
-            },
-        );
-    });
+    let target = match section
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("ai") | Some("ocr") => "settings:screenRecord-ai",
+        Some("telemetry") | Some("pulse") => "settings:screenRecord-telemetry",
+        Some("privacy") => "settings:screenRecord-privacy",
+        Some("focus") | Some("island") => "settings:screenRecord-focus",
+        _ => "settings:screenRecord",
+    };
+    wm::show_main(app, Some(target));
 }
 
 fn create_window(app: &AppHandle) {
@@ -64,18 +55,6 @@ fn create_window(app: &AppHandle) {
         DEFAULT_H,
         MIN_W,
         MIN_H,
-    );
-}
-
-fn create_settings_window(app: &AppHandle) {
-    create_framed(
-        app,
-        SETTINGS_WINDOW,
-        "ClipFlow · Screen Time Settings",
-        SETTINGS_DEFAULT_W,
-        SETTINGS_DEFAULT_H,
-        SETTINGS_MIN_W,
-        SETTINGS_MIN_H,
     );
 }
 

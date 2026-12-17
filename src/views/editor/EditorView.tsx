@@ -191,17 +191,29 @@ export default function EditorView() {
   // 二级工具条在主工具条上方居中；往对应的工具按钮那边挪，但不超出主工具条的两头
   const barRef = useRef<HTMLDivElement>(null);
   const subRef = useRef<HTMLDivElement>(null);
-  const barSize = useElementSize(barRef, { width: 600, height: 44 });
-  const subSize = useElementSize(subRef, { width: 300, height: 40 }, [!!(pickedTool ?? tool)]);
-  const anchor = useToolAnchor(barRef, pickedTool ?? tool);
+  const groupRef = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLElement>(null);
+  const scaleRef = useRef<HTMLDivElement>(null);
+  const activeGroupObj = openGroup ? groups.find((g) => g.id === openGroup) : undefined;
+  const activeSubTool = !openGroup ? (pickedTool ?? tool) : null;
+  const barSize = useElementSize(barRef, { width: 745, height: 44 });
+  const subSize = useElementSize(subRef, { width: 0, height: 40 }, [!!activeSubTool, activeSubTool]);
+  const groupSize = useElementSize(groupRef, { width: 0, height: 40 }, [!!activeGroupObj, openGroup]);
+  const anchor = useToolAnchor(barRef, activeSubTool);
   const room = Math.max(0, (barSize.width - subSize.width) / 2);
   const subShift = anchor == null ? 0 : Math.max(-room, Math.min(room, anchor - barSize.width / 2));
-  // 窗口比工具条窄：整个底栏等比缩小塞进去（两头不被裁掉）。缩放以底边为原点，
-  // 再用负的上外边距把空出来的那截还给画布
-  const dockRef = useRef<HTMLElement>(null);
-  const dockSize = useElementSize(dockRef, { width: 800, height: 60 });
+  // 窗口比工具条窄：仅等比缩小内层包装容器（两头不被裁掉），外层 footer 保持 100% 宽度准确测宽，
+  // 且与 .ed-dock__inner 的入场动画 transform 分层，避免动画期间覆盖缩放导致临时裁切
+  const dockSize = useElementSize(dockRef, { width: 800, height: 66 });
+  const scaleSize = useElementSize(scaleRef, { width: 745, height: 44 });
   const DOCK_PAD = 24;
-  const dockScale = Math.min(1, (dockSize.width - DOCK_PAD) / Math.max(1, barSize.width, subSize.width));
+  const contentWidth = Math.max(
+    1,
+    barSize.width,
+    activeSubTool ? subSize.width : 0,
+    activeGroupObj ? groupSize.width : 0,
+  );
+  const dockScale = dockSize.width > DOCK_PAD ? Math.min(1, (dockSize.width - DOCK_PAD) / contentWidth) : 1;
 
   const toPx = (e: { clientX: number; clientY: number }, stage: HTMLElement) => {
     const r = stage.getBoundingClientRect();
@@ -389,76 +401,79 @@ export default function EditorView() {
           )}
         </div>
       </div>
-      <footer
-        ref={dockRef}
-        className={(cfg?.toolbarStyle ?? 'flat') === 'flat' ? 'ed-dock an-flat' : 'ed-dock'}
-        style={
-          dockScale < 1
-            ? { transform: `scale(${dockScale})`, transformOrigin: 'center bottom', marginTop: -dockSize.height * (1 - dockScale) }
-            : undefined
-        }
-      >
-        <div key={doc?.id ?? 'empty'} className="ed-dock__inner" data-loading={doc && !visible ? 'true' : undefined} data-shown={visible || undefined}>
-          {openGroup && groups.find((g) => g.id === openGroup) && (
-            <GroupBar
-              style={{ position: 'static' }}
-              group={groups.find((g) => g.id === openGroup)!}
+      <footer ref={dockRef} className={(cfg?.toolbarStyle ?? 'flat') === 'flat' ? 'ed-dock an-flat' : 'ed-dock'}>
+        <div
+          ref={scaleRef}
+          className="ed-dock__scale"
+          style={
+            dockScale < 1
+              ? { transform: `scale(${dockScale})`, transformOrigin: 'center bottom', marginTop: -scaleSize.height * (1 - dockScale) }
+              : undefined
+          }
+        >
+          <div className="ed-dock__inner" data-loading={doc && !visible ? 'true' : undefined} data-shown={visible || undefined}>
+            {activeGroupObj && (
+              <GroupBar
+                ref={groupRef}
+                style={{ position: 'static' }}
+                group={activeGroupObj}
+                tool={tool}
+                hidden={editorHidden}
+                onTool={(next) => {
+                  if (engine.text) engine.commitText();
+                  engine.select(null);
+                  setTool(next);
+                }}
+                onAction={onAction}
+                onClose={() => setOpenGroup(null)}
+              />
+            )}
+            {activeSubTool && (
+              <div className="ed-sub-pos" style={{ transform: `translateX(${subShift}px)` }}>
+                <SubToolbar
+                  ref={subRef}
+                  className="ed-sub"
+                  tool={activeSubTool}
+                  options={picked && pickedTool ? engine.optionsOf(picked, options) : options}
+                  onSaveTemplate={() => {
+                    const saved = saveTemplate(engine.annotations, engine.scale);
+                    if (!saved) notify.info(t('tools.templateNothing'));
+                    else {
+                      setOptions((o) => ({ ...o, template: { selected: saved.id } }));
+                      notify.success(t('tools.templateSaved'));
+                    }
+                    return !!saved;
+                  }}
+                  onChange={(o) => {
+                    if (picked && pickedTool) engine.applyOptions(o);
+                    setOptions(o);
+                  }}
+                />
+              </div>
+            )}
+            <Toolbar
+              ref={barRef}
+              className={cfg?.toolbarStyle === 'frosted' ? 'an-toolbar--frosted' : undefined}
               tool={tool}
-              hidden={editorHidden}
               onTool={(next) => {
                 if (engine.text) engine.commitText();
                 engine.select(null);
                 setTool(next);
               }}
+              canUndo={engine.canUndo}
+              onUndo={() => engine.undo()}
+              // 顺序跟截图工具条用同一份设置；这里没有长截图和 GIF
+              tools={cfg?.toolbarTools}
+              hidden={editorHidden}
+              groups={groups}
+              openGroup={openGroup}
+              onGroup={setOpenGroup}
+              actions={[cfg?.toolbarActions?.length ? cfg.toolbarActions : MID_ACTIONS, cfg?.toolbarOrder?.length ? cfg.toolbarOrder : TAIL_ACTIONS]}
               onAction={onAction}
-              onClose={() => setOpenGroup(null)}
+              disabledTools={{ mosaic: !ready }}
+              disabledActions={{ done: busy, save: busy }}
             />
-          )}
-          {!openGroup && (pickedTool ?? tool) && (
-            <div className="ed-sub-pos" style={{ transform: `translateX(${subShift}px)` }}>
-              <SubToolbar
-                ref={subRef}
-                className="ed-sub"
-                tool={(pickedTool ?? tool)!}
-                options={picked && pickedTool ? engine.optionsOf(picked, options) : options}
-                onSaveTemplate={() => {
-                  const saved = saveTemplate(engine.annotations, engine.scale);
-                  if (!saved) notify.info(t('tools.templateNothing'));
-                  else {
-                    setOptions((o) => ({ ...o, template: { selected: saved.id } }));
-                    notify.success(t('tools.templateSaved'));
-                  }
-                  return !!saved;
-                }}
-                onChange={(o) => {
-                  if (picked && pickedTool) engine.applyOptions(o);
-                  setOptions(o);
-                }}
-              />
-            </div>
-          )}
-          <Toolbar
-            ref={barRef}
-            className={cfg?.toolbarStyle === 'frosted' ? 'an-toolbar--frosted' : undefined}
-            tool={tool}
-            onTool={(next) => {
-              if (engine.text) engine.commitText();
-              engine.select(null);
-              setTool(next);
-            }}
-            canUndo={engine.canUndo}
-            onUndo={() => engine.undo()}
-            // 顺序跟截图工具条用同一份设置；这里没有长截图和 GIF
-            tools={cfg?.toolbarTools}
-            hidden={editorHidden}
-            groups={groups}
-            openGroup={openGroup}
-            onGroup={setOpenGroup}
-            actions={[cfg?.toolbarActions?.length ? cfg.toolbarActions : MID_ACTIONS, cfg?.toolbarOrder?.length ? cfg.toolbarOrder : TAIL_ACTIONS]}
-            onAction={onAction}
-            disabledTools={{ mosaic: !ready }}
-            disabledActions={{ done: busy, save: busy }}
-          />
+          </div>
         </div>
       </footer>
     </div>

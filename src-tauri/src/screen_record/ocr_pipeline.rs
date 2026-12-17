@@ -2224,6 +2224,8 @@ pub struct LocalOcrBackfillStatus {
     pub failed: usize,
     pub skipped: usize,
     pub active_frame_id: Option<i64>,
+    #[serde(default)]
+    pub auto_idle: bool,
 }
 
 struct LocalOcrJobState {
@@ -2418,6 +2420,7 @@ fn status_from_job(
         failed: j.failed,
         skipped: j.skipped,
         active_frame_id: j.active_frame_id,
+        auto_idle: j.scope.as_deref() == Some("idle"),
     }
 }
 
@@ -2644,13 +2647,20 @@ fn process_frame_local_atomic(
             match snap.custom_target_kb {
                 Some(0) => (false, 0),
                 Some(v) => (true, v.clamp(20, 2048) as u32),
-                None => (cfg.target_size_enabled, cfg.target_kb.clamp(20, 2048)),
+                None => (
+                    cfg.target_size_enabled && cfg.target_kb > 0,
+                    cfg.target_kb.clamp(20, 2048),
+                ),
             }
         } else {
-            (cfg.target_size_enabled, cfg.target_kb.clamp(20, 2048))
+            (
+                cfg.target_size_enabled && cfg.target_kb > 0,
+                cfg.target_kb.clamp(20, 2048),
+            )
         };
-        let (encoded_bytes, ext) = dedupe::encode_frame_image(
+        let (encoded_bytes, ext) = dedupe::encode_frame_by_tier(
             &img,
+            &cfg.image_quality_tier,
             &cfg.image_format,
             use_target_size,
             target_kb,
@@ -2736,6 +2746,25 @@ fn process_frame_local_atomic(
     if let Some(key) = pending_key {
         let _ = storage_stats::try_unlink_and_clear_key(&st.db, &key, &old_abs);
         crate::screen_record::invalidate_frame_bytes_cache();
+        // 像素已敏感涂黑且 file_rev 已递增：立即写出脱敏后的新版 420px 缩略图并移除旧版
+        crate::screen_record::thumbs::write_thumb_from_rgba(
+            &st.paths,
+            updated_frame.id,
+            updated_frame.file_rev,
+            &img,
+        );
+    } else {
+        // 像素未变但已解码进内存：若缩略图缺失则顺手补写，减少后续浏览解码开销
+        crate::screen_record::thumbs::write_thumb_if_missing(
+            &st.paths,
+            updated_frame.id,
+            updated_frame.file_rev,
+            &img,
+        );
+    }
+    if was_pending && updated_frame.redactions_json.is_some() {
+        // 延迟模式首次本地识字与脱敏完成后，按用户云端复识策略接通后台慢速/低可信度自动升级队列
+        maybe_enqueue_after_capture(app, updated_frame.id, updated_frame.ocr_confidence, false);
     }
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("frames"));
     Ok(LocalFrameProcessOutcome::Done {
@@ -2799,7 +2828,40 @@ pub fn cancel_local_ocr_backfill(app: &AppHandle) -> AppResult<LocalOcrBackfillS
     snapshot_local_ocr_status(app, day_key.as_deref())
 }
 
-/// 启动单并发按需/空闲本地 OCR 补识任务（`scope`: `"day"` | `"all"` | `"search"`）。
+/// 键鼠活动判定阈值（毫秒）：空闲自动补识期间一旦系统空闲时长低于此值（说明用户动了鼠标或按了键），立即暂停并释放内存。
+const ACTIVE_INPUT_IDLE_THRESHOLD_MS: u64 = 1_500;
+
+#[inline]
+pub(crate) fn should_trigger_idle_ocr(idle_ms: u64, threshold_secs: u32) -> bool {
+    threshold_secs > 0 && idle_ms >= u64::from(threshold_secs).saturating_mul(1000)
+}
+
+#[inline]
+pub(crate) fn should_abort_idle_ocr(idle_ms: u64) -> bool {
+    idle_ms < ACTIVE_INPUT_IDLE_THRESHOLD_MS
+}
+
+pub fn is_local_ocr_backfill_running() -> bool {
+    local_ocr_rt().job.lock().running
+}
+
+/// 若当前正在跑「空闲自动本地 OCR」，立刻置取消标志让其尽快退出并释放 OCR 引擎内存；
+/// 绝不打断用户手动触发的补识任务。
+pub fn cancel_auto_idle_backfill_and_release() -> bool {
+    let j = local_ocr_rt().job.lock();
+    if j.running && j.scope.as_deref() == Some("idle") {
+        j.cancel.store(true, Ordering::SeqCst);
+        return true;
+    }
+    false
+}
+
+/// 启动空闲自动本地 OCR 与敏感脱敏任务：仅处理 `pending` 帧，键鼠一活动立即中断并释放本地 OCR 进程。
+pub fn start_idle_auto_ocr_backfill(app: &AppHandle) -> AppResult<LocalOcrBackfillStatus> {
+    start_local_ocr_backfill(app, "idle", None, false, None)
+}
+
+/// 启动单并发按需/空闲本地 OCR 补识任务（`scope`: `"day"` | `"all"` | `"search"` | `"idle"`）。
 /// 完成后立即释放空闲本地 OCR 子进程（`RapidOCR-json.exe` / `PaddleOCR-json.exe`），不留常驻内存。
 pub fn start_local_ocr_backfill(
     app: &AppHandle,
@@ -2811,9 +2873,11 @@ pub fn start_local_ocr_backfill(
     let scope_norm = match scope.trim().to_ascii_lowercase().as_str() {
         "search" => "search",
         "all" => "all",
+        "idle" => "idle",
         _ => "day",
     };
-    let day_filter: Option<String> = if scope_norm == "all" || scope_norm == "search" {
+    let is_auto_idle = scope_norm == "idle";
+    let day_filter: Option<String> = if matches!(scope_norm, "all" | "search" | "idle") {
         day_key
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -2871,6 +2935,44 @@ pub fn start_local_ocr_backfill(
                         job_id: job_id_bg.clone(),
                     };
 
+                    // 空闲自动模式挂载 150ms 轻量键鼠看门狗：鼠标一动或键盘一按立刻置取消位并退出，
+                    // 退出后立刻释放 RapidOCR/PaddleOCR 子进程内存，绝不抢占用户前台体验。
+                    let watchdog_stop = Arc::new(AtomicBool::new(false));
+                    struct WatchdogStopGuard {
+                        stop: Arc<AtomicBool>,
+                        handle: Option<std::thread::JoinHandle<()>>,
+                    }
+                    impl Drop for WatchdogStopGuard {
+                        fn drop(&mut self) {
+                            self.stop.store(true, Ordering::SeqCst);
+                            if let Some(h) = self.handle.take() {
+                                let _ = h.join();
+                            }
+                        }
+                    }
+                    let _watchdog = if is_auto_idle {
+                        let stop_c = Arc::clone(&watchdog_stop);
+                        let cancel_c = Arc::clone(&cancel_flag);
+                        let h = std::thread::Builder::new()
+                            .name("sr-idle-ocr-watchdog".into())
+                            .spawn(move || {
+                                while !stop_c.load(Ordering::SeqCst) && !cancel_c.load(Ordering::SeqCst) {
+                                    if should_abort_idle_ocr(crate::platform::system_idle_ms()) {
+                                        cancel_c.store(true, Ordering::SeqCst);
+                                        break;
+                                    }
+                                    std::thread::sleep(Duration::from_millis(150));
+                                }
+                            })
+                            .ok();
+                        Some(WatchdogStopGuard {
+                            stop: watchdog_stop,
+                            handle: h,
+                        })
+                    } else {
+                        None
+                    };
+
                     // 初始 running=true 事件由成功启动的 worker 线程发出，确保 spawn 失败绝不广播假运行态，且事件严格有序（P2-3）
                     if !cancel_flag.load(Ordering::SeqCst) {
                         let _ = app_bg.emit(events::SCREEN_RECORD_LOCAL_OCR_PROGRESS, &initial_status);
@@ -2901,6 +3003,9 @@ pub fn start_local_ocr_backfill(
 
                         for (fid, ts_ms, expected_rev) in batch {
                             cursor = Some((ts_ms, fid));
+                            if is_auto_idle && should_abort_idle_ocr(crate::platform::system_idle_ms()) {
+                                cancel_flag.store(true, Ordering::SeqCst);
+                            }
                             if cancel_flag.load(Ordering::SeqCst)
                                 || processed_total >= max_to_process
                             {
@@ -2989,6 +3094,12 @@ pub fn start_local_ocr_backfill(
                         }
                     }
 
+                    if is_auto_idle && cancel_flag.load(Ordering::SeqCst) {
+                        tracing::info!(
+                            processed = processed_total,
+                            "检测到键鼠活动，已立即暂停空闲本地 OCR 并释放引擎内存"
+                        );
+                    }
                     // 补识结束或取消后：先释放空闲 OCR 子进程（470MB -> 0MB），再由 worker 独占广播终态事件；
                     // 即使最终 DB 计数查询失败，亦回退使用内存中已跟踪的 `(est_pending, est_failed)` 确保必发 running=false 终态（P1-B）。
                     if local_ocr_rt().manual_waiters.load(Ordering::Acquire) == 0 {
@@ -3051,6 +3162,19 @@ mod tests {
         assert!(cloud_ocr_allowed_for_cfg(true, "background_slow", false));
         assert!(cloud_ocr_allowed_for_cfg(true, "smart_low_conf", false));
         assert!(cloud_ocr_allowed_for_cfg(true, "manual", false));
+    }
+
+    #[test]
+    fn idle_ocr_trigger_and_active_input_abort_predicates() {
+        assert!(!should_trigger_idle_ocr(300_000, 0));
+        assert!(!should_trigger_idle_ocr(119_999, 120));
+        assert!(should_trigger_idle_ocr(120_000, 120));
+        assert!(should_trigger_idle_ocr(60_000, 60));
+
+        assert!(should_abort_idle_ocr(0));
+        assert!(should_abort_idle_ocr(800));
+        assert!(!should_abort_idle_ocr(2_000));
+        assert!(!should_abort_idle_ocr(120_000));
     }
 
     #[test]

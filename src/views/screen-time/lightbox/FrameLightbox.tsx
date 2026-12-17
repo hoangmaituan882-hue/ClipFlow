@@ -33,7 +33,7 @@ import { useTranslation } from 'react-i18next';
 import type { FluidPresenceState } from '@/lib/fluidSpring';
 import { clipboard, screenRecord } from '@/lib/ipc';
 import { useRecedeBackdrop } from '@/lib/motion';
-import { assetUrl } from '@/lib/platform';
+import { assetUrl, srThumbUrl } from '@/lib/platform';
 import { useSettings } from '@/lib/settings';
 import type { SrFrameItem } from '@/lib/types';
 import { confirmDialog, DropdownMenu, notify } from '@/ui/overlays';
@@ -711,7 +711,7 @@ export function FrameLightbox({
                     >
                       <span className="st-lb-thumb__img">
                         <img
-                          src={assetUrl(item.relPath)}
+                          src={srThumbUrl(item.id, item.fileRev, item.relPath)}
                           alt=""
                           loading="lazy"
                           decoding="async"

@@ -63,7 +63,15 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+  width: 100%;
+  min-width: 0;
   padding: 10px 12px 12px;
+  flex: none;
+}
+.ed-dock__scale {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   flex: none;
 }
 .ed-dock__inner {

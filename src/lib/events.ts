@@ -77,7 +77,7 @@ export interface EventMap {
   /** 录制准备时的鼠标（遮罩穿透了收不到）：位置（本屏局部物理坐标，不在这块屏上是 null）、按着的键、这一拍滚了多少 */
   'record-prep-pointer': { at: [number, number] | null; buttons: number; scroll: number };
   /** 自己画的右键菜单：要显示的菜单项（菜单窗口收）/ 选了哪一项（要菜单的窗口收） */
-  'popmenu-items': { owner: string; items: PopItem[] };
+  'popmenu-items': { seq: number; owner: string; items: PopItem[] };
   'popmenu-select': string;
   /** 输入翻译那条输入框弹出来了（拿焦点、选中上次的字） */
   'spotlight-show': null;
@@ -195,6 +195,8 @@ export interface EventMap {
   'screen-record-dynamics-progress': import('./types').DynamicsBatchStatus;
   /** 屏幕时间延迟按需本地 OCR 补识进度 */
   'screen-record-local-ocr-progress': import('./types').LocalOcrBackfillStatus;
+  /** 屏幕时间历史原图一键转省空间（有损 WebP）进度 */
+  'screen-record-recompress-progress': import('./types').LegacyRecompressStatus;
 }
 
 export type EventName = keyof EventMap;

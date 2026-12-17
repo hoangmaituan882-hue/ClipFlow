@@ -361,15 +361,40 @@
   stroke-linecap: round;
 }
 
+.iso-beams {
+  pointer-events: none;
+}
+
+.iso-beam-halo {
+  fill: none;
+  stroke: var(--iso-bg);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  opacity: 0.72;
+}
+
 .iso-beam {
+  fill: none;
   stroke: var(--iso-wire);
-  stroke-width: 0.95;
-  stroke-dasharray: 3.5 3.5;
+  stroke-width: 1.05;
+  stroke-dasharray: 3.6 3.4;
+  stroke-linecap: round;
   transition: stroke 180ms ease;
 }
 
 .iso-beam[data-hot='true'] {
   stroke: var(--iso-blue);
+}
+
+.iso-beam-dot {
+  fill: var(--iso-wire);
+  stroke: var(--iso-bg);
+  stroke-width: 0.9;
+  transition: fill 180ms ease;
+}
+
+.iso-beam-dot[data-hot='true'] {
+  fill: var(--iso-blue);
 }
 
 .iso-beam--vertical {

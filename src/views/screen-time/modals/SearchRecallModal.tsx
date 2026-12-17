@@ -10,26 +10,35 @@ import { useEvent } from '@/lib/events';
 import { useFluidPresence } from '@/lib/fluidSpring';
 import { capture, notes, screenRecord } from '@/lib/ipc';
 import { useRecedeBackdrop } from '@/lib/motion';
-import { assetUrl } from '@/lib/platform';
-import type { AskMemoryReply, LocalOcrBackfillStatus, SrFrameItem } from '@/lib/types';
+import { srThumbUrl } from '@/lib/platform';
+import type { AskMemoryReply, LocalOcrBackfillStatus, RecallStreamEvent, SrFrameItem } from '@/lib/types';
 import {
   MemoryRecallStage,
   type MemoryRecallAction,
   type MemoryRecallItem,
+  type MemoryRecallLiveProgress,
   type MemoryRecallStatusBanner,
 } from '@/ui/MemoryRecallStage';
+import { formatRecallDateLabel } from '@/ui/memoryRecallModel';
 import { notify } from '@/ui/overlays';
 
 import { formatClock } from '../format';
 import { useScreenTime } from '../useScreenTimeState';
 
-function frameToRecallItem(f: SrFrameItem): MemoryRecallItem {
+function frameToRecallItem(
+  f: SrFrameItem,
+  nowMs: number,
+  isZh: boolean,
+  matchClue?: string,
+): MemoryRecallItem {
   return {
     id: String(f.id),
-    thumbUrl: assetUrl(f.relPath),
+    thumbUrl: srThumbUrl(f.id, f.fileRev, f.relPath),
     title: f.appName,
     subtitle: f.subwindowName || f.domain || undefined,
     timeLabel: formatClock(f.tsMs),
+    dateLabel: formatRecallDateLabel(f.tsMs, nowMs, isZh),
+    matchClue,
     starred: Boolean(f.starred),
   };
 }
@@ -101,11 +110,14 @@ export function SearchRecallModal({
   const [dayOnly, setDayOnly] = useState(false);
   const [hits, setHits] = useState<SrFrameItem[]>([]);
   const [askReply, setAskReply] = useState<AskMemoryReply | null>(null);
+  const [askLive, setAskLive] = useState<MemoryRecallLiveProgress | null>(null);
+  const [askClues, setAskClues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [askRunSeq, setAskRunSeq] = useState(0);
   const [askBanner, setAskBanner] = useState<MemoryRecallStatusBanner | null>(null);
   const [localOcr, setLocalOcr] = useState<LocalOcrBackfillStatus | null>(null);
   const [searchRev, setSearchRev] = useState(0);
+  const activeAskRunIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!open || mode !== 'search') return;
@@ -203,29 +215,144 @@ export function SearchRecallModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (!open && activeAskRunIdRef.current) {
+      const id = activeAskRunIdRef.current;
+      activeAskRunIdRef.current = null;
+      void screenRecord.askMemoryCancel(id).catch(() => undefined);
+      setBusy(false);
+    }
+  }, [open]);
+
+  useEffect(
+    () => () => {
+      if (activeAskRunIdRef.current) {
+        const id = activeAskRunIdRef.current;
+        activeAskRunIdRef.current = null;
+        void screenRecord.askMemoryCancel(id).catch(() => undefined);
+      }
+    },
+    [],
+  );
+
   const handleAsk = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!query.trim()) return;
-    setAskRunSeq((n) => n + 1);
+    const clean = query.trim();
+    if (!clean) return;
+    if (activeAskRunIdRef.current) {
+      void screenRecord.askMemoryCancel(activeAskRunIdRef.current).catch(() => undefined);
+    }
+    const nextSeq = askRunSeq + 1;
+    const runId = `modal-${Date.now()}-${nextSeq}`;
+    activeAskRunIdRef.current = runId;
+    const nowMs = Date.now();
+
+    setAskRunSeq(nextSeq);
     setAskBanner(null);
     setAskReply(null);
+    setAskClues({});
+    setAskLive({
+      scannedCount: 0,
+      totalCount: 0,
+      reelFrames: [],
+      discoveredMatches: [],
+      clueMap: {},
+    });
     setBusy(true);
+
+    const seenReel = new Set<string>();
+    const reelBuf: MemoryRecallItem[] = [];
+    const seenDiscovered = new Set<string>();
+    const discoveredBuf: MemoryRecallItem[] = [];
+    const clueBuf: Record<string, string> = {};
+
     try {
-      const reply = await screenRecord.askMemory(query.trim(), st.dayKey);
-      setAskReply(reply);
+      await screenRecord.askMemoryStream(
+        { runId, question: clean, dayKey: st.dayKey },
+        (ev: RecallStreamEvent) => {
+          if (activeAskRunIdRef.current !== runId) return;
+          if (ev.type === 'init') {
+            setAskLive((prev) => ({
+              ...(prev ?? {
+                scannedCount: 0,
+                totalCount: ev.totalFrames,
+                reelFrames: [],
+                discoveredMatches: [],
+                clueMap: {},
+              }),
+              totalCount: ev.totalFrames,
+              sliceTotal: ev.sliceTotal,
+            }));
+          } else if (ev.type === 'batch') {
+            for (const f of ev.probeFrames) {
+              const id = String(f.id);
+              if (!seenReel.has(id)) {
+                seenReel.add(id);
+                reelBuf.push(frameToRecallItem(f, nowMs, isZh));
+              }
+            }
+            for (const hit of ev.newMatches) {
+              const id = String(hit.frame.id);
+              clueBuf[id] = hit.clue;
+              if (!seenDiscovered.has(id)) {
+                seenDiscovered.add(id);
+                discoveredBuf.push(frameToRecallItem(hit.frame, nowMs, isZh, hit.clue));
+              }
+              if (!seenReel.has(id)) {
+                seenReel.add(id);
+                reelBuf.push(frameToRecallItem(hit.frame, nowMs, isZh, hit.clue));
+              }
+            }
+            setAskLive({
+              sliceLabel: ev.sliceLabel,
+              sliceIndex: ev.sliceIndex + 1,
+              sliceTotal: ev.sliceTotal,
+              scannedCount: ev.scannedFrames,
+              totalCount: ev.totalFrames,
+              reelFrames: [...reelBuf],
+              discoveredMatches: [...discoveredBuf],
+              clueMap: { ...clueBuf },
+            });
+          } else if (ev.type === 'done') {
+            const mergedClues = { ...clueBuf, ...ev.matchClues };
+            setAskClues(mergedClues);
+            setAskReply(ev.reply);
+            setAskLive((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    scannedCount: ev.reply.totalFrames ?? prev.totalCount,
+                    totalCount: ev.reply.totalFrames ?? prev.totalCount,
+                    clueMap: mergedClues,
+                  }
+                : prev,
+            );
+            setBusy(false);
+          }
+        },
+      );
+    } catch (err) {
+      if (activeAskRunIdRef.current === runId) {
+        notify.error(err);
+      }
     } finally {
-      setBusy(false);
+      if (activeAskRunIdRef.current === runId) {
+        setBusy(false);
+      }
     }
   };
 
-  const askMatchedItems = useMemo(
-    () => (askReply?.matchedFrames ?? []).map(frameToRecallItem),
-    [askReply?.matchedFrames],
-  );
+  const askMatchedItems = useMemo(() => {
+    const nowMs = Date.now();
+    return (askReply?.matchedFrames ?? []).map((f) =>
+      frameToRecallItem(f, nowMs, isZh, askClues[String(f.id)]),
+    );
+  }, [askClues, askReply?.matchedFrames, isZh]);
   const askAmbientItems = useMemo(() => {
+    const nowMs = Date.now();
     const src = askReply?.ambientFrames?.length ? askReply.ambientFrames : hits;
-    return src.map(frameToRecallItem);
-  }, [askReply?.ambientFrames, hits]);
+    return src.map((f) => frameToRecallItem(f, nowMs, isZh));
+  }, [askReply?.ambientFrames, hits, isZh]);
 
   const askActions = useMemo<MemoryRecallAction[]>(() => {
     const matched = askReply?.matchedFrames ?? [];
@@ -598,7 +725,7 @@ export function SearchRecallModal({
                       onClick={() => onSelectFrame(hits, idx)}
                     >
                       <img
-                        src={assetUrl(f.relPath)}
+                        src={srThumbUrl(f.id, f.fileRev, f.relPath)}
                         alt=""
                         loading="lazy"
                         decoding="async"
@@ -656,8 +783,9 @@ export function SearchRecallModal({
                     loading={busy}
                     items={askMatchedItems}
                     ambientItems={askAmbientItems}
+                    liveProgress={askLive}
                     totalMatchedCount={askReply?.matchedFrames.length ?? 0}
-                    totalCorpusCount={askReply?.totalFrames}
+                    totalCorpusCount={askReply?.totalFrames ?? askLive?.totalCount}
                     size="md"
                     surface="auto"
                     maxHero={4}
