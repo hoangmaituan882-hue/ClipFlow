@@ -38,6 +38,7 @@ html[data-win-rounded='css']:not([data-maximized='true'])[data-view='ai'] #root,
 html[data-win-rounded='css']:not([data-maximized='true'])[data-view='recedit'] #root,
 html[data-win-rounded='css']:not([data-maximized='true'])[data-view='notes-manager'] #root,
 html[data-win-rounded='css']:not([data-maximized='true'])[data-view='screen-time'] #root,
+html[data-win-rounded='css']:not([data-maximized='true'])[data-view='screen-time-simple'] #root,
 html[data-win-rounded='css']:not([data-maximized='true'])[data-view='screen-time-settings'] #root {
   border-radius: 8px;
   overflow: hidden;
@@ -297,7 +298,8 @@ html[data-receded='true'][data-view='ai'] #root,
 html[data-receded='true'][data-view='editor'] #root,
 html[data-receded='true'][data-view='recedit'] #root,
 html[data-receded='true'][data-view='notes-manager'] #root,
-html[data-receded='true'][data-view='screen-time'] #root {
+html[data-receded='true'][data-view='screen-time'] #root,
+html[data-receded='true'][data-view='screen-time-simple'] #root {
   background: var(--cn-bg-window);
 }
 .cn-recede-root {

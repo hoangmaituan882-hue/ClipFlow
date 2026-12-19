@@ -173,40 +173,71 @@ fn enumerate() -> AppResult<Vec<(Monitor, MonitorInfo)>> {
     Ok(monitors)
 }
 
-/// 连续录屏（GIF 用）：xcap 的 WGC 帧池录制，画面有变化才来新帧，不用每帧新建一次抓屏会话
-/// （单次抓屏 4K 要 60～70ms，连续录制只要拷贝一帧的时间）。drop 时停止。
-pub struct ScreenRecorder {
-    recorder: xcap::VideoRecorder,
-    rx: std::sync::mpsc::Receiver<xcap::Frame>,
-    region: PhysicalRect,
+/// 连续录屏（GIF / APNG / MP4 用）：
+/// - Windows HDR 显示器优先走 DXGI 1.5 16-bit 浮点桌面复制 + SDR 白电平色调映射，
+///   既彻底解决 HDR 录制过曝发白，也避免启动 8-bit WGC 捕获路径干扰底层浏览器 MPO 动画。
+/// - 普通 SDR 显示器继续使用 xcap 的 WGC 帧池录制，drop 时自动停止。
+pub struct ScreenRecorder(ScreenRecorderImpl);
+
+enum ScreenRecorderImpl {
+    Hdr(super::hdr_capture::HdrDxgiRecorder),
+    Wgc {
+        recorder: xcap::VideoRecorder,
+        rx: std::sync::mpsc::Receiver<xcap::Frame>,
+        region: std::cell::Cell<PhysicalRect>,
+    },
 }
 
 impl ScreenRecorder {
     /// `region`：这块屏里要录的那一块（屏内物理像素）。
     pub fn start(id: MonitorId, region: PhysicalRect) -> AppResult<Self> {
-        let (monitor, _) = enumerate()?
+        let (monitor, info) = enumerate()?
             .into_iter()
             .find(|(_, info)| info.id == id)
             .ok_or_else(|| AppError::Capture(format!("显示器 {id} 已不存在")))?;
+        match super::hdr_capture::HdrDxgiRecorder::try_start(info.bounds, region) {
+            Ok(Some(hdr)) => {
+                tracing::info!(monitor = %info.name, "HDR 录屏启用 DXGI 1.5 浮点捕获");
+                return Ok(Self(ScreenRecorderImpl::Hdr(hdr)));
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(monitor = %info.name, "HDR DXGI 录屏启动失败，回退 WGC：{err}");
+            }
+        }
         let (recorder, rx) = monitor.video_recorder()?;
         recorder.start()?;
-        Ok(Self {
+        Ok(Self(ScreenRecorderImpl::Wgc {
             recorder,
             rx,
-            region,
-        })
+            region: std::cell::Cell::new(region),
+        }))
+    }
+
+    /// 录制中拖移动把手时原地更新选区，无需销毁重建底层采集会话。
+    pub fn set_region(&mut self, _id: MonitorId, region: PhysicalRect) -> AppResult<()> {
+        match &self.0 {
+            ScreenRecorderImpl::Hdr(hdr) => hdr.set_region(region),
+            ScreenRecorderImpl::Wgc { region: cur, .. } => cur.set(region),
+        }
+        Ok(())
     }
 
     /// 取一帧新画面（只有 `region` 那一块，不透明 RGBA）。画面没变化时等到超时返回 None。
     pub fn next(&self, timeout: std::time::Duration) -> Option<RgbaImage> {
-        let frame = self.rx.recv_timeout(timeout).ok()?;
-        // WGC 给的是整块屏，alpha 没有语义；裁出区域时顺手补成不透明
-        let full = RgbaImage::from_raw(frame.width, frame.height, frame.raw)?;
-        match crate::imaging::crop_opaque(&full, self.region) {
-            Ok(image) => Some(image),
-            Err(err) => {
-                tracing::debug!("录屏裁帧失败：{err}");
-                None
+        match &self.0 {
+            ScreenRecorderImpl::Hdr(hdr) => hdr.next(timeout),
+            ScreenRecorderImpl::Wgc { rx, region, .. } => {
+                let frame = rx.recv_timeout(timeout).ok()?;
+                // WGC 给的是整块屏，alpha 没有语义；裁出区域时顺手补成不透明
+                let full = RgbaImage::from_raw(frame.width, frame.height, frame.raw)?;
+                match crate::imaging::crop_opaque(&full, region.get()) {
+                    Ok(image) => Some(image),
+                    Err(err) => {
+                        tracing::debug!("录屏裁帧失败：{err}");
+                        None
+                    }
+                }
             }
         }
     }
@@ -214,8 +245,10 @@ impl ScreenRecorder {
 
 impl Drop for ScreenRecorder {
     fn drop(&mut self) {
-        if let Err(err) = self.recorder.stop() {
-            tracing::debug!("停止录屏失败：{err}");
+        if let ScreenRecorderImpl::Wgc { recorder, .. } = &self.0 {
+            if let Err(err) = recorder.stop() {
+                tracing::debug!("停止录屏失败：{err}");
+            }
         }
     }
 }

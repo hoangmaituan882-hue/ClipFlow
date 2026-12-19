@@ -91,6 +91,12 @@ impl ScreenRecorder {
         Ok(Self { points, size, crop })
     }
 
+    /// 录制中拖移动把手时更新选区。
+    pub fn set_region(&mut self, id: MonitorId, region: PhysicalRect) -> AppResult<()> {
+        *self = Self::start(id, region)?;
+        Ok(())
+    }
+
     /// 等 `timeout`（上层给的是离下一拍还有多久）再抓一帧（只有要录的那一块，不透明 RGBA）。
     pub fn next(&self, timeout: std::time::Duration) -> Option<RgbaImage> {
         std::thread::sleep(timeout);

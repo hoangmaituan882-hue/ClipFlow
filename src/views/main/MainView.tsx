@@ -8,7 +8,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { capture, clipboard, inputStats } from '@/lib/ipc';
+import { capture, clipboard, inputStats, screenRecord } from '@/lib/ipc';
 import { useMotionStore } from '@/lib/motion';
 import { shortcutLabel } from '@/lib/platform';
 import { useLiveInvalidation, useNoteStats } from '@/lib/queries';
@@ -268,7 +268,13 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
                 data-active={page === id}
                 onMouseEnter={() => prefetchMainPage(id)}
                 onFocus={() => prefetchMainPage(id)}
-                onClick={() => navigateTo(id, null)}
+                onClick={() => {
+                  if (id === 'screenTime' && (settings?.screenRecord?.uiMode ?? 'full') === 'simple') {
+                    void screenRecord.openSimpleWindow('day').catch(notify.error);
+                    return;
+                  }
+                  navigateTo(id, null);
+                }}
               >
                 <Icon size={16} strokeWidth={1.5} />
                 {t(`nav.${id}`)}

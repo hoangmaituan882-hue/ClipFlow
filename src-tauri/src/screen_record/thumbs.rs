@@ -65,7 +65,21 @@ pub fn thumbs_dir(paths: &AppPaths) -> PathBuf {
 }
 
 pub fn thumb_file_path(paths: &AppPaths, frame_id: i64, file_rev: i64) -> PathBuf {
-    thumbs_dir(paths).join(format!("{frame_id}_r{}.webp", file_rev.max(1)))
+    thumb_file_path_for_tier(paths, frame_id, file_rev, false)
+}
+
+pub fn thumb_file_path_for_tier(
+    paths: &AppPaths,
+    frame_id: i64,
+    file_rev: i64,
+    hd: bool,
+) -> PathBuf {
+    let rev = file_rev.max(1);
+    if hd {
+        thumbs_dir(paths).join(format!("{frame_id}_r{rev}_w760.webp"))
+    } else {
+        thumbs_dir(paths).join(format!("{frame_id}_r{rev}.webp"))
+    }
 }
 
 fn write_atomic_bytes(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -96,14 +110,28 @@ fn write_atomic_bytes(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 删除某帧除 `keep_rev` 外的所有旧版缩略图（防止脱敏或压缩后残留旧图文件）。
+/// 删除某帧除 `keep_rev` 外的所有旧版缩略图（含 420px 与 `_w760` 两档，防止脱敏或压缩后残留旧图文件）。
+/// 当 `keep_rev <= 32` 时直接按文件名定点删除（O(rev) 次系统调用，避免每次懒加载 `_w760` 都全目录 `read_dir` 扫盘）。
 fn remove_stale_revs(paths: &AppPaths, frame_id: i64, keep_rev: Option<i64>) {
+    if let Some(keep) = keep_rev {
+        let k = keep.max(1);
+        if k <= 32 {
+            for r in 1..k {
+                for hd in [false, true] {
+                    let p = thumb_file_path_for_tier(paths, frame_id, r, hd);
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+            return;
+        }
+    }
     let dir = thumbs_dir(paths);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
     let prefix = format!("{frame_id}_r");
-    let keep_name = keep_rev.map(|r| format!("{frame_id}_r{}.webp", r.max(1)));
+    let keep_std = keep_rev.map(|r| format!("{frame_id}_r{}.webp", r.max(1)));
+    let keep_hd = keep_rev.map(|r| format!("{frame_id}_r{}_w760.webp", r.max(1)));
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
@@ -112,7 +140,7 @@ fn remove_stale_revs(paths: &AppPaths, frame_id: i64, keep_rev: Option<i64>) {
         if !name_str.starts_with(&prefix) || !name_str.ends_with(".webp") {
             continue;
         }
-        if keep_name.as_deref() == Some(name_str) {
+        if keep_std.as_deref() == Some(name_str) || keep_hd.as_deref() == Some(name_str) {
             continue;
         }
         let _ = std::fs::remove_file(entry.path());
@@ -140,15 +168,17 @@ pub fn write_thumb_if_missing(paths: &AppPaths, frame_id: i64, file_rev: i64, im
     }
 }
 
-/// 帧目录迁移时像素未变、仅 `file_rev` 递增：直接重命名已有缩略图，避免重新解码。
+/// 帧目录迁移时像素未变、仅 `file_rev` 递增：直接重命名已有缩略图（含 420px 与 `_w760`），避免重新解码。
 pub fn rename_thumb_rev(paths: &AppPaths, frame_id: i64, old_rev: i64, new_rev: i64) {
-    let src = thumb_file_path(paths, frame_id, old_rev);
-    let dst = thumb_file_path(paths, frame_id, new_rev);
-    if src == dst || !src.is_file() {
-        return;
-    }
-    if std::fs::rename(&src, &dst).is_err() {
-        let _ = std::fs::remove_file(&src);
+    for hd in [false, true] {
+        let src = thumb_file_path_for_tier(paths, frame_id, old_rev, hd);
+        let dst = thumb_file_path_for_tier(paths, frame_id, new_rev, hd);
+        if src == dst || !src.is_file() {
+            continue;
+        }
+        if std::fs::rename(&src, &dst).is_err() {
+            let _ = std::fs::remove_file(&src);
+        }
     }
 }
 
@@ -172,7 +202,7 @@ pub fn remove_thumbs_for_frames(paths: &AppPaths, frame_ids: &[i64]) {
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if let Some((id, _)) = parse_thumb_key(name_str) {
+        if let Some((id, _, _)) = parse_thumb_key(name_str) {
             if id_set.contains(&id) {
                 let _ = std::fs::remove_file(entry.path());
             }
@@ -222,23 +252,29 @@ pub fn clear_all_thumbs(paths: &AppPaths) -> (u64, usize) {
     (freed, failed)
 }
 
-/// 严格解析 URL 路径段：支持 `<id>_r<rev>`、`<id>_r<rev>.webp` 或 `<id>`，拒绝任意路径穿越字符。
-pub(crate) fn parse_thumb_key(raw: &str) -> Option<(i64, Option<i64>)> {
+/// 严格解析 URL 路径段：支持 `<id>_r<rev>`、`<id>_r<rev>_w760`（白名单仅允许默认 420px 与 760px 两档）、
+/// `<id>` 及其 `.webp` 后缀，拒绝任意路径穿越或非白名单尺寸，防止缓存膨胀。
+pub(crate) fn parse_thumb_key(raw: &str) -> Option<(i64, Option<i64>, bool)> {
     let trimmed = raw.trim_matches('/');
     let stem = trimmed.strip_suffix(".webp").unwrap_or(trimmed);
     if stem.is_empty() || stem.contains('/') || stem.contains('\\') || stem.contains("..") {
         return None;
     }
-    if let Some((id_str, rev_str)) = stem.split_once("_r") {
+    let (base, hd) = if let Some(b) = stem.strip_suffix("_w760") {
+        (b, true)
+    } else {
+        (stem, false)
+    };
+    if let Some((id_str, rev_str)) = base.split_once("_r") {
         let id: i64 = id_str.parse().ok()?;
         let rev: i64 = rev_str.parse().ok()?;
         if id > 0 && rev >= 1 {
-            return Some((id, Some(rev)));
+            return Some((id, Some(rev), hd));
         }
         return None;
     }
-    let id: i64 = stem.parse().ok()?;
-    (id > 0).then_some((id, None))
+    let id: i64 = base.parse().ok()?;
+    (id > 0).then_some((id, None, hd))
 }
 
 fn respond(
@@ -263,7 +299,7 @@ fn respond(
 }
 
 fn serve_thumb_request(state: &AppState, path_str: &str) -> Response<Vec<u8>> {
-    let Some((frame_id, requested_rev)) = parse_thumb_key(path_str) else {
+    let Some((frame_id, requested_rev, hd)) = parse_thumb_key(path_str) else {
         return respond(StatusCode::BAD_REQUEST, "text/plain", "no-store", b"bad key".to_vec());
     };
 
@@ -296,7 +332,7 @@ fn serve_thumb_request(state: &AppState, path_str: &str) -> Response<Vec<u8>> {
         "no-store"
     };
 
-    let cache_path = thumb_file_path(&state.paths, frame_id, actual_rev);
+    let cache_path = thumb_file_path_for_tier(&state.paths, frame_id, actual_rev, hd);
     if let Ok(bytes) = std::fs::read(&cache_path) {
         if !bytes.is_empty() {
             return respond(StatusCode::OK, "image/webp", cache_header, bytes);
@@ -326,7 +362,11 @@ fn serve_thumb_request(state: &AppState, path_str: &str) -> Response<Vec<u8>> {
         );
     };
     let rgba = dyn_img.to_rgba8();
-    let encoded = match dedupe::encode_frame_thumbnail(&rgba) {
+    let encoded = match if hd {
+        dedupe::encode_frame_thumbnail_hd(&rgba)
+    } else {
+        dedupe::encode_frame_thumbnail(&rgba)
+    } {
         Ok(b) => b,
         Err(_) => {
             return respond(
@@ -339,6 +379,39 @@ fn serve_thumb_request(state: &AppState, path_str: &str) -> Response<Vec<u8>> {
     };
     drop(rgba);
     drop(dyn_img);
+
+    // 落盘前复核数据库状态（闭合解码耗时窗口的 TOCTOU 竞态）：
+    // 若该帧期间被删除、取消录屏权限或已完成敏感脱敏（file_rev 递增），绝不把过时/未脱敏缩略图写入磁盘或返回给前端
+    let latest: Option<(i64, String)> = state
+        .db
+        .with(|c| {
+            Ok(c.query_row(
+                "SELECT COALESCE(f.file_rev, 1), COALESCE(a.privacy_mode, 'ignore')
+                 FROM sr_frames f
+                 JOIN sr_apps a ON a.id = f.app_id
+                 WHERE f.id = ?1",
+                [frame_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+        })
+        .unwrap_or(None);
+    let Some((latest_rev, latest_privacy)) = latest else {
+        return respond(StatusCode::NOT_FOUND, "text/plain", "no-store", b"not found".to_vec());
+    };
+    if latest_privacy != "capture" {
+        return respond(StatusCode::FORBIDDEN, "text/plain", "no-store", b"forbidden".to_vec());
+    }
+    let latest_rev = latest_rev.max(1);
+    if latest_rev != actual_rev {
+        let fresh_path = thumb_file_path_for_tier(&state.paths, frame_id, latest_rev, hd);
+        if let Ok(fresh_bytes) = std::fs::read(&fresh_path) {
+            if !fresh_bytes.is_empty() {
+                return respond(StatusCode::OK, "image/webp", "no-store", fresh_bytes);
+            }
+        }
+        return respond(StatusCode::CONFLICT, "text/plain", "no-store", b"stale rev".to_vec());
+    }
 
     if write_atomic_bytes(&cache_path, &encoded).is_ok() && actual_rev > 1 {
         remove_stale_revs(&state.paths, frame_id, Some(actual_rev));
@@ -424,9 +497,12 @@ mod tests {
 
     #[test]
     fn parse_thumb_key_validates_strictly() {
-        assert_eq!(parse_thumb_key("/42_r3"), Some((42, Some(3))));
-        assert_eq!(parse_thumb_key("/42_r3.webp"), Some((42, Some(3))));
-        assert_eq!(parse_thumb_key("/99"), Some((99, None)));
+        assert_eq!(parse_thumb_key("/42_r3"), Some((42, Some(3), false)));
+        assert_eq!(parse_thumb_key("/42_r3.webp"), Some((42, Some(3), false)));
+        assert_eq!(parse_thumb_key("/42_r3_w760"), Some((42, Some(3), true)));
+        assert_eq!(parse_thumb_key("/42_r3_w760.webp"), Some((42, Some(3), true)));
+        assert_eq!(parse_thumb_key("/99"), Some((99, None, false)));
+        assert_eq!(parse_thumb_key("/42_r3_w999"), None);
         assert_eq!(parse_thumb_key("/../etc/passwd"), None);
         assert_eq!(parse_thumb_key("/0_r1"), None);
         assert_eq!(parse_thumb_key("/42_r0"), None);

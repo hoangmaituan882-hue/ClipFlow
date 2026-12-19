@@ -1056,6 +1056,19 @@ pub fn monitor_rect_for_window(handle: u64) -> Option<PhysicalRect> {
     }
 }
 
+/// 查询指定窗口的物理屏幕矩形（用于抓帧时记录前台窗口归一化裁剪区，老帧或查询失败时返回 `None`）。
+pub fn window_rect_for_handle(handle: u64) -> Option<PhysicalRect> {
+    #[cfg(windows)]
+    {
+        sys::screen_track::window_rect_for_handle(handle)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = handle;
+        None
+    }
+}
+
 /// 将指定窗口句柄置回前台（灵动岛「切回原心流窗口」）。
 pub fn focus_window_handle(handle: u64) -> bool {
     #[cfg(windows)]

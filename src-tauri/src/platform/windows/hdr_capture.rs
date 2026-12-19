@@ -13,8 +13,9 @@
 //! 3. 按 `sdr_white_scale` 归一化，对 `[0, 1]` SDR 区域保持 1:1 精准色彩（白底仍是纯白 `#FFFFFF`），
 //!    对 `> 1.0` 的真实 HDR 高光做保色相平滑滚降，再转 IEC 61966-2-1 sRGB 8-bit。
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 use windows::core::Interface;
@@ -31,7 +32,7 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX,
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
     D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
@@ -42,7 +43,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput5, IDXGIOutput6,
-    IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
+    DXGI_OUTDUPL_FRAME_INFO,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFOEXW, MONITOR_DEFAULTTONULL,
@@ -230,6 +232,356 @@ fn find_dxgi_output(
     Ok(None)
 }
 
+/// 持久化 HDR 连续录屏会话（DXGI 1.5 `DuplicateOutput1` + `R16G16B16A16_FLOAT`）：
+///
+/// 相比 `xcap::VideoRecorder`（WGC 固定 8-bit `B8G8R8A8_UNORM`，HDR 屏上直接截断过曝并触发
+/// WGC 合成路径干扰浏览器 MPO 平面），本录屏器复用同一个 D3D11 设备、桌面复制会话与区域级
+/// Staging 纹理：
+/// - 未旋转屏幕仅 `CopySubresourceRegion` 拷贝录制选区，释放桌面帧后再 CPU 解码，降低带宽与延迟
+/// - 使用与截屏一致的 `SdrF16Lut` + `tonemap_scrgb_pixel` 色调映射，杜绝 HDR 过曝发白
+/// - 支持录制中无闪烁原地切换录制区域（`set_region`），以及在 `DXGI_ERROR_ACCESS_LOST` 后自动重建
+pub struct HdrDxgiRecorder(RefCell<HdrDxgiRecorderInner>);
+
+struct HdrDxgiRecorderInner {
+    dev_name: String,
+    bounds: PhysicalRect,
+    region: PhysicalRect,
+    sdr_white_raw: u32,
+    sdr_white_scale: f32,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    dupl: IDXGIOutputDuplication,
+    rotation: DXGI_MODE_ROTATION,
+    staging: Option<(ID3D11Texture2D, D3D11_TEXTURE2D_DESC)>,
+    had_valid_frame: bool,
+}
+
+impl HdrDxgiRecorder {
+    /// 若 `bounds` 对应显示器启用了 HDR，则创建持久化 DXGI 1.5 浮点录屏会话；
+    /// 非 HDR 显示器返回 `Ok(None)`，由调用方继续走常规 WGC 路径。
+    pub fn try_start(
+        bounds: PhysicalRect,
+        region: PhysicalRect,
+    ) -> windows::core::Result<Option<Self>> {
+        let Some(dev_name) = monitor_device_name(bounds) else {
+            return Ok(None);
+        };
+        let Some(state) = query_all_display_hdr()
+            .into_iter()
+            .find(|s| s.device_name.eq_ignore_ascii_case(&dev_name))
+        else {
+            return Ok(None);
+        };
+        if !state.advanced_color_enabled {
+            return Ok(None);
+        }
+
+        let sdr_white_raw = state.sdr_white_raw;
+        let sdr_white_scale = state.sdr_white_scale();
+        let Some((device, context, dupl, rotation)) =
+            open_hdr_duplication(&dev_name, bounds, sdr_white_scale)?
+        else {
+            return Ok(None);
+        };
+
+        Ok(Some(Self(RefCell::new(HdrDxgiRecorderInner {
+            dev_name,
+            bounds,
+            region,
+            sdr_white_raw,
+            sdr_white_scale,
+            device,
+            context,
+            dupl,
+            rotation,
+            staging: None,
+            had_valid_frame: false,
+        }))))
+    }
+
+    /// 录制中拖拽移动把手时原地更新录制区域，不重建 D3D11 / DXGI 会话，避免画面闪烁或丢帧。
+    pub fn set_region(&self, region: PhysicalRect) {
+        self.0.borrow_mut().region = region;
+    }
+
+    /// 获取下一帧选区画面（不透明 sRGB RGBA）。画面未变化超时或会话短暂重建时返回 `None`。
+    pub fn next(&self, timeout: Duration) -> Option<RgbaImage> {
+        let timeout_ms = timeout.as_millis().clamp(1, u32::MAX as u128) as u32;
+        let mut inner = self.0.borrow_mut();
+        match inner.acquire_once(timeout_ms) {
+            Ok(frame) => frame,
+            Err(err) if err.code() == DXGI_ERROR_ACCESS_LOST => {
+                tracing::debug!(
+                    device = %inner.dev_name,
+                    "HDR DXGI 录屏会话丢失，尝试自动重建"
+                );
+                if let Err(re_err) = inner.recreate() {
+                    tracing::warn!(
+                        device = %inner.dev_name,
+                        "HDR DXGI 录屏会话重建失败：{re_err}"
+                    );
+                }
+                None
+            }
+            Err(err) => {
+                tracing::debug!(device = %inner.dev_name, "HDR DXGI 录屏取帧失败：{err}");
+                None
+            }
+        }
+    }
+}
+
+impl HdrDxgiRecorderInner {
+    fn recreate(&mut self) -> windows::core::Result<()> {
+        self.staging = None;
+        self.had_valid_frame = false;
+        // 短暂让出时间片，等待 DWM 完成模式切换或 UAC 桌面恢复
+        std::thread::sleep(Duration::from_millis(30));
+        if let Some(state) = query_all_display_hdr()
+            .into_iter()
+            .find(|s| s.device_name.eq_ignore_ascii_case(&self.dev_name))
+        {
+            self.sdr_white_raw = state.sdr_white_raw;
+            self.sdr_white_scale = state.sdr_white_scale();
+        }
+        let Some((device, context, dupl, rotation)) =
+            open_hdr_duplication(&self.dev_name, self.bounds, self.sdr_white_scale)?
+        else {
+            return Err(windows::core::Error::empty());
+        };
+        self.device = device;
+        self.context = context;
+        self.dupl = dupl;
+        self.rotation = rotation;
+        Ok(())
+    }
+
+    fn ensure_staging(
+        &mut self,
+        src_desc: &D3D11_TEXTURE2D_DESC,
+        width: u32,
+        height: u32,
+    ) -> windows::core::Result<()> {
+        let needs_new = match self.staging {
+            Some((_, ref cur)) => {
+                cur.Width != width || cur.Height != height || cur.Format != src_desc.Format
+            }
+            None => true,
+        };
+        if needs_new {
+            // SAFETY: 参数均来自合法的 D3D11 设备与桌面纹理描述。
+            let created = unsafe { create_staging_sized(&self.device, src_desc, width, height)? };
+            self.staging = Some(created);
+        }
+        Ok(())
+    }
+
+    fn acquire_once(&mut self, timeout_ms: u32) -> windows::core::Result<Option<RgbaImage>> {
+        let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut resource: Option<IDXGIResource> = None;
+        // SAFETY: 标准 DXGI 桌面复制取帧流程，成功分支均在解码前成对调用 ReleaseFrame。
+        unsafe {
+            match self
+                .dupl
+                .AcquireNextFrame(timeout_ms, &mut frame_info, &mut resource)
+            {
+                Ok(()) => {}
+                Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+                Err(err) => return Err(err),
+            }
+
+            // 已有有效帧后，仅指针移动且无像素脏区通知时跳过拷贝与解码（上层会单独叠加鼠标）
+            if self.had_valid_frame
+                && frame_info.LastPresentTime == 0
+                && frame_info.TotalMetadataBufferSize == 0
+            {
+                let _ = self.dupl.ReleaseFrame();
+                return Ok(None);
+            }
+
+            let Some(res) = resource else {
+                let _ = self.dupl.ReleaseFrame();
+                return Ok(None);
+            };
+            let tex: ID3D11Texture2D = match res.cast() {
+                Ok(t) => t,
+                Err(err) => {
+                    let _ = self.dupl.ReleaseFrame();
+                    return Err(err);
+                }
+            };
+            let mut src_desc = D3D11_TEXTURE2D_DESC::default();
+            tex.GetDesc(&mut src_desc);
+
+            let is_unrotated = self.rotation != DXGI_MODE_ROTATION_ROTATE90
+                && self.rotation != DXGI_MODE_ROTATION_ROTATE180
+                && self.rotation != DXGI_MODE_ROTATION_ROTATE270;
+
+            let copy_ok = if is_unrotated {
+                if let Some(box_rect) =
+                    compute_copy_box(src_desc.Width, src_desc.Height, self.region)
+                {
+                    let rw = box_rect.right - box_rect.left;
+                    let rh = box_rect.bottom - box_rect.top;
+                    if self.ensure_staging(&src_desc, rw, rh).is_ok() {
+                        if let Some((ref staging, _)) = self.staging {
+                            self.context.CopySubresourceRegion(
+                                staging,
+                                0,
+                                0,
+                                0,
+                                0,
+                                &tex,
+                                0,
+                                Some(&box_rect),
+                            );
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else if self
+                .ensure_staging(&src_desc, src_desc.Width, src_desc.Height)
+                .is_ok()
+            {
+                if let Some((ref staging, _)) = self.staging {
+                    self.context.CopyResource(staging, &tex);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            // 拷贝入 Staging 后立即释放 DXGI 桌面帧，避免持锁期间阻塞 DWM 呈现
+            let _ = self.dupl.ReleaseFrame();
+            if !copy_ok {
+                return Ok(None);
+            }
+
+            let Some((ref staging, ref staging_desc)) = self.staging else {
+                return Ok(None);
+            };
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+
+            if !self.had_valid_frame
+                && frame_info.LastPresentTime == 0
+                && looks_all_black_mapped(&mapped, staging_desc)
+            {
+                self.context.Unmap(staging, 0);
+                return Ok(None);
+            }
+
+            let decoded = decode_mapped(
+                &mapped,
+                staging_desc,
+                self.sdr_white_raw,
+                self.sdr_white_scale,
+            );
+            self.context.Unmap(staging, 0);
+
+            let Some(img) = decoded else {
+                return Ok(None);
+            };
+            self.had_valid_frame = true;
+
+            if is_unrotated {
+                Ok(Some(img))
+            } else {
+                let rotated = apply_rotation(img, self.rotation);
+                Ok(crate::imaging::crop_opaque(&rotated, self.region).ok())
+            }
+        }
+    }
+}
+
+fn open_hdr_duplication(
+    dev_name: &str,
+    bounds: PhysicalRect,
+    sdr_white_scale: f32,
+) -> windows::core::Result<
+    Option<(
+        ID3D11Device,
+        ID3D11DeviceContext,
+        IDXGIOutputDuplication,
+        DXGI_MODE_ROTATION,
+    )>,
+> {
+    let Some((adapter, output)) = find_dxgi_output(dev_name, bounds)? else {
+        return Ok(None);
+    };
+
+    // 用 IDXGIOutput6 二次确认色彩空间确实是 HDR10（避免把 Windows 11 24H2 的纯 SDR 自动色彩管理 ACM 误判为 HDR）
+    if let Ok(output6) = output.cast::<IDXGIOutput6>() {
+        // SAFETY: 纯查询。
+        if let Ok(desc1) = unsafe { output6.GetDesc1() } {
+            if desc1.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+                && sdr_white_scale <= 1.05
+            {
+                return Ok(None);
+            }
+        }
+    }
+
+    let output5: IDXGIOutput5 = output.cast()?;
+
+    // SAFETY: 创建 D3D11 设备与 DXGI 1.5 浮点桌面复制会话。
+    unsafe {
+        let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+        let mut device: Option<ID3D11Device> = None;
+        let mut context: Option<ID3D11DeviceContext> = None;
+        D3D11CreateDevice(
+            Some(&adapter.cast()?),
+            D3D_DRIVER_TYPE_UNKNOWN,
+            Default::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            Some(&levels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )?;
+        let device = device.ok_or_else(windows::core::Error::empty)?;
+        let context = context.ok_or_else(windows::core::Error::empty)?;
+        let formats = [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM];
+        let dupl: IDXGIOutputDuplication = output5.DuplicateOutput1(&device, 0, &formats)?;
+        let rotation = dupl.GetDesc().Rotation;
+        Ok(Some((device, context, dupl, rotation)))
+    }
+}
+
+/// 将录屏选区夹在纹理范围内并生成 `CopySubresourceRegion` 所需的 `D3D11_BOX`。
+fn compute_copy_box(tex_w: u32, tex_h: u32, region: PhysicalRect) -> Option<D3D11_BOX> {
+    if tex_w == 0 || tex_h == 0 || region.width == 0 || region.height == 0 {
+        return None;
+    }
+    let max_x = tex_w as i32;
+    let max_y = tex_h as i32;
+    let left = region.x.clamp(0, max_x) as u32;
+    let top = region.y.clamp(0, max_y) as u32;
+    let right = region.right().clamp(0, max_x) as u32;
+    let bottom = region.bottom().clamp(0, max_y) as u32;
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some(D3D11_BOX {
+        left,
+        top,
+        front: 0,
+        right,
+        bottom,
+        back: 1,
+    })
+}
+
 fn capture_dxgi_hdr(
     dev_name: &str,
     bounds: PhysicalRect,
@@ -380,11 +732,17 @@ fn capture_dxgi_hdr(
     }
 }
 
-unsafe fn create_staging(
+unsafe fn create_staging_sized(
     device: &ID3D11Device,
     src: &D3D11_TEXTURE2D_DESC,
-) -> windows::core::Result<ID3D11Texture2D> {
+    width: u32,
+    height: u32,
+) -> windows::core::Result<(ID3D11Texture2D, D3D11_TEXTURE2D_DESC)> {
     let mut desc = *src;
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
     desc.Usage = D3D11_USAGE_STAGING;
     desc.BindFlags = 0;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
@@ -393,7 +751,14 @@ unsafe fn create_staging(
     unsafe {
         device.CreateTexture2D(&desc, None, Some(&mut staging))?;
     }
-    staging.ok_or_else(windows::core::Error::empty)
+    Ok((staging.ok_or_else(windows::core::Error::empty)?, desc))
+}
+
+unsafe fn create_staging(
+    device: &ID3D11Device,
+    src: &D3D11_TEXTURE2D_DESC,
+) -> windows::core::Result<ID3D11Texture2D> {
+    unsafe { create_staging_sized(device, src, src.Width, src.Height).map(|(tex, _)| tex) }
 }
 
 /// 在极少数显卡驱动上，DuplicateOutput1 的首帧（LastPresentTime == 0）可能是未初始化的全黑帧；
@@ -526,32 +891,50 @@ unsafe fn decode_mapped(
         let sdr_lut = sdr_f16_lut_for(sdr_white_raw, sdr_white_scale);
         let f16_lut = f16_to_f32_lut();
         let inv_white = 1.0 / sdr_white_scale.max(1.0);
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(1, 8))
-            .unwrap_or(4)
-            .min(h.max(1));
-        let rows_per_chunk = h.div_ceil(threads);
         let row_bytes_out = w * 4;
         let row_bytes_in = w * 8;
-
-        std::thread::scope(|scope| {
-            for (chunk_idx, dst_chunk) in out.chunks_mut(rows_per_chunk * row_bytes_out).enumerate() {
-                let start_y = chunk_idx * rows_per_chunk;
-                let sdr_lut_ref = &*sdr_lut;
-                scope.spawn(move || {
-                    let row_count = dst_chunk.len() / row_bytes_out;
-                    for dy in 0..row_count {
-                        let y = start_y + dy;
-                        // SAFETY: y < h，每行只读 row_bytes_in 字节，落在已 Map 的 staging 纹理内。
-                        let src = unsafe {
-                            std::slice::from_raw_parts(base.as_ptr().add(y * pitch), row_bytes_in)
-                        };
-                        let dst = &mut dst_chunk[dy * row_bytes_out..(dy + 1) * row_bytes_out];
-                        decode_f16_row(src, dst, sdr_lut_ref, f16_lut, inv_white);
-                    }
-                });
+        // 区域录屏（如 600×400）单线程查表解码不足 1ms，避免每帧频繁起停 OS 线程
+        if w * h < 512_000 {
+            let sdr_lut_ref = &*sdr_lut;
+            for y in 0..h {
+                // SAFETY: y < h，每行只读 row_bytes_in 字节，落在已 Map 的 staging 纹理内。
+                let src = unsafe {
+                    std::slice::from_raw_parts(base.as_ptr().add(y * pitch), row_bytes_in)
+                };
+                let dst = &mut out[y * row_bytes_out..(y + 1) * row_bytes_out];
+                decode_f16_row(src, dst, sdr_lut_ref, f16_lut, inv_white);
             }
-        });
+        } else {
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get().clamp(1, 8))
+                .unwrap_or(4)
+                .min(h.max(1));
+            let rows_per_chunk = h.div_ceil(threads);
+
+            std::thread::scope(|scope| {
+                for (chunk_idx, dst_chunk) in
+                    out.chunks_mut(rows_per_chunk * row_bytes_out).enumerate()
+                {
+                    let start_y = chunk_idx * rows_per_chunk;
+                    let sdr_lut_ref = &*sdr_lut;
+                    scope.spawn(move || {
+                        let row_count = dst_chunk.len() / row_bytes_out;
+                        for dy in 0..row_count {
+                            let y = start_y + dy;
+                            // SAFETY: y < h，每行只读 row_bytes_in 字节，落在已 Map 的 staging 纹理内。
+                            let src = unsafe {
+                                std::slice::from_raw_parts(
+                                    base.as_ptr().add(y * pitch),
+                                    row_bytes_in,
+                                )
+                            };
+                            let dst = &mut dst_chunk[dy * row_bytes_out..(dy + 1) * row_bytes_out];
+                            decode_f16_row(src, dst, sdr_lut_ref, f16_lut, inv_white);
+                        }
+                    });
+                }
+            });
+        }
     } else if desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM {
         for y in 0..h {
             let src = unsafe { std::slice::from_raw_parts(base.0.add(y * pitch), w * 4) };
@@ -654,6 +1037,21 @@ fn linear_to_srgb_exact_u8(linear: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compute_copy_box_clamps_and_rejects_empty_regions() {
+        let b = compute_copy_box(2560, 1440, PhysicalRect::new(100, 200, 640, 480)).unwrap();
+        assert_eq!((b.left, b.top, b.right, b.bottom), (100, 200, 740, 680));
+        assert_eq!((b.front, b.back), (0, 1));
+
+        // 超出屏幕边界时安全夹紧
+        let clamped = compute_copy_box(1920, 1080, PhysicalRect::new(-20, 1000, 200, 200)).unwrap();
+        assert_eq!((clamped.left, clamped.top, clamped.right, clamped.bottom), (0, 1000, 180, 1080));
+
+        // 完全在屏外或零尺寸返回 None
+        assert!(compute_copy_box(1920, 1080, PhysicalRect::new(2000, 0, 100, 100)).is_none());
+        assert!(compute_copy_box(1920, 1080, PhysicalRect::new(10, 10, 0, 100)).is_none());
+    }
 
     #[test]
     fn f16_decoder_handles_standard_scrgb_values() {

@@ -25,6 +25,7 @@ pub mod pulse_categories;
 pub mod pulse_sensors;
 pub mod recall_stream;
 pub mod rules;
+pub mod simple_mode;
 pub mod storage_stats;
 pub mod thumbs;
 pub mod window;
@@ -55,7 +56,9 @@ use crate::storage::screen_record::{
 };
 use crate::{clipboard, imaging, input_stats, platform};
 
-pub use window::{open_settings_window, open_window, WINDOW};
+pub use window::{
+    open_settings_window, open_simple_window, open_window, toggle_resume_window, WINDOW,
+};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const COMPANION_EVERY_TICKS: u64 = 10; // 每 10 秒采样一次 WASAPI 伴随音频
@@ -1630,6 +1633,84 @@ pub fn delete_frame(app: &AppHandle, frame_id: i64) -> AppResult<bool> {
     }
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("frames"));
     Ok(true)
+}
+
+/// 原子批量删除一组活动会话及其关联截帧：
+/// 按 `MAINT_LOCK -> CAPTURE_COMMIT_GATE -> SQLite 单事务` 锁序执行，避免删会话期间新帧写入成为孤儿帧，
+/// 并一次性批量清理缩略图与磁盘原图，避免逐帧删表造成的 O(M×T) 目录扫盘与事件风暴。
+pub fn delete_sessions_and_frames(app: &AppHandle, session_ids: &[i64]) -> AppResult<usize> {
+    if session_ids.is_empty() {
+        return Ok(0);
+    }
+    let mut unique_sids: Vec<i64> = session_ids.to_vec();
+    unique_sids.sort_unstable();
+    unique_sids.dedup();
+
+    let _maint_guard = storage_stats::lock_maintenance();
+    let st = state(app);
+    let cfg = st.screen_record_settings();
+
+    let (deleted_sessions, deleted_frame_ids, queued): (usize, Vec<i64>, Vec<(String, PathBuf)>) = {
+        let _commit_gate = capture_worker::lock_capture_commit_gate();
+        st.db.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let mut items: Vec<(i64, String)> = Vec::new();
+            let mut seen_fids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+            {
+                let mut stmt = tx.prepare("SELECT id, rel_path FROM sr_frames WHERE session_id = ?1")?;
+                for &sid in &unique_sids {
+                    let rows = stmt.query_map([sid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+                    for pair in rows {
+                        let (fid, rel) = pair?;
+                        if seen_fids.insert(fid) {
+                            items.push((fid, rel));
+                        }
+                    }
+                }
+            }
+            let mut pending = Vec::with_capacity(items.len());
+            let mut frame_ids = Vec::with_capacity(items.len());
+            for (fid, rel) in &items {
+                frame_ids.push(*fid);
+                crate::storage::fts_delete(&tx, "sr_frames_fts", *fid)?;
+                let abs = storage_stats::resolve_frame_abs_path(&st.paths, &cfg, rel);
+                let key = storage_stats::enqueue_pending_unlink_tx(&tx, &abs)?;
+                pending.push((key, abs));
+            }
+            for &sid in &unique_sids {
+                tx.execute("DELETE FROM sr_frames WHERE session_id = ?1", [sid])?;
+            }
+            let mut count = 0usize;
+            for &sid in &unique_sids {
+                count += tx.execute("DELETE FROM sr_sessions WHERE id = ?1", [sid])?;
+            }
+            simple_mode::cleanup_deleted_sessions(&tx, &unique_sids)?;
+            tx.commit()?;
+            if !frame_ids.is_empty() {
+                invalidate_frame_bytes_cache();
+            }
+            Ok((count, frame_ids, pending))
+        })?
+    };
+
+    if !deleted_frame_ids.is_empty() {
+        thumbs::remove_thumbs_for_frames(&st.paths, &deleted_frame_ids);
+    }
+    let mut deferred = 0usize;
+    for (key, abs) in queued {
+        if storage_stats::try_unlink_and_clear_key(&st.db, &key, &abs).is_err() {
+            deferred += 1;
+        }
+    }
+    if deferred > 0 {
+        tracing::warn!(
+            deferred,
+            "删除活动时刻时有部分截图文件正被占用，已登记待删队列将自动回收"
+        );
+    }
+    bump_session_rev();
+    let _ = app.emit(events::SCREEN_RECORD_CHANGED, None::<&str>);
+    Ok(deleted_sessions)
 }
 
 pub fn insert_manual_session(app: &AppHandle, input: ManualSessionInput) -> AppResult<i64> {

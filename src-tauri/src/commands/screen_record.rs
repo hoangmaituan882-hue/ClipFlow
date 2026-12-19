@@ -1,7 +1,7 @@
 //! 「屏幕时间」全部 Tauri IPC 命令（全异步 `blocking(...)` 防止阻塞主线程）。
 
 use tauri::ipc::Channel;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 use crate::commands::blocking;
 use crate::error::AppResult;
@@ -204,6 +204,21 @@ pub async fn screen_record_set_privacy_blur(app: AppHandle, blur: bool) -> AppRe
 #[tauri::command]
 pub async fn screen_record_open_window(app: AppHandle, tab: Option<String>) -> AppResult<()> {
     svc::open_window(&app, tab.as_deref());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn screen_record_open_simple_window(
+    app: AppHandle,
+    section: Option<String>,
+) -> AppResult<()> {
+    svc::open_simple_window(&app, section.as_deref());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn screen_record_toggle_resume_window(app: AppHandle) -> AppResult<()> {
+    svc::toggle_resume_window(&app);
     Ok(())
 }
 
@@ -880,4 +895,298 @@ pub async fn screen_record_delete_manual_sessions(
     session_ids: Vec<i64>,
 ) -> AppResult<usize> {
     blocking(move || sr_backfill::delete_manual_sessions(&app, session_ids)).await
+}
+
+// ───────────────────────── 屏幕时间简洁模式（1:1 Screencap 独立窗）命令 ─────────────────────────
+
+#[tauri::command]
+pub async fn screen_record_simple_day(
+    app: AppHandle,
+    day_key: String,
+) -> AppResult<crate::screen_record::simple_mode::SimpleDayPayload> {
+    blocking(move || {
+        let st = crate::state::state(&app);
+        st.db
+            .with(|c| crate::screen_record::simple_mode::query_day(c, &day_key))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_threads(
+    app: AppHandle,
+    end_day_key: String,
+    days: Option<i64>,
+) -> AppResult<crate::screen_record::simple_mode::SimpleThreadsPayload> {
+    blocking(move || {
+        let st = crate::state::state(&app);
+        st.db.with(|c| {
+            crate::screen_record::simple_mode::query_threads_week(c, &end_day_key, days.unwrap_or(7))
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_thread_detail(
+    app: AppHandle,
+    thread_key: String,
+    end_day_key: String,
+    days: Option<i64>,
+    before_day_key: Option<String>,
+    day_limit: Option<usize>,
+) -> AppResult<crate::screen_record::simple_mode::SimpleThreadDetailPayload> {
+    blocking(move || {
+        let st = crate::state::state(&app);
+        st.db.with(|c| {
+            crate::screen_record::simple_mode::query_thread_detail(
+                c,
+                &thread_key,
+                &end_day_key,
+                days.unwrap_or(0),
+                before_day_key.as_deref(),
+                day_limit.unwrap_or(14),
+            )
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_moment_detail(
+    app: AppHandle,
+    day_key: String,
+    moment_id: i64,
+) -> AppResult<crate::screen_record::simple_mode::SimpleMomentDetailPayload> {
+    blocking(move || {
+        let st = crate::state::state(&app);
+        st.db.with(|c| {
+            crate::screen_record::simple_mode::query_moment_detail(c, &day_key, moment_id)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_canvas(
+    app: AppHandle,
+    day_key: String,
+) -> AppResult<crate::screen_record::simple_mode::SimpleCanvasPayload> {
+    blocking(move || {
+        let st = crate::state::state(&app);
+        st.db
+            .with(|c| crate::screen_record::simple_mode::query_canvas(c, &day_key))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_search(
+    app: AppHandle,
+    query: String,
+    day_key: Option<String>,
+    limit: Option<i64>,
+) -> AppResult<crate::screen_record::simple_mode::SimpleSearchPayload> {
+    blocking(move || {
+        let st = crate::state::state(&app);
+        st.db.with(|c| {
+            crate::screen_record::simple_mode::search(
+                c,
+                &query,
+                day_key.as_deref(),
+                limit.unwrap_or(48),
+            )
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_rename_thread(
+    app: AppHandle,
+    thread_key: String,
+    new_name: String,
+) -> AppResult<()> {
+    blocking(move || {
+        let st = crate::state::state(&app);
+        st.db.with(|c| {
+            crate::screen_record::simple_mode::rename_thread(c, &thread_key, &new_name)
+        })?;
+        svc::bump_session_rev();
+        let _ = app.emit(crate::events::SCREEN_RECORD_CHANGED, Some("sessions"));
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_merge_thread(
+    app: AppHandle,
+    from_key: String,
+    into_key: String,
+) -> AppResult<()> {
+    blocking(move || {
+        let st = crate::state::state(&app);
+        st.db.with(|c| {
+            crate::screen_record::simple_mode::merge_thread(c, &from_key, &into_key)
+        })?;
+        svc::bump_session_rev();
+        let _ = app.emit(crate::events::SCREEN_RECORD_CHANGED, Some("sessions"));
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_set_category(
+    app: AppHandle,
+    thread_key: String,
+    category: String,
+) -> AppResult<()> {
+    blocking(move || {
+        let st = crate::state::state(&app);
+        st.db.with(|c| {
+            crate::screen_record::simple_mode::set_thread_category(c, &thread_key, &category)
+        })?;
+        svc::bump_session_rev();
+        let _ = app.emit(crate::events::SCREEN_RECORD_CHANGED, Some("sessions"));
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_move_moment(
+    app: AppHandle,
+    session_ids: Vec<i64>,
+    target_thread_key: Option<String>,
+    new_thread_name: Option<String>,
+) -> AppResult<()> {
+    blocking(move || {
+        let st = crate::state::state(&app);
+        st.db.with(|c| {
+            crate::screen_record::simple_mode::move_moment(
+                c,
+                &session_ids,
+                target_thread_key.as_deref(),
+                new_thread_name.as_deref(),
+            )
+        })?;
+        svc::bump_session_rev();
+        let _ = app.emit(crate::events::SCREEN_RECORD_CHANGED, Some("sessions"));
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_not_this_thread(
+    app: AppHandle,
+    session_ids: Vec<i64>,
+) -> AppResult<()> {
+    blocking(move || {
+        let st = crate::state::state(&app);
+        st.db
+            .with(|c| crate::screen_record::simple_mode::not_this_thread(c, &session_ids))?;
+        svc::bump_session_rev();
+        let _ = app.emit(crate::events::SCREEN_RECORD_CHANGED, Some("sessions"));
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_split_moment(
+    app: AppHandle,
+    session_id: i64,
+    before_ts_ms: i64,
+) -> AppResult<i64> {
+    blocking(move || {
+        let st = crate::state::state(&app);
+        let new_id = st.db.with(|c| {
+            crate::screen_record::simple_mode::split_moment(c, session_id, before_ts_ms)
+        })?;
+        svc::bump_session_rev();
+        let _ = app.emit(crate::events::SCREEN_RECORD_CHANGED, Some("sessions"));
+        Ok(new_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_delete_moment(
+    app: AppHandle,
+    session_ids: Vec<i64>,
+) -> AppResult<usize> {
+    blocking(move || svc::delete_sessions_and_frames(&app, &session_ids)).await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_open_place(
+    app: AppHandle,
+    url: Option<String>,
+    exe_path: Option<String>,
+) -> AppResult<()> {
+    blocking(move || {
+        crate::screen_record::simple_mode::open_place(&app, url.as_deref(), exe_path.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_resume_palette(
+    app: AppHandle,
+    end_day_key: Option<String>,
+    current_exe_key: Option<String>,
+) -> AppResult<crate::screen_record::simple_mode::SimpleResumePayload> {
+    blocking(move || {
+        let dk = end_day_key
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+        crate::state::state(&app).db.with(|c| {
+            crate::screen_record::simple_mode::query_resume_palette(
+                c,
+                &dk,
+                current_exe_key.as_deref(),
+            )
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_resume_thread(
+    app: AppHandle,
+    thread_key: String,
+    end_day_key: Option<String>,
+    single_place_index: Option<usize>,
+) -> AppResult<crate::screen_record::simple_mode::SimpleResumeOutcome> {
+    blocking(move || {
+        let dk = end_day_key
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+        // 仅在数据库锁内解析待唤起目标，立刻释放锁后再执行外部进程/URL 启动与切窗，绝不阻塞后台追踪与缩略图协议
+        let (thread_name, targets) = crate::state::state(&app).db.with(|c| {
+            crate::screen_record::simple_mode::resolve_resume_targets(
+                c,
+                &dk,
+                &thread_key,
+                single_place_index,
+            )
+        })?;
+        Ok(crate::screen_record::simple_mode::execute_resume_targets(
+            &app,
+            thread_name,
+            &targets,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_simple_polish_headline(
+    app: AppHandle,
+    day_key: String,
+) -> AppResult<String> {
+    crate::screen_record::simple_mode::polish_day_headline(&app, &day_key).await
 }

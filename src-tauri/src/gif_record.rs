@@ -116,6 +116,8 @@ struct Active {
     interactive: bool,
     /// 遮罩现在能不能被录进去（按键显示、演示标注要能）
     capturable: bool,
+    /// 当前已下发到系统遮罩窗口的 `set_overlay_capturable` 状态（避免重复切换 WDA 属性）
+    applied_capturable: bool,
     /// 录制中开了一次截图：遮罩归截图用，不切穿透（见 `suspend_ui`）
     suspended: bool,
     stop: Arc<AtomicU8>,
@@ -231,12 +233,20 @@ pub fn start(
     let settings = st.settings.read().capture.clone();
     let rec = st.settings.read().record.clone();
     let stop = Arc::new(AtomicU8::new(RUNNING));
+    let initial_applied = effective_overlay_capturable(
+        rec.keystrokes,
+        local,
+        monitor.bounds,
+        &[],
+        monitor.scale_factor,
+    );
     *ACTIVE.lock() = Some(Active {
         monitor: monitor.clone(),
         rect: local,
         regions: Vec::new(),
         interactive: false,
         capturable: rec.keystrokes,
+        applied_capturable: initial_applied,
         suspended: false,
         stop: stop.clone(),
         moved: None,
@@ -255,15 +265,14 @@ pub fn start(
         global.y + global.height as i32 / 2,
     );
     let fallback = session.previous;
-    // 开了按键显示：页面把按键画在选区角落，遮罩得能被抓进去（选区里别的什么都不画，红框、工具条在选区外面）
-    let capturable = rec.keystrokes;
     app.run_on_main_thread(move || {
         // 底图藏起来露出真实桌面，遮罩全部鼠标穿透；焦点交给选区下面那个窗口，用户直接接着操作
         platform::backdrop::hide_all();
         overlay::for_each(&ui_app, |w| {
             let _ = w.set_ignore_cursor_events(true);
-            // 平时录制期间遮罩不能被录进去（控制条、选区框）
-            platform::set_overlay_capturable(w, capturable);
+            // 仅当控制条/把手实际压在录制选区内且未开启按键/标注时才排除捕获，
+            // 区域录制下保持 WDA_NONE，避免 Windows HDR 下 WDA_EXCLUDEFROMCAPTURE 触发 DWM 双重合成导致网页白闪
+            platform::set_overlay_capturable(w, initial_applied);
         });
         let _ = ui_app.emit(events::GIF_STATE, event);
         if let Some(target) = platform::window_at(cx, cy).or(fallback) {
@@ -347,33 +356,136 @@ pub fn start(
     Ok(())
 }
 
+/// 估算控制条或移动把手是否会压进录制选区（首帧 `set_regions` 到达前的保守判断）。
+fn estimated_overlay_overlaps(
+    local_rect: PhysicalRect,
+    monitor_bounds: PhysicalRect,
+    scale_factor: f64,
+) -> bool {
+    let s = scale_factor.max(1.0);
+    let toolbar_need = (52.0 * s).ceil() as i32;
+    let room_above = local_rect.y >= toolbar_need;
+    let room_below = (monitor_bounds.height as i32 - local_rect.bottom()) >= toolbar_need;
+    if !room_above && !room_below {
+        return true;
+    }
+    let handle_need = (36.0 * s).ceil() as i32;
+    let room_right = (monitor_bounds.width as i32 - local_rect.right()) >= handle_need;
+    !room_right
+}
+
+/// 判断已上报的可见交互控件区域（工具条、移动把手等）是否与录制选区重叠。
+/// 拖拽/按下/画笔时的全屏临时命中层不代表控件压进选区，跳过不计入重叠。
+fn overlay_overlaps_selection(
+    local_rect: PhysicalRect,
+    monitor_bounds: PhysicalRect,
+    regions: &[PhysicalRect],
+    scale_factor: f64,
+) -> bool {
+    if regions.is_empty() {
+        return estimated_overlay_overlaps(local_rect, monitor_bounds, scale_factor);
+    }
+    regions.iter().any(|r| {
+        let is_fullscreen_hit_layer = r.x <= 0
+            && r.y <= 0
+            && r.width >= monitor_bounds.width
+            && r.height >= monitor_bounds.height;
+        !is_fullscreen_hit_layer && r.intersect(&local_rect).is_some()
+    })
+}
+
+/// 计算实际下发给系统遮罩窗口的 `set_overlay_capturable`：
+/// - 需要录制按键显示/标注时必须为 `true`
+/// - 所有可见浮层都在录制选区之外时也保持 `true`（`WDA_NONE`），避免 Windows HDR 下
+///   `WDA_EXCLUDEFROMCAPTURE` 强制 DWM 双重合成、打断浏览器 MPO 动画引起白色闪烁
+/// - 仅当浮层控件实际压在选区内（如全屏或贴边录制）且不希望录进浮层时才设为 `false`
+fn effective_overlay_capturable(
+    user_capturable: bool,
+    local_rect: PhysicalRect,
+    monitor_bounds: PhysicalRect,
+    regions: &[PhysicalRect],
+    scale_factor: f64,
+) -> bool {
+    user_capturable
+        || !overlay_overlaps_selection(local_rect, monitor_bounds, regions, scale_factor)
+}
+
+fn apply_overlay_capturable(app: &AppHandle, on: bool) {
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        overlay::for_each(&ui, |w| platform::set_overlay_capturable(w, on));
+    });
+}
+
 /// 录制中拖了选区右下角的把手：录制区域挪到 `rect`（本屏局部物理坐标，大小不变）
-pub fn move_to(rect: PhysicalRect) {
-    if let Some(a) = ACTIVE.lock().as_mut() {
+pub fn move_to(app: &AppHandle, rect: PhysicalRect) {
+    let changed = {
+        let mut guard = ACTIVE.lock();
+        let Some(a) = guard.as_mut() else { return };
         let b = a.monitor.bounds;
         let x = rect.x.clamp(0, (b.width as i32 - rect.width as i32).max(0));
         let y = rect
             .y
             .clamp(0, (b.height as i32 - rect.height as i32).max(0));
-        a.moved = Some(PhysicalRect::new(x, y, rect.width, rect.height));
-        a.rect = PhysicalRect::new(x, y, rect.width, rect.height);
+        let next = PhysicalRect::new(x, y, rect.width, rect.height);
+        a.moved = Some(next);
+        a.rect = next;
+        if a.suspended {
+            None
+        } else {
+            let eff = effective_overlay_capturable(
+                a.capturable,
+                a.rect,
+                a.monitor.bounds,
+                &a.regions,
+                a.monitor.scale_factor,
+            );
+            if eff != a.applied_capturable {
+                a.applied_capturable = eff;
+                Some(eff)
+            } else {
+                None
+            }
+        }
+    };
+    if let Some(on) = changed {
+        apply_overlay_capturable(app, on);
     }
 }
 
-pub fn set_regions(regions: Vec<PhysicalRect>) {
-    if let Some(a) = ACTIVE.lock().as_mut() {
-        let origin = a.monitor.bounds;
-        a.regions = regions
-            .into_iter()
-            .map(|r| PhysicalRect::new(r.x + origin.x, r.y + origin.y, r.width, r.height))
-            .collect();
+pub fn set_regions(app: &AppHandle, regions: Vec<PhysicalRect>) {
+    let changed = {
+        let mut guard = ACTIVE.lock();
+        let Some(a) = guard.as_mut() else { return };
+        // 前端传来的已经是本屏局部物理坐标，与 `a.rect` 及 `update_interactive` 保持一致
+        a.regions = regions;
+        if a.suspended {
+            None
+        } else {
+            let eff = effective_overlay_capturable(
+                a.capturable,
+                a.rect,
+                a.monitor.bounds,
+                &a.regions,
+                a.monitor.scale_factor,
+            );
+            if eff != a.applied_capturable {
+                a.applied_capturable = eff;
+                Some(eff)
+            } else {
+                None
+            }
+        }
+    };
+    if let Some(on) = changed {
+        apply_overlay_capturable(app, on);
     }
 }
 
 /// 录制中遮罩能不能被录进去：选区里有演示用的标注、或者开了按键显示时要能（不然录不到），
-/// 都没有的时候不能（全屏录制时工具条压在选区里，别把它录进去）
+/// 都没有且浮层压在选区里时才排除（全屏录制时工具条压在选区里，别把它录进去）
 pub fn set_capturable(app: &AppHandle, on: bool) {
-    {
+    let changed = {
         let mut guard = ACTIVE.lock();
         let Some(a) = guard.as_mut() else { return };
         a.capturable = on;
@@ -381,11 +493,23 @@ pub fn set_capturable(app: &AppHandle, on: bool) {
         if a.suspended {
             return;
         }
+        let eff = effective_overlay_capturable(
+            a.capturable,
+            a.rect,
+            a.monitor.bounds,
+            &a.regions,
+            a.monitor.scale_factor,
+        );
+        if eff != a.applied_capturable {
+            a.applied_capturable = eff;
+            Some(eff)
+        } else {
+            None
+        }
+    };
+    if let Some(effective) = changed {
+        apply_overlay_capturable(app, effective);
     }
-    let ui = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        overlay::for_each(&ui, |w| platform::set_overlay_capturable(w, on));
-    });
 }
 
 /// 录完、保存。
@@ -561,7 +685,7 @@ fn run(ctx: &mut RecordCtx, mut recorder: ScreenRecorder) {
     let mut last_cursor: Option<(i32, i32)> = None;
     let mut frames = 0u32;
     let mut dropped = 0u32;
-    let mut last_progress: Option<Instant> = None;
+    let mut last_progress_sec: Option<u64> = None;
     loop {
         if ctx.stop.load(Ordering::SeqCst) != RUNNING {
             break;
@@ -572,12 +696,11 @@ fn run(ctx: &mut RecordCtx, mut recorder: ScreenRecorder) {
                 .compare_exchange(RUNNING, FINISH, Ordering::SeqCst, Ordering::SeqCst);
             break;
         }
-        // 用户拖了把手：录制区域换到新位置（大小不变），下一帧从新位置抓
+        // 用户拖了把手：录制区域原地换到新位置（大小不变），无需销毁重建底层采集会话
         let moved = ACTIVE.lock().as_mut().and_then(|a| a.moved.take());
         if let Some(local) = moved {
-            match ScreenRecorder::start(ctx.monitor.id, local) {
-                Ok(r) => {
-                    recorder = r;
+            match recorder.set_region(ctx.monitor.id, local) {
+                Ok(()) => {
                     ctx.local = local;
                     ctx.global = PhysicalRect::new(
                         ctx.monitor.bounds.x + local.x,
@@ -662,12 +785,15 @@ fn run(ctx: &mut RecordCtx, mut recorder: ScreenRecorder) {
             changed = false;
             last_cursor = cursor;
         }
-        if last_progress.is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
-            last_progress = Some(Instant::now());
+        // 工具条计时只显示到秒：按整秒变化推送，减少全屏透明覆盖层在录制期间的无谓重绘
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let elapsed_sec = elapsed_ms / 1000;
+        if last_progress_sec != Some(elapsed_sec) {
+            last_progress_sec = Some(elapsed_sec);
             let _ = ctx.app.emit(
                 events::GIF_PROGRESS,
                 Progress {
-                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    elapsed_ms,
                     max_ms: max.as_millis() as u64,
                     frames,
                 },
@@ -697,6 +823,14 @@ pub fn resume_ui(app: &AppHandle) {
         let Some(a) = guard.as_mut() else { return };
         a.suspended = false;
         a.interactive = false;
+        let effective = effective_overlay_capturable(
+            a.capturable,
+            a.rect,
+            a.monitor.bounds,
+            &a.regions,
+            a.monitor.scale_factor,
+        );
+        a.applied_capturable = effective;
         (
             GifStateEvent {
                 active: true,
@@ -704,7 +838,7 @@ pub fn resume_ui(app: &AppHandle) {
                 rect: a.rect,
                 prep: false,
             },
-            a.capturable,
+            effective,
         )
     };
     platform::backdrop::hide_all();
@@ -1478,6 +1612,55 @@ mod tests {
         // GIF 默认 720p：retina 上 1600×1000 的选区缩到 1152×720；480p 装进 854×480
         assert!((output_scale(RecordFormat::Gif, "720p", 1600, 1000) - 0.72).abs() < 1e-9);
         assert!((output_scale(RecordFormat::Gif, "480p", 1600, 800) - 854.0 / 1600.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn effective_overlay_capturable_avoids_wda_exclusion_for_regional_recording() {
+        let monitor = PhysicalRect::new(0, 0, 2560, 1440);
+        let region = PhysicalRect::new(300, 200, 960, 600);
+        // 首次启动尚未收到 regions：选区上下右侧都有足够空间，工具条与把手都在选区外 → 保持可捕获（WDA_NONE）
+        assert!(effective_overlay_capturable(false, region, monitor, &[], 1.0));
+
+        // 收到外置工具条与移动把手区域（都在选区外）→ 保持可捕获（WDA_NONE）
+        let outside_regions = vec![
+            PhysicalRect::new(900, 808, 360, 44),
+            PhysicalRect::new(1268, 772, 28, 28),
+        ];
+        assert!(effective_overlay_capturable(
+            false,
+            region,
+            monitor,
+            &outside_regions,
+            1.0
+        ));
+
+        // 拖拽时的全屏命中层不计入重叠 → 仍保持可捕获
+        let with_drag = vec![
+            PhysicalRect::new(900, 808, 360, 44),
+            PhysicalRect::new(0, 0, 2560, 1440),
+        ];
+        assert!(effective_overlay_capturable(
+            false, region, monitor, &with_drag, 1.0
+        ));
+
+        // 全屏录制（工具条落在选区内部）→ 未开启按键/标注时排除捕获，开启后恢复可捕获
+        let fullscreen = PhysicalRect::new(0, 0, 2560, 1440);
+        let inside_toolbar = vec![PhysicalRect::new(2192, 1388, 360, 44)];
+        assert!(!effective_overlay_capturable(false, fullscreen, monitor, &[], 1.0));
+        assert!(!effective_overlay_capturable(
+            false,
+            fullscreen,
+            monitor,
+            &inside_toolbar,
+            1.0
+        ));
+        assert!(effective_overlay_capturable(
+            true,
+            fullscreen,
+            monitor,
+            &inside_toolbar,
+            1.0
+        ));
     }
 
     #[test]

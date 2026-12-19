@@ -643,6 +643,18 @@ fn outside_click(app: &AppHandle) {
                 }
             }
         }
+        if let Some(resume) = ui.get_webview_window(crate::screen_record::window::RESUME_WINDOW) {
+            if platform::is_window_visible(&resume) {
+                let on_resume = platform::cursor_position().is_some_and(|c| {
+                    platform::native_handle(&resume)
+                        .ok()
+                        .is_some_and(|own| platform::window_at(c.0, c.1).is_some_and(|w| w.0 == own))
+                });
+                if !on_resume {
+                    platform::hide_window(&resume);
+                }
+            }
+        }
 
         // 2. 划词翻译面板
         if is_preview {

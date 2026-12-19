@@ -438,6 +438,8 @@ const GLASS_WINDOWS: &[&str] = &[
     "editor",
     crate::notes::MANAGER_WINDOW,
     crate::screen_record::WINDOW,
+    crate::screen_record::window::SIMPLE_WINDOW,
+    crate::screen_record::window::RESUME_WINDOW,
 ];
 
 pub fn refresh_visuals(app: &AppHandle) {

@@ -56,6 +56,8 @@ pub struct ScreenRecordMaintenanceRun {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ScreenRecordSettings {
+    /// 屏幕时间界面模式：`"full"`（默认：现有完整工作台）| `"simple"`（独立简洁窗口，1:1 Screencap 风格）
+    pub ui_mode: String,
     /// 是否开启后台屏幕时间统计
     pub enabled: bool,
     /// 是否开启视觉回溯抓帧（dHash 帧差去重 + 隐私守卫）
@@ -171,6 +173,7 @@ pub struct ScreenRecordSettings {
 impl Default for ScreenRecordSettings {
     fn default() -> Self {
         Self {
+            ui_mode: "full".into(),
             enabled: true,
             capture_enabled: false,
             capture_dir: String::new(),
@@ -853,6 +856,8 @@ pub struct HotkeySettings {
     pub island_ask: String,
     /// 打开「屏幕时间」独立工作台窗口
     pub screen_time: String,
+    /// 呼出「主题现场唤回」快捷浮层（默认留空，由用户在主设置「快捷键」中自行绑定）
+    pub screen_time_resume: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -877,6 +882,7 @@ impl Default for HotkeySettings {
             notes_open_last: keys.notes_open_last.into(),
             island_ask: keys.island_ask.into(),
             screen_time: keys.screen_time.into(),
+            screen_time_resume: String::new(),
             extra: Map::new(),
         }
     }

@@ -160,6 +160,8 @@ fn is_window_reclaim_eligible(
             | crate::translate::selection::WINDOW
             | crate::notes::MANAGER_WINDOW
             | crate::screen_record::window::WINDOW
+            | crate::screen_record::window::SIMPLE_WINDOW
+            | crate::screen_record::window::RESUME_WINDOW
     )
 }
 
@@ -466,7 +468,10 @@ fn classify_window(
         || label.starts_with("note-")
     {
         "notes"
-    } else if label == "screen-time" {
+    } else if label == "screen-time"
+        || label == crate::screen_record::window::SIMPLE_WINDOW
+        || label == crate::screen_record::window::RESUME_WINDOW
+    {
         "screenTime"
     } else if label == "toast" {
         "toast"

@@ -8,7 +8,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use windows::core::Interface;
-use windows::Win32::Foundation::{HWND, S_OK};
+use windows::Win32::Foundation::{HWND, RECT, S_OK};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL,
 };
@@ -24,9 +25,10 @@ use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow,
-    GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, SW_RESTORE, WS_EX_TOOLWINDOW,
+    GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    SetForegroundWindow, ShowWindow, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, SW_RESTORE,
+    WS_EX_TOOLWINDOW,
 };
 
 use super::util::{from_wide, handle_of, hwnd as to_hwnd, pcwstr, wide};
@@ -230,6 +232,46 @@ pub fn monitor_rect_for_window(handle: u64) -> Option<PhysicalRect> {
             return None;
         }
         Some(PhysicalRect::new(r.left, r.top, w, h_px))
+    }
+}
+
+/// 查询指定窗口的物理屏幕矩形（先解析顶层根窗口防子浮窗误裁，优先 DWM 真实可见边框过滤透明阴影区，回退 `GetWindowRect`）。
+pub fn window_rect_for_handle(handle: u64) -> Option<PhysicalRect> {
+    if handle == 0 {
+        return None;
+    }
+    let raw = to_hwnd(handle);
+    // SAFETY: 只读 Win32 窗口外框查询，先校验 IsWindow。
+    unsafe {
+        if !IsWindow(Some(raw)).as_bool() {
+            return None;
+        }
+        let root = GetAncestor(raw, GA_ROOT);
+        let h = if !root.is_invalid() && IsWindow(Some(root)).as_bool() {
+            root
+        } else {
+            raw
+        };
+        if IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        let dwm_ok = DwmGetWindowAttribute(
+            h,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok();
+        if !dwm_ok && GetWindowRect(h, &mut rect).is_err() {
+            return None;
+        }
+        let w = (rect.right - rect.left).max(0) as u32;
+        let h_px = (rect.bottom - rect.top).max(0) as u32;
+        if w < 120 || h_px < 100 {
+            return None;
+        }
+        Some(PhysicalRect::new(rect.left, rect.top, w, h_px))
     }
 }
 

@@ -198,6 +198,10 @@ impl FrameDeduper {
 /// 列表/时间轴统一缩略图最大宽度（像素）与有损 WebP 品质：单张约 8–15 KB，零常驻内存。
 pub const THUMB_MAX_WIDTH: u32 = 420;
 pub const THUMB_WEBP_QUALITY: f32 = 72.0;
+/// 简洁模式 3 列大卡片按需高清缩略图（对齐 Screencap MomentView `maxPixels: 760`），单张约 18–32 KB，
+/// 解码位图仅 ~1.4 MB（比直接解 2K/4K 原图省 10 倍 WebView 内存），且仅对可见卡片懒生成。
+pub const THUMB_HD_MAX_WIDTH: u32 = 760;
+pub const THUMB_HD_WEBP_QUALITY: f32 = 78.0;
 pub const COMPACT_MAX_WIDTH: u32 = 1920;
 pub const COMPACT_WEBP_QUALITY: f32 = 78.0;
 pub const HIGH_WEBP_QUALITY: f32 = 85.0;
@@ -259,6 +263,11 @@ pub fn encode_webp_lossy(
 /// 编码 420px 宽的轻量化时间轴缩略图（有损 WebP q72，单张约 8–15 KB）。
 pub fn encode_frame_thumbnail(img: &RgbaImage) -> AppResult<Vec<u8>> {
     encode_webp_lossy(img, THUMB_WEBP_QUALITY, Some(THUMB_MAX_WIDTH))
+}
+
+/// 编码 760px 宽的大卡片高清缩略图（有损 WebP q78，用于简洁模式 3 列卡片高 DPI 清晰度）。
+pub fn encode_frame_thumbnail_hd(img: &RgbaImage) -> AppResult<Vec<u8>> {
+    encode_webp_lossy(img, THUMB_HD_WEBP_QUALITY, Some(THUMB_HD_MAX_WIDTH))
 }
 
 /// 按目标体积 KB 二分搜索有损 WebP 品质（用于历史原图压缩与单应用自定义体积上限）。

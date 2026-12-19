@@ -649,8 +649,79 @@ export const screenRecord = {
   setPaused: (paused: boolean) => call<boolean>('screen_record_set_paused', { paused }),
   setPrivacyBlur: (blur: boolean) => call<boolean>('screen_record_set_privacy_blur', { blur }),
   openWindow: (tab?: string | null) => call<void>('screen_record_open_window', { tab: tab ?? null }),
+  openSimpleWindow: (section?: string | null) =>
+    call<void>('screen_record_open_simple_window', { section: section ?? null }),
+  toggleResumeWindow: () => call<void>('screen_record_toggle_resume_window'),
   openSettingsWindow: (section?: string | null) =>
     call<void>('screen_record_open_settings_window', { section: section ?? null }),
+  simpleDay: (dayKey: string) =>
+    call<import('./types').SimpleDayPayload>('screen_record_simple_day', { dayKey }),
+  simpleThreads: (endDayKey: string, days = 7) =>
+    call<import('./types').SimpleThreadsPayload>('screen_record_simple_threads', { endDayKey, days }),
+  simpleThreadDetail: (
+    threadKey: string,
+    endDayKey: string,
+    days = 0,
+    beforeDayKey?: string | null,
+    dayLimit = 14,
+  ) =>
+    call<import('./types').SimpleThreadDetailPayload>('screen_record_simple_thread_detail', {
+      threadKey,
+      endDayKey,
+      days,
+      beforeDayKey: beforeDayKey ?? null,
+      dayLimit,
+    }),
+  simpleMomentDetail: (dayKey: string, momentId: number) =>
+    call<import('./types').SimpleMomentDetailPayload>('screen_record_simple_moment_detail', {
+      dayKey,
+      momentId,
+    }),
+  simpleCanvas: (dayKey: string) =>
+    call<import('./types').SimpleCanvasPayload>('screen_record_simple_canvas', { dayKey }),
+  simpleSearch: (query: string, dayKey?: string | null, limit = 48) =>
+    call<import('./types').SimpleSearchPayload>('screen_record_simple_search', {
+      query,
+      dayKey: dayKey ?? null,
+      limit,
+    }),
+  simpleRenameThread: (threadKey: string, newName: string) =>
+    call<void>('screen_record_simple_rename_thread', { threadKey, newName }),
+  simpleMergeThread: (fromKey: string, intoKey: string) =>
+    call<void>('screen_record_simple_merge_thread', { fromKey, intoKey }),
+  simpleSetCategory: (threadKey: string, category: string) =>
+    call<void>('screen_record_simple_set_category', { threadKey, category }),
+  simpleMoveMoment: (sessionIds: number[], targetThreadKey: string | null, newThreadName?: string | null) =>
+    call<void>('screen_record_simple_move_moment', {
+      sessionIds,
+      targetThreadKey,
+      newThreadName: newThreadName ?? null,
+    }),
+  simpleNotThisThread: (sessionIds: number[]) =>
+    call<void>('screen_record_simple_not_this_thread', { sessionIds }),
+  simpleSplitMoment: (sessionId: number, beforeTsMs: number) =>
+    call<number>('screen_record_simple_split_moment', { sessionId, beforeTsMs }),
+  simpleDeleteMoment: (sessionIds: number[]) =>
+    call<number>('screen_record_simple_delete_moment', { sessionIds }),
+  simpleOpenPlace: (url?: string | null, exePath?: string | null) =>
+    call<void>('screen_record_simple_open_place', { url: url ?? null, exePath: exePath ?? null }),
+  simpleResumePalette: (endDayKey?: string | null, currentExeKey?: string | null) =>
+    call<import('./types').SimpleResumePayload>('screen_record_simple_resume_palette', {
+      endDayKey: endDayKey ?? null,
+      currentExeKey: currentExeKey ?? null,
+    }),
+  simpleResumeThread: (
+    threadKey: string,
+    endDayKey?: string | null,
+    singlePlaceIndex?: number | null,
+  ) =>
+    call<import('./types').SimpleResumeOutcome>('screen_record_simple_resume_thread', {
+      threadKey,
+      endDayKey: endDayKey ?? null,
+      singlePlaceIndex: singlePlaceIndex ?? null,
+    }),
+  simplePolishHeadline: (dayKey: string) =>
+    call<string>('screen_record_simple_polish_headline', { dayKey }),
   focusLastFlow: () => call<boolean>('screen_record_focus_last_flow'),
   addManualSession: (input: import('./types').ManualSessionInput) =>
     call<number>('screen_record_add_manual_session', { input }),

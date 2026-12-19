@@ -90,6 +90,8 @@ pub struct LocalCaptureOcr {
     pub ocr_succeeded: bool,
     pub redactions_json: Option<String>,
     pub redaction_state: RedactionCheckState,
+    /// 脱敏过滤后的归一化行坐标（供简洁模式原图 `MatchMark` 黄框高亮；敏感行一律剔除）
+    pub blocks: Vec<super::simple_mode::FrameOcrBox>,
 }
 
 /// 根据引擎规范 ID 判断其能力层级。
@@ -436,6 +438,57 @@ fn filter_sensitive_text(raw: &str) -> String {
         .join("\n")
 }
 
+/// 提取经过敏感词过滤的归一化 OCR 行坐标（用于搜索结果原图 `MatchMark` 黄框精准高亮）。
+fn extract_safe_ocr_blocks(
+    res: &OcrResult,
+    img_w: u32,
+    img_h: u32,
+) -> Vec<super::simple_mode::FrameOcrBox> {
+    if res.blocks.is_empty() || img_w == 0 || img_h == 0 {
+        return Vec::new();
+    }
+    let iw = f64::from(img_w);
+    let ih = f64::from(img_h);
+    let lines = ocr_result_to_platform_lines(res);
+    let mut out = Vec::new();
+    for line in lines {
+        let trimmed = line.text.trim();
+        if trimmed.is_empty() || privacy_guard::detect_sensitive_kind(trimmed).is_some() {
+            continue;
+        }
+        if !line.x.is_finite()
+            || !line.y.is_finite()
+            || !line.width.is_finite()
+            || !line.height.is_finite()
+            || line.width <= 1.0
+            || line.height <= 1.0
+        {
+            continue;
+        }
+        let nx = (line.x / iw).clamp(0.0, 1.0) as f32;
+        let ny = (line.y / ih).clamp(0.0, 1.0) as f32;
+        let nw = (line.width / iw).clamp(0.0, 1.0 - nx as f64) as f32;
+        let nh = (line.height / ih).clamp(0.0, 1.0 - ny as f64) as f32;
+        if nw <= 0.002 || nh <= 0.002 {
+            continue;
+        }
+        let text: String = trimmed.chars().take(160).collect();
+        out.push(super::simple_mode::FrameOcrBox {
+            t: text,
+            b: [
+                (nx * 10000.0).round() / 10000.0,
+                (ny * 10000.0).round() / 10000.0,
+                (nw * 10000.0).round() / 10000.0,
+                (nh * 10000.0).round() / 10000.0,
+            ],
+        });
+        if out.len() >= 180 {
+            break;
+        }
+    }
+    out
+}
+
 /// 本地脱敏与像素涂黑统一评估（供 `run_local_capture_ocr` 与专项安全测试共用，Stage 6 专项复核 2）：
 /// - 若存在零面积/越界敏感框，或单个 block 未命中但合并后的 `raw_text`/`plain_text` 检出敏感凭证（跨块拆分），
 ///   一律保守判为 `CheckFailed`，防止未涂黑原图落盘或进入云端队列。
@@ -539,6 +592,7 @@ pub(crate) fn run_local_capture_ocr_with_override(
             } else {
                 RedactionCheckState::Disabled
             },
+            blocks: Vec::new(),
         };
     };
 
@@ -550,6 +604,7 @@ pub(crate) fn run_local_capture_ocr_with_override(
     } else {
         filter_sensitive_text(&res.plain_text)
     };
+    let blocks = extract_safe_ocr_blocks(&res, image.width(), image.height());
     let tier = tier_for_engine_id(&used_id);
     let confidence = compute_ocr_confidence(tier, avg_block_score(&res), &text);
 
@@ -570,6 +625,7 @@ pub(crate) fn run_local_capture_ocr_with_override(
         ocr_succeeded: true,
         redactions_json,
         redaction_state,
+        blocks,
     }
 }
 
@@ -1211,6 +1267,15 @@ pub fn start_upgrade_worker(app: &AppHandle) {
     if started.is_none() && rt.lifecycle.phase() == WorkerLifecycle::Stopping {
         tracing::warn!("上代后台 OCR 任务尚未完全结束，跳过重复启动");
     }
+    // 启动后延迟 2.5 秒检查上次退出前未完成的手动本地 OCR 补识断点，若非用户主动暂停则自动续跑（放到阻塞池避免占用 Tokio worker）
+    let app_resume = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            maybe_resume_persisted_backfill(&app_resume);
+        })
+        .await;
+    });
 }
 
 /// 新截帧落盘（且已完成本地脱敏）后，按用户策略决定是否投递到后台慢速大模型 OCR 队列。
@@ -2209,6 +2274,39 @@ pub async fn reocr_frame(
 
 // ───────────────────────── 方案 Y：统一单并发本地延迟 OCR 补识调度器 ─────────────────────────
 
+const BACKFILL_RESUME_KV_KEY: &str = "sr_local_ocr_backfill_resume_v1";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedBackfillState {
+    /// `"running"` = 软件退出重启后自动继续；`"paused"` = 用户主动暂停，保留进度基线但不自动续跑
+    state: String,
+    scope: String,
+    day_key: Option<String>,
+    include_failed: bool,
+    batch_total: usize,
+}
+
+fn load_persisted_backfill_state(conn: &rusqlite::Connection) -> Option<PersistedBackfillState> {
+    crate::storage::kv_get(conn, BACKFILL_RESUME_KV_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<PersistedBackfillState>(&raw).ok())
+}
+
+fn save_persisted_backfill_state(
+    conn: &rusqlite::Connection,
+    st: &PersistedBackfillState,
+) -> AppResult<()> {
+    let raw = serde_json::to_string(st)
+        .map_err(|e| AppError::msg(format!("序列化本地 OCR 补识断点失败：{e}")))?;
+    crate::storage::kv_set(conn, BACKFILL_RESUME_KV_KEY, &raw)
+}
+
+fn clear_persisted_backfill_state(conn: &rusqlite::Connection) {
+    let _ = conn.execute("DELETE FROM kv WHERE key = ?1", [BACKFILL_RESUME_KV_KEY]);
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalOcrBackfillStatus {
@@ -2226,6 +2324,12 @@ pub struct LocalOcrBackfillStatus {
     pub active_frame_id: Option<i64>,
     #[serde(default)]
     pub auto_idle: bool,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub batch_total: usize,
+    #[serde(default)]
+    pub batch_done: usize,
 }
 
 struct LocalOcrJobState {
@@ -2235,11 +2339,17 @@ struct LocalOcrJobState {
     stopping: bool,
     scope: Option<String>,
     day_key: Option<String>,
+    include_failed: bool,
+    persist_resume: bool,
     total: usize,
     processed: usize,
     succeeded: usize,
     failed: usize,
     skipped: usize,
+    /// 跨暂停/重启保持连贯的累计进度基线
+    batch_total: usize,
+    batch_base_done: usize,
+    paused: bool,
     active_frame_id: Option<i64>,
     cancel: Arc<AtomicBool>,
     /// 后台补识线程句柄，仅在统一 `job` 锁内发布与回收
@@ -2255,11 +2365,16 @@ impl Default for LocalOcrJobState {
             stopping: false,
             scope: None,
             day_key: None,
+            include_failed: false,
+            persist_resume: false,
             total: 0,
             processed: 0,
             succeeded: 0,
             failed: 0,
             skipped: 0,
+            batch_total: 0,
+            batch_base_done: 0,
+            paused: false,
             active_frame_id: None,
             cancel: Arc::new(AtomicBool::new(false)),
             worker_handle: None,
@@ -2327,6 +2442,39 @@ impl LocalOcrSchedulerRuntime {
     where
         FSpawn: FnOnce(Arc<AtomicBool>, LocalOcrBackfillStatus) -> std::io::Result<std::thread::JoinHandle<()>>,
     {
+        self.try_launch_job_with_baseline(
+            job_id,
+            scope,
+            day_key,
+            false,
+            false,
+            max_to_process,
+            max_to_process,
+            0,
+            pending_count,
+            failed_count,
+            spawn_fn,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_launch_job_with_baseline<FSpawn>(
+        &self,
+        job_id: String,
+        scope: String,
+        day_key: Option<String>,
+        include_failed: bool,
+        persist_resume: bool,
+        max_to_process: usize,
+        batch_total: usize,
+        batch_base_done: usize,
+        pending_count: i64,
+        failed_count: i64,
+        spawn_fn: FSpawn,
+    ) -> AppResult<LocalOcrBackfillStatus>
+    where
+        FSpawn: FnOnce(Arc<AtomicBool>, LocalOcrBackfillStatus) -> std::io::Result<std::thread::JoinHandle<()>>,
+    {
         let mut j = self.job.lock();
         if j.stopping {
             return Err(AppError::msg("屏幕时间正在停止，无法启动本地 OCR 补识"));
@@ -2350,11 +2498,16 @@ impl LocalOcrSchedulerRuntime {
         j.running = true;
         j.scope = Some(scope);
         j.day_key = day_key;
+        j.include_failed = include_failed;
+        j.persist_resume = persist_resume;
         j.total = max_to_process;
         j.processed = 0;
         j.succeeded = 0;
         j.failed = 0;
         j.skipped = 0;
+        j.batch_total = batch_total.max(max_to_process);
+        j.batch_base_done = batch_base_done.min(j.batch_total);
+        j.paused = false;
         j.active_frame_id = None;
         j.cancel = Arc::clone(&cancel_flag);
 
@@ -2374,6 +2527,7 @@ impl LocalOcrSchedulerRuntime {
         }
     }
 
+    #[cfg(test)]
     fn cancel_current(&self) -> Option<String> {
         let j = self.job.lock();
         j.cancel.store(true, Ordering::SeqCst);
@@ -2407,6 +2561,17 @@ fn status_from_job(
     pending_count: i64,
     failed_count: i64,
 ) -> LocalOcrBackfillStatus {
+    let batch_total = if j.batch_total > 0 { j.batch_total } else { j.total };
+    let batch_done = if batch_total > 0 {
+        j.batch_base_done.saturating_add(j.processed).min(batch_total)
+    } else {
+        j.processed
+    };
+    let rem = if j.include_failed {
+        pending_count.saturating_add(failed_count)
+    } else {
+        pending_count
+    };
     LocalOcrBackfillStatus {
         job_id: j.job_id.clone(),
         running: j.running,
@@ -2421,6 +2586,9 @@ fn status_from_job(
         skipped: j.skipped,
         active_frame_id: j.active_frame_id,
         auto_idle: j.scope.as_deref() == Some("idle"),
+        paused: !j.running && j.paused && rem > 0,
+        batch_total,
+        batch_done,
     }
 }
 
@@ -2717,7 +2885,7 @@ fn process_frame_local_atomic(
         if !privacy_ok {
             return Ok(None);
         }
-        repo::commit_local_ocr_redaction_tx(
+        let updated = repo::commit_local_ocr_redaction_tx(
             c,
             snap.id,
             snap.file_rev,
@@ -2730,7 +2898,11 @@ fn process_frame_local_atomic(
             local_ocr.degraded,
             local_ocr.redactions_json.as_deref(),
             new_rel_and_bytes.as_ref().map(|_| old_abs.as_path()),
-        )
+        )?;
+        if updated.is_some() && !local_ocr.blocks.is_empty() {
+            let _ = super::simple_mode::merge_frame_ocr_blocks(c, snap.id, &local_ocr.blocks);
+        }
+        Ok(updated)
     })?;
 
     drop(_commit_gate);
@@ -2754,7 +2926,13 @@ fn process_frame_local_atomic(
             &img,
         );
     } else {
-        // 像素未变但已解码进内存：若缩略图缺失则顺手补写，减少后续浏览解码开销
+        // 像素未变但 file_rev 已递增：先 O(1) 重命名已有 420px / _w760 缩略图避免重解码与误删高清缓存，缺失时再补写
+        crate::screen_record::thumbs::rename_thumb_rev(
+            &st.paths,
+            updated_frame.id,
+            snap.file_rev,
+            updated_frame.file_rev,
+        );
         crate::screen_record::thumbs::write_thumb_if_missing(
             &st.paths,
             updated_frame.id,
@@ -2811,10 +2989,52 @@ fn build_local_ocr_status_from_counts(
 }
 
 fn snapshot_local_ocr_status(app: &AppHandle, day_key: Option<&str>) -> AppResult<LocalOcrBackfillStatus> {
-    let (pending_count, failed_count) = state(app)
-        .db
-        .with(|c| repo::pending_ocr_counts(c, day_key))?;
-    Ok(build_local_ocr_status_from_counts(pending_count, failed_count))
+    let ((pending_count, failed_count), persisted_with_rem) = state(app).db.with(|c| {
+        let counts = repo::pending_ocr_counts(c, day_key)?;
+        let st = load_persisted_backfill_state(c);
+        // 用断点自身作用域（p.day_key）核对真实剩余量，避免单日只读查询（day_key = Some(today)）误清全历史暂停断点
+        let p_info = match st {
+            Some(p) => {
+                let (p_pend, p_fail) = if p.day_key.as_deref() == day_key {
+                    counts
+                } else {
+                    repo::pending_ocr_counts(c, p.day_key.as_deref())?
+                };
+                let p_rem = if p.include_failed {
+                    (p_pend + p_fail).max(0) as usize
+                } else {
+                    p_pend.max(0) as usize
+                };
+                Some((p, p_rem))
+            }
+            None => None,
+        };
+        Ok((counts, p_info))
+    })?;
+    let mut snap = build_local_ocr_status_from_counts(pending_count, failed_count);
+    if !snap.running {
+        if let Some((p, p_rem)) = persisted_with_rem {
+            if p_rem == 0 {
+                let _ = state(app).db.with(|c| {
+                    clear_persisted_backfill_state(c);
+                    Ok(())
+                });
+                snap.paused = false;
+                snap.batch_total = 0;
+                snap.batch_done = 0;
+            } else if p.day_key.as_deref() == day_key {
+                let bt = p.batch_total.max(p_rem);
+                snap.paused = p.state == "paused";
+                snap.batch_total = bt;
+                snap.batch_done = bt.saturating_sub(p_rem);
+                snap.scope = Some(p.scope);
+                if snap.day_key.is_none() {
+                    snap.day_key = p.day_key;
+                }
+            }
+        }
+    }
+    Ok(snap)
 }
 
 pub fn local_ocr_status(app: &AppHandle, day_key: Option<&str>) -> AppResult<LocalOcrBackfillStatus> {
@@ -2822,10 +3042,90 @@ pub fn local_ocr_status(app: &AppHandle, day_key: Option<&str>) -> AppResult<Loc
 }
 
 pub fn cancel_local_ocr_backfill(app: &AppHandle) -> AppResult<LocalOcrBackfillStatus> {
-    let day_key = local_ocr_rt().cancel_current();
-    // 进度事件严格由 worker 线程独占发布，取消命令仅置取消位并返回快照，
-    // 彻底杜绝取消线程在 worker 终态（running=false）之后乱序广播旧 running=true 快照（P1-B）。
+    // 先在 job 锁内置取消位再持久化暂停断点，且仅对 persist_resume=true 的全量/单日任务写暂停态，
+    // 并在 DB 闭包内复核剩余量 > 0，杜绝 worker 刚好 100% 收尾后又把僵尸 "paused" 写回 kv。
+    let (day_key, pause_meta) = {
+        let mut j = local_ocr_rt().job.lock();
+        j.cancel.store(true, Ordering::SeqCst);
+        let dk = j.day_key.clone();
+        let meta = if j.running && j.persist_resume {
+            j.paused = true;
+            Some(PersistedBackfillState {
+                state: "paused".into(),
+                scope: j.scope.clone().unwrap_or_else(|| "all".into()),
+                day_key: j.day_key.clone(),
+                include_failed: j.include_failed,
+                batch_total: j.batch_total.max(j.total),
+            })
+        } else {
+            None
+        };
+        (dk, meta)
+    };
+    let _ = state(app).db.with(|c| {
+        if let Some(meta) = pause_meta {
+            let (p, f) = repo::pending_ocr_counts(c, meta.day_key.as_deref()).unwrap_or((0, 0));
+            let rem = if meta.include_failed { p + f } else { p };
+            if rem > 0 {
+                let _ = save_persisted_backfill_state(c, &meta);
+            } else {
+                clear_persisted_backfill_state(c);
+            }
+        } else if let Some(mut cur) = load_persisted_backfill_state(c) {
+            if cur.state == "running" {
+                let (p, f) = repo::pending_ocr_counts(c, cur.day_key.as_deref()).unwrap_or((0, 0));
+                let rem = if cur.include_failed { p + f } else { p };
+                if rem > 0 {
+                    cur.state = "paused".into();
+                    let _ = save_persisted_backfill_state(c, &cur);
+                } else {
+                    clear_persisted_backfill_state(c);
+                }
+            }
+        }
+        Ok(())
+    });
+    // 进度事件严格由 worker 线程独占发布，取消命令仅置取消位并返回快照（P1-B）。
     snapshot_local_ocr_status(app, day_key.as_deref())
+}
+
+/// 应用重启后自动续跑上次未完成的手动本地 OCR 补识（仅当上次处于 `"running"` 而非用户主动 `"paused"`）。
+fn maybe_resume_persisted_backfill(app: &AppHandle) {
+    if local_ocr_rt().job.lock().stopping || is_local_ocr_backfill_running() {
+        return;
+    }
+    if !state(app).screen_record_settings().enabled {
+        return;
+    }
+    let persisted = state(app)
+        .db
+        .with(|c| Ok(load_persisted_backfill_state(c)))
+        .ok()
+        .flatten();
+    let Some(st) = persisted else {
+        return;
+    };
+    if st.state != "running" {
+        return;
+    }
+    let (pending, failed) = state(app)
+        .db
+        .with(|c| repo::pending_ocr_counts(c, st.day_key.as_deref()))
+        .unwrap_or((0, 0));
+    let rem = if st.include_failed { pending + failed } else { pending };
+    if rem <= 0 {
+        let _ = state(app).db.with(|c| {
+            clear_persisted_backfill_state(c);
+            Ok(())
+        });
+        return;
+    }
+    tracing::info!(
+        pending = rem,
+        batch_total = st.batch_total,
+        "检测到上次退出前未完成的本地 OCR 补识，正在自动继续"
+    );
+    let _ = start_local_ocr_backfill(app, &st.scope, st.day_key.as_deref(), st.include_failed, None);
 }
 
 /// 键鼠活动判定阈值（毫秒）：空闲自动补识期间一旦系统空闲时长低于此值（说明用户动了鼠标或按了键），立即暂停并释放内存。
@@ -2902,19 +3202,79 @@ pub fn start_local_ocr_backfill(
     let max_to_process = limit.map(|l| l.min(target_total)).unwrap_or(target_total);
 
     if max_to_process == 0 {
+        if !is_auto_idle {
+            let _ = state(app).db.with(|c| {
+                clear_persisted_backfill_state(c);
+                Ok(())
+            });
+        }
         return snapshot_local_ocr_status(app, day_filter.as_deref());
     }
+
+    // 若用户点击手动补识时恰好有空闲自动补识在退场，先触发其取消并短暂让路，避免误报「已有任务正在进行」
+    if !is_auto_idle && cancel_auto_idle_backfill_and_release() {
+        let wait_started = Instant::now();
+        while is_local_ocr_backfill_running() && wait_started.elapsed() < Duration::from_millis(1500) {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    let persist_resume = !is_auto_idle && limit.is_none();
+    let prev_persisted = if persist_resume {
+        state(app)
+            .db
+            .with(|c| Ok(load_persisted_backfill_state(c)))
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let (batch_total, batch_base_done) = if persist_resume {
+        let bt = match prev_persisted.as_ref() {
+            Some(p)
+                if p.scope == scope_norm
+                    && p.day_key == day_filter
+                    && p.include_failed == include_failed
+                    && p.batch_total > max_to_process =>
+            {
+                p.batch_total
+            }
+            _ => max_to_process,
+        };
+        let done_base = bt.saturating_sub(max_to_process);
+        if !is_local_ocr_backfill_running() {
+            let _ = state(app).db.with(|c| {
+                save_persisted_backfill_state(
+                    c,
+                    &PersistedBackfillState {
+                        state: "running".into(),
+                        scope: scope_norm.to_string(),
+                        day_key: day_filter.clone(),
+                        include_failed,
+                        batch_total: bt,
+                    },
+                )
+            });
+        }
+        (bt, done_base)
+    } else {
+        (max_to_process, 0)
+    };
 
     let job_id = uuid::Uuid::new_v4().simple().to_string();
     let app_bg = app.clone();
     let job_id_bg = job_id.clone();
     let day_bg = day_filter.clone();
 
-    local_ocr_rt().try_launch_job(
+    let launch_res = local_ocr_rt().try_launch_job_with_baseline(
         job_id,
         scope_norm.to_string(),
         day_filter,
+        include_failed,
+        persist_resume,
         max_to_process,
+        batch_total,
+        batch_base_done,
         pending_count,
         failed_count,
         move |cancel_flag, initial_status| {
@@ -3109,13 +3469,86 @@ pub fn start_local_ocr_backfill(
                         .db
                         .with(|c| repo::pending_ocr_counts(c, day_bg.as_deref()))
                         .ok();
-                    let final_snap = local_ocr_rt()
+                    let (final_p, final_f) = final_counts.unwrap_or((est_pending, est_failed));
+                    let remaining_after = if include_failed {
+                        (final_p + final_f).max(0)
+                    } else {
+                        final_p.max(0)
+                    };
+                    if persist_resume {
+                        let is_stopping = local_ocr_rt().job.lock().stopping;
+                        let was_cancelled = cancel_flag.load(Ordering::SeqCst);
+                        if remaining_after == 0 || (!was_cancelled && !is_stopping) {
+                            // 正常跑完本批（即使期间新抓拍了帧，或重试失败帧仍有坏图）必须清除 "running" 断点，防止下次重启无限自启
+                            local_ocr_rt().job.lock().paused = false;
+                            let _ = state(&app_bg).db.with(|c| {
+                                clear_persisted_backfill_state(c);
+                                Ok(())
+                            });
+                        } else if was_cancelled && !is_stopping {
+                            local_ocr_rt().job.lock().paused = true;
+                            let _ = state(&app_bg).db.with(|c| {
+                                if let Some(mut cur) = load_persisted_backfill_state(c) {
+                                    if cur.state == "running" {
+                                        cur.state = "paused".into();
+                                        let _ = save_persisted_backfill_state(c, &cur);
+                                    }
+                                }
+                                Ok(())
+                            });
+                        }
+                        // 仅当 is_stopping == true && remaining_after > 0（软件退出中断）时保留 kv 中 state="running" 供下次启动续跑
+                    } else if is_auto_idle && final_p <= 0 {
+                        let _ = state(&app_bg).db.with(|c| {
+                            if load_persisted_backfill_state(c)
+                                .is_some_and(|p| !p.include_failed && p.day_key.is_none())
+                            {
+                                clear_persisted_backfill_state(c);
+                            }
+                            Ok(())
+                        });
+                    }
+                    let mut final_snap = local_ocr_rt()
                         .build_terminal_status(final_counts, (est_pending, est_failed));
+                    // 空闲自动补识结束时，若 kv 中存在用户之前手动暂停的全局补识断点，保留其暂停进度避免覆盖设置/搜索页 UI
+                    if is_auto_idle {
+                        if let Ok(Some(p)) = state(&app_bg)
+                            .db
+                            .with(|c| Ok(load_persisted_backfill_state(c)))
+                        {
+                            if p.state == "paused" && p.day_key.is_none() {
+                                let p_rem = if p.include_failed {
+                                    (final_p + final_f).max(0) as usize
+                                } else {
+                                    final_p.max(0) as usize
+                                };
+                                if p_rem > 0 {
+                                    let bt = p.batch_total.max(p_rem);
+                                    final_snap.paused = true;
+                                    final_snap.auto_idle = false;
+                                    final_snap.scope = Some(p.scope);
+                                    final_snap.batch_total = bt;
+                                    final_snap.batch_done = bt.saturating_sub(p_rem);
+                                }
+                            }
+                        }
+                    }
                     let _ = app_bg.emit(events::SCREEN_RECORD_LOCAL_OCR_PROGRESS, &final_snap);
                     let _ = app_bg.emit(events::SCREEN_RECORD_CHANGED, Some("frames"));
                 })
         },
-    )
+    );
+    if launch_res.is_err() && persist_resume && !is_local_ocr_backfill_running() {
+        let _ = state(app).db.with(|c| {
+            if let Some(prev) = prev_persisted {
+                let _ = save_persisted_backfill_state(c, &prev);
+            } else {
+                clear_persisted_backfill_state(c);
+            }
+            Ok(())
+        });
+    }
+    launch_res
 }
 
 #[cfg(test)]

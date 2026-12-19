@@ -386,6 +386,12 @@ impl CaptureWorker {
         // 截屏完成即锁定真实当前壁钟时间（P1-01 / B3），绝不受后续 OCR/编码耗时漂移或时钟回拨影响
         let captured_ts_ms = now_ms();
 
+        // 3.5 记录前台窗口相对所拍显示器的归一化裁剪框（用于简洁模式卡片展示干净窗口画面，老帧自动回退全屏）
+        let window_crop = super::simple_mode::compute_window_crop(
+            platform::window_rect_for_handle(pre_sample.hwnd),
+            captured_monitor_bounds,
+        );
+
         // 4. 截后二次校验：重新枚举当前显示器拓扑，确认仍为同一窗口（HWND + exe + title）、同一显示器 ID 与物理边界且非隐私窗口（R1 / B3）
         let post_sample = platform::sample_active_window();
         if !sample_matches_capture_job(
@@ -445,6 +451,7 @@ impl CaptureWorker {
                     ocr_succeeded: false,
                     redactions_json: None,
                     redaction_state: ocr_pipeline::RedactionCheckState::Disabled,
+                    blocks: Vec::new(),
                 },
                 "pending",
             )
@@ -453,6 +460,8 @@ impl CaptureWorker {
             let status = if res.ocr_succeeded { "done" } else { "failed" };
             (res, status)
         };
+        let frame_meta_json =
+            super::simple_mode::serialize_frame_meta(window_crop, &local_ocr.blocks);
         let committed = finalize_captured_frame_after_local_ocr(
             if is_deferred_mode {
                 false
@@ -561,7 +570,7 @@ impl CaptureWorker {
                                 bytes: encoded_bytes.len() as i64,
                                 dhash_hex: &dhash_hex,
                                 ocr_text: &local_ocr.text,
-                                ocr_blocks_json: None,
+                                ocr_blocks_json: frame_meta_json.as_deref(),
                                 redactions_json: local_ocr.redactions_json.as_deref(),
                                 kpm: job.kpm,
                                 fts_extra: &fts_extra,

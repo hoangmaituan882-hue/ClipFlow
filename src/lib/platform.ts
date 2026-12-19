@@ -20,17 +20,21 @@ export function shotUrl(id: string, version?: number): string {
 }
 
 /**
- * 屏幕时间 420px 轻量化缩略图地址（走 `srthumb:` 自定义协议，后端磁盘缓存零常驻内存）。
+ * 屏幕时间轻量化缩略图地址（走 `srthumb:` 自定义协议，后端磁盘缓存零常驻内存）：
+ * - 默认 `420` px 供胶片条、时间轴悬浮扫帧与密集列表；
+ * - 可选 `760` px（对齐 Screencap `MomentView`）供简洁模式 3 列大卡片，高 DPI 下代码文字锐利且内存仅为原图的 1/10。
  * 优先传 `frameId + fileRev` 以享受不可变浏览器缓存并在脱敏/压缩后自动刷新；缺失 `frameId` 时安全回退原图。
  */
 export function srThumbUrl(
   frameId: number | null | undefined,
   fileRev?: number | null,
   fallbackRelPath?: string | null,
+  maxWidth: 420 | 760 = 420,
 ): string | undefined {
   if (typeof frameId === 'number' && Number.isFinite(frameId) && frameId > 0) {
     const rev = typeof fileRev === 'number' && fileRev >= 1 ? Math.trunc(fileRev) : 1;
-    return convertFileSrc(`${Math.trunc(frameId)}_r${rev}`, 'srthumb');
+    const suffix = maxWidth === 760 ? '_w760' : '';
+    return convertFileSrc(`${Math.trunc(frameId)}_r${rev}${suffix}`, 'srthumb');
   }
   return assetUrl(fallbackRelPath);
 }
@@ -38,12 +42,18 @@ export function srThumbUrl(
 let dataDirCache: string | null = null;
 let dataDirPromise: Promise<string> | null = null;
 
-/** 启动时调一次，之后 `assetUrl` 同步可用。 */
+/** 启动时调一次，之后 `assetUrl` 同步可用；若偶发失败自动清缓存允许重试。 */
 export function loadDataDir(): Promise<string> {
-  dataDirPromise ??= system.dataDir().then((dir) => {
-    dataDirCache = dir;
-    return dir;
-  });
+  dataDirPromise ??= system
+    .dataDir()
+    .then((dir) => {
+      dataDirCache = dir;
+      return dir;
+    })
+    .catch((err) => {
+      dataDirPromise = null;
+      throw err;
+    });
   return dataDirPromise;
 }
 

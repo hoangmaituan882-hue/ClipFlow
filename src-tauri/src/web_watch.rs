@@ -142,6 +142,7 @@ fn is_transient_floating(label: &str) -> bool {
             | crate::clipboard::ghost::LABEL
             | crate::clipboard::preview::LABEL
             | crate::popmenu::WINDOW
+            | crate::screen_record::window::RESUME_WINDOW
             | crate::wm::TOAST
     )
 }

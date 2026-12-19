@@ -44,6 +44,8 @@ const views: [match: (label: string) => boolean, name: string, load: () => Promi
   [(l) => l.startsWith('notes-editor-'), 'notes-editor', () => import('@/views/notes-editor/NoteEditorView')],
   [(l) => l === 'notes-manager', 'notes-manager', () => import('@/views/notes-manager/NotesManagerWindow')],
   [(l) => l === 'screen-time', 'screen-time', () => import('@/views/screen-time/ScreenTimeWindow')],
+  [(l) => l === 'screen-time-simple', 'screen-time-simple', () => import('@/views/screen-time/simple/SimpleScreenTimeWindow')],
+  [(l) => l === 'screen-time-resume', 'screen-time-resume', () => import('@/views/screen-time/simple/SimpleResumeWindow')],
   [(l) => l === 'island', 'island', () => import('@/views/island/IslandView')],
   [() => true, 'main', () => import('@/views/main/MainView')],
 ];
@@ -178,6 +180,7 @@ async function boot() {
     'notes-editor',
     'notes-manager',
     'screen-time',
+    'screen-time-simple',
     'ocr',
     'ai',
     'editor',

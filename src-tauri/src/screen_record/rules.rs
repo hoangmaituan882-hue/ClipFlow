@@ -35,6 +35,8 @@ const BROWSER_EXES: &[&str] = &[
     "zen.exe",
     "floorp.exe",
     "waterfox.exe",
+    "tabbit browser.exe",
+    "tabbit.exe",
     "safari",
 ];
 
@@ -45,6 +47,12 @@ const IDE_FLOW_EXES: &[&str] = &[
     "windsurf.exe",
     "zed.exe",
     "antigravity.exe",
+    "antigravity-x64.exe",
+    "t3 code (beta).exe",
+    "t3 code.exe",
+    "t3code.exe",
+    "trae.exe",
+    "kiro.exe",
     "idea64.exe",
     "rustrover64.exe",
     "webstorm64.exe",
@@ -117,6 +125,11 @@ pub fn is_browser_exe(exe_key: &str) -> bool {
     BROWSER_EXES.iter().any(|b| *b == key)
 }
 
+pub fn is_ide_exe(exe_key: &str) -> bool {
+    let key = exe_key.trim().to_ascii_lowercase();
+    IDE_FLOW_EXES.iter().any(|k| *k == key)
+}
+
 pub fn infer_default_stage(exe_key: &str) -> &'static str {
     let key = exe_key.trim().to_ascii_lowercase();
     if IDE_FLOW_EXES.iter().any(|k| *k == key) {
@@ -138,15 +151,16 @@ pub fn parse_window_title(exe_key: &str, raw_title: &str) -> ParsedTitle {
         return ParsedTitle::default();
     }
 
-    let sub = strip_app_suffix(trimmed);
+    let host_truncated = trimmed.ends_with("...") || trimmed.ends_with('…');
+    let sub = strip_app_suffix(exe_key, trimmed);
     let browser = is_browser_exe(exe_key);
     let domain = if browser {
-        infer_domain_from_title(trimmed)
+        infer_domain_from_title(&sub).or_else(|| infer_domain_from_title(trimmed))
     } else {
         None
     };
 
-    let (file_path, git_repo) = extract_code_context(exe_key, &sub);
+    let (file_path, git_repo) = extract_code_context(exe_key, &sub, host_truncated);
 
     ParsedTitle {
         subwindow_name: sub,
@@ -160,31 +174,146 @@ fn is_browser_profile_suffix(tail: &str) -> bool {
     let lower = tail.trim().to_ascii_lowercase();
     if matches!(
         lower.as_str(),
-        "personal" | "work" | "guest" | "个人" | "工作" | "访客" | "inprivate"
+        "personal" | "work" | "guest" | "个人" | "工作" | "访客" | "個人" | "職場" | "ゲスト" | "inprivate"
     ) {
         return true;
     }
     lower.starts_with("profile ")
         || lower.starts_with("配置文件 ")
         || lower.starts_with("配置文件")
+        || lower.starts_with("プロファイル")
 }
 
-fn strip_app_suffix(title: &str) -> String {
+fn strip_edge_tab_count_suffix(s: &str) -> &str {
+    let trimmed = s.trim_end();
+    if let Some(without_suffix) = trimmed.strip_suffix("个页面") {
+        if let Some(pos) = without_suffix.rfind("和另外") {
+            let mid = without_suffix[pos + "和另外".len()..].trim();
+            if !mid.is_empty() && mid.chars().all(|c| c.is_ascii_digit()) {
+                let head = without_suffix[..pos].trim_end();
+                if !head.is_empty() {
+                    return head;
+                }
+            }
+        }
+    }
+    if let Some(without_suffix) = trimmed.strip_suffix("ページ") {
+        if let Some(pos) = without_suffix.rfind("および他") {
+            let mid = without_suffix[pos + "および他".len()..].trim();
+            if !mid.is_empty() && mid.chars().all(|c| c.is_ascii_digit()) {
+                let head = without_suffix[..pos].trim_end();
+                if !head.is_empty() {
+                    return head;
+                }
+            }
+        }
+    }
+    for tail_kw in [" more pages", " more page"] {
+        if let Some(without_suffix) = trimmed.strip_suffix(tail_kw) {
+            if let Some(pos) = without_suffix.rfind(" and ") {
+                let mid = without_suffix[pos + " and ".len()..].trim();
+                if !mid.is_empty() && mid.chars().all(|c| c.is_ascii_digit()) {
+                    let head = without_suffix[..pos].trim_end();
+                    if !head.is_empty() {
+                        return head;
+                    }
+                }
+            }
+        }
+    }
+    trimmed
+}
+
+fn expected_app_names_for_exe(exe_key: &str) -> &'static [&'static str] {
+    match exe_key.trim().to_ascii_lowercase().as_str() {
+        "antigravity.exe" | "antigravity-x64.exe" => &["antigravity"],
+        "t3 code (beta).exe" | "t3 code.exe" | "t3code.exe" => &["t3 code (beta)", "t3 code"],
+        "code.exe" | "code - insiders.exe" => &[
+            "visual studio code - insiders",
+            "visual studio code",
+            "vs code",
+            "vscode",
+        ],
+        "cursor.exe" => &["cursor"],
+        "windsurf.exe" => &["windsurf"],
+        "zed.exe" => &["zed"],
+        "trae.exe" => &["trae"],
+        "kiro.exe" => &["kiro"],
+        "tabbit browser.exe" | "tabbit.exe" => &["tabbit browser", "tabbit"],
+        "chrome.exe" => &["google chrome", "chrome"],
+        "msedge.exe" => &["microsoft edge", "edge"],
+        "firefox.exe" => &["mozilla firefox", "firefox"],
+        "brave.exe" => &["brave browser", "brave"],
+        "arc.exe" => &["arc"],
+        "obsidian.exe" => &["obsidian"],
+        "notion.exe" => &["notion"],
+        "figma.exe" => &["figma"],
+        _ => &[],
+    }
+}
+
+fn is_truncated_host_suffix(exe_key: &str, tail: &str) -> bool {
+    let t = tail.trim();
+    let stripped = t
+        .strip_suffix("...")
+        .or_else(|| t.strip_suffix('…'))
+        .map(str::trim);
+    let Some(prefix) = stripped else {
+        return false;
+    };
+    if prefix.is_empty() {
+        return false;
+    }
+    let lower = prefix.to_ascii_lowercase();
+    if expected_app_names_for_exe(exe_key)
+        .iter()
+        .any(|name| name.starts_with(&lower))
+    {
+        return true;
+    }
+    if lower.len() >= 4 {
+        const KNOWN_HOSTS: &[&str] = &[
+            "antigravity",
+            "visual studio code",
+            "google chrome",
+            "microsoft edge",
+            "mozilla firefox",
+            "tabbit browser",
+            "cursor",
+            "windsurf",
+            "obsidian",
+        ];
+        if KNOWN_HOSTS.iter().any(|name| name.starts_with(&lower)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_app_suffix(exe_key: &str, title: &str) -> String {
     const BROWSER_SUFFIXES: &[&str] = &[
         " - Google Chrome",
         " - Microsoft\u{200b} Edge",
         " - Microsoft Edge",
         " — Mozilla Firefox",
         " - Mozilla Firefox",
+        " - Tabbit Browser",
+        " - Tabbit",
         " - Arc",
         " - Brave",
         " - Chromium",
     ];
     const NON_BROWSER_SUFFIXES: &[&str] = &[
+        " - Visual Studio Code - Insiders",
         " - Visual Studio Code",
         " - Cursor",
         " - Windsurf",
         " - Antigravity",
+        " - T3 Code (Beta)",
+        " - T3 Code",
+        " - Trae",
+        " - Kiro",
+        " - Zed",
         " - Obsidian",
         " - Notion",
         " – Figma",
@@ -217,12 +346,16 @@ fn strip_app_suffix(title: &str) -> String {
         }
     }
     if stripped_browser {
-        // 兼容 "<标题> - Personal - Microsoft Edge"：剥掉浏览器名后，再剥一层 Profile 后缀（P2-06）
+        // 兼容 "<标题> - Personal - Microsoft Edge" / "<标题> および他 4 ページ - 個人 - Microsoft Edge"：剥掉浏览器名后再剥 Profile 与多标签计数
         if let Some(pos) = s.rfind(" - ") {
             let tail = &s[pos + 3..];
             if is_browser_profile_suffix(tail) {
                 s = s[..pos].trim().to_string();
             }
+        }
+        let cleaned = strip_edge_tab_count_suffix(&s);
+        if cleaned.len() != s.len() {
+            s = cleaned.to_string();
         }
         return s;
     }
@@ -230,7 +363,16 @@ fn strip_app_suffix(title: &str) -> String {
     for suf in NON_BROWSER_SUFFIXES {
         if let Some(prefix) = s.strip_suffix(suf) {
             s = prefix.trim().to_string();
-            break;
+            return s;
+        }
+    }
+
+    // 兼容桌面端标题栏过长被宿主自身截短为 "... - Antigrav..." / "... - An..." / "... - A..."
+    if let Some(pos) = s.rfind(" - ") {
+        let left = s[..pos].trim();
+        let tail = s[pos + 3..].trim();
+        if !left.is_empty() && is_truncated_host_suffix(exe_key, tail) {
+            return left.to_string();
         }
     }
     s
@@ -287,6 +429,59 @@ pub(crate) fn contains_keyword_boundary(haystack_lower: &str, needle_lower: &str
     false
 }
 
+fn is_valid_github_slug(owner: &str, repo: &str) -> bool {
+    if !(1..=39).contains(&owner.len()) || !(1..=100).contains(&repo.len()) {
+        return false;
+    }
+    if owner.starts_with('-') || owner.ends_with('-') {
+        return false;
+    }
+    if !owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return false;
+    }
+    if !repo
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        || !repo.bytes().any(|b| b.is_ascii_alphanumeric())
+    {
+        return false;
+    }
+    let ol = owner.to_ascii_lowercase();
+    !matches!(ol.as_str(), "http" | "https" | "file" | "ftp" | "mailto")
+}
+
+/// 识别 GitHub 仓库/发布/Issue/PR 页面标题（无需标题里出现 "GitHub" 字样，兼容浏览器自动翻译后的中文全角冒号 `：`）：
+/// - `yahorbarkouski/screencap: ...` / `hajisensai/fushi-layout：...`
+/// - `版本 v0.1.2 · Xoshbin/asyar` / `Pull requests · owner/repo`
+fn looks_like_github_repo_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // 1. 开头即 `owner/repo:` 或 `owner/repo：`
+    if let Some(colon_pos) = trimmed.find([':', '：']) {
+        let head = trimmed[..colon_pos].trim();
+        if !head.contains(char::is_whitespace) {
+            if let Some((owner, repo)) = head.split_once('/') {
+                if !repo.contains('/') && is_valid_github_slug(owner, repo) {
+                    return true;
+                }
+            }
+        }
+    }
+    // 2. 中圆点分隔 `... · owner/repo`（GitHub Release / Issues / PR / Actions / Discussions）
+    for part in trimmed.split(" · ").skip(1) {
+        let token = part.split_whitespace().next().unwrap_or("");
+        let clean = token.trim_end_matches([',', '.', ';', ')', ']', '）', '】']);
+        if let Some((owner, repo)) = clean.split_once('/') {
+            if !repo.contains('/') && is_valid_github_slug(owner, repo) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn infer_domain_from_title(title: &str) -> Option<String> {
     let lower = title.to_ascii_lowercase();
 
@@ -316,10 +511,24 @@ fn infer_domain_from_title(title: &str) -> Option<String> {
 
     // 2. 常见站点标题指纹映射（无需浏览器扩展也能精准归域）
     const SITE_MAP: &[(&[&str], &str)] = &[
-        (&["bilibili", "哔哩哔哩", "_bilibili"], "bilibili.com"),
+        (&["bilibili", "哔哩哔哩", "_bilibili", "_游戏热门视频"], "bilibili.com"),
+        (&["斗鱼"], "douyu.com"),
+        (&["虎牙直播"], "huya.com"),
         (&["youtube", " - youtube"], "youtube.com"),
-        (&["github", "pull request", "github.com"], "github.com"),
+        (
+            &[
+                "github",
+                "github.com",
+                "pull request",
+                "pull requests",
+                "拉取请求 ·",
+                "issues ·",
+                "问题 ·",
+            ],
+            "github.com",
+        ),
         (&["gitlab"], "gitlab.com"),
+        (&["wikipedia", "维基百科"], "wikipedia.org"),
         (&["figma"], "figma.com"),
         (&["notion"], "notion.so"),
         (&["linear"], "linear.app"),
@@ -328,14 +537,18 @@ fn infer_domain_from_title(title: &str) -> Option<String> {
         (&["抖音", "douyin"], "douyin.com"),
         (&["小红书", "xiaohongshu"], "xiaohongshu.com"),
         (&[" / x", "twitter"], "x.com"),
+        (&["bsky.social", "bsky.app", "bluesky"], "bsky.app"),
         (&["reddit"], "reddit.com"),
         (&["stack overflow", "stackoverflow"], "stackoverflow.com"),
         (&["mdn web docs", "mdn"], "developer.mozilla.org"),
         (&["apple developer", "human interface guidelines"], "developer.apple.com"),
         (&["docs.rs", "crates.io"], "docs.rs"),
+        (&["google ai studio", "google ai 工作室", "aistudio.google.com"], "aistudio.google.com"),
         (&["chatgpt"], "chatgpt.com"),
         (&["claude"], "claude.ai"),
         (&["gemini"], "gemini.google.com"),
+        (&["deepseek"], "chat.deepseek.com"),
+        (&["perplexity"], "perplexity.ai"),
         (&["掘金", "juejin"], "juejin.cn"),
         (&["v2ex"], "v2ex.com"),
         (&["豆瓣", "douban"], "douban.com"),
@@ -348,6 +561,11 @@ fn infer_domain_from_title(title: &str) -> Option<String> {
             return Some((*dom).to_string());
         }
     }
+
+    // 3. GitHub 仓库 / Release 标题模式（`owner/repo: ...`、`owner/repo：...`、`版本 v0.1.2 · owner/repo`）
+    if looks_like_github_repo_title(title) {
+        return Some("github.com".to_string());
+    }
     None
 }
 
@@ -355,37 +573,132 @@ const KNOWN_TLDS: &[&str] = &[
     ".com", ".cn", ".io", ".dev", ".app", ".org", ".net", ".rs", ".ai", ".so", ".tv", ".me", ".co",
 ];
 
-/// 从 IDE / 终端标题提取当前文件与项目仓库名（例：`IslandView.tsx - DATO-OCR`）。
-fn extract_code_context(exe_key: &str, sub: &str) -> (Option<String>, Option<String>) {
-    let key = exe_key.to_ascii_lowercase();
-    let is_dev = IDE_FLOW_EXES.iter().any(|k| *k == key);
-    if !is_dev {
+fn is_valid_extracted_repo(exe_key: &str, repo: &str) -> bool {
+    let r = repo.trim();
+    if r.chars().count() < 2
+        || r.len() > 80
+        || r.contains(':')
+        || r.contains('/')
+        || r.contains('\\')
+        || r.ends_with("...")
+        || r.ends_with('…')
+    {
+        return false;
+    }
+    let lower = r.to_ascii_lowercase();
+    if expected_app_names_for_exe(exe_key)
+        .iter()
+        .any(|name| *name == lower)
+    {
+        return false;
+    }
+    let exe_stem = exe_key
+        .trim()
+        .to_ascii_lowercase();
+    let exe_stem = exe_stem.strip_suffix(".exe").unwrap_or(&exe_stem);
+    if !exe_stem.is_empty() && lower == exe_stem {
+        return false;
+    }
+    true
+}
+
+/// 从浏览器窗口标题补推站点域名（供历史 `domain IS NULL` 会话零迁移自愈，例如 Tabbit Browser 纳入浏览器集合后的旧记录）。
+pub fn infer_browser_domain(exe_key: &str, raw_title: &str, subwindow_name: &str) -> Option<String> {
+    if !is_browser_exe(exe_key) {
+        return None;
+    }
+    let sub = if !subwindow_name.trim().is_empty() {
+        strip_app_suffix(exe_key, subwindow_name)
+    } else {
+        strip_app_suffix(exe_key, raw_title)
+    };
+    infer_domain_from_title(&sub).or_else(|| {
+        let rt = raw_title.trim();
+        if rt.is_empty() {
+            None
+        } else {
+            infer_domain_from_title(&strip_app_suffix(exe_key, rt))
+        }
+    })
+}
+
+const SLASH_WORKSPACE_EXES: &[&str] = &[
+    "t3 code (beta).exe",
+    "t3 code.exe",
+    "t3code.exe",
+];
+
+/// 识别斜杠分隔的编程工作区标题（如 T3 Code：`ue5biji / 类似 Spatial 的新一代开源白板软件`、`fushi gemini / 替换 WebView`）。
+/// 仅针对原生采用 `<workspace> / <task>` 标题格式的工作区型 IDE 生效，避免误伤 Antigravity/VS Code/Postman 标题中的 `" / "` 短语或浏览器 `... / X`。
+pub fn extract_slash_workspace(exe_key: &str, title: &str) -> Option<String> {
+    let key = exe_key.trim().to_ascii_lowercase();
+    if !SLASH_WORKSPACE_EXES.iter().any(|k| *k == key) {
+        return None;
+    }
+    let (left, right) = title.split_once(" / ")?;
+    if right.trim().is_empty() {
+        return None;
+    }
+    let ws = left.trim().trim_start_matches(['●', '•', '*']).trim();
+    let char_count = ws.chars().count();
+    if !(2..=40).contains(&char_count) || ws.split_whitespace().count() > 3 {
+        return None;
+    }
+    if !is_valid_extracted_repo(exe_key, ws) {
+        return None;
+    }
+    Some(ws.to_string())
+}
+
+/// 从 IDE / 终端标题提取当前文件与项目仓库名（例：`IslandView.tsx - DATO-OCR` 或 `ue5biji / 类似 Spatial 的新一代开源白板软件`）。
+/// 若原始窗口标题已被宿主软件自身截短为 `...`/`…`（如 Antigravity 约 28 字符上限），不猜测末尾 `git_repo`，
+/// 避免仅极短对话标题拆出仓库主题而其余对话留在应用主题，导致同一应用分裂。
+fn extract_code_context(
+    exe_key: &str,
+    sub: &str,
+    host_truncated: bool,
+) -> (Option<String>, Option<String>) {
+    if !is_ide_exe(exe_key) {
         return (None, None);
+    }
+
+    // 优先识别 `<workspace> / <task>` 格式（如 T3 Code）：工作区名位于标题最前，不受右侧长标题截断影响
+    if let Some(ws) = extract_slash_workspace(exe_key, sub) {
+        return (None, Some(ws));
     }
 
     // 常见格式：`file.rs - RepoName` 或 `● file.tsx - ProjectName`
     let parts: Vec<&str> = sub.split(" - ").map(str::trim).filter(|p| !p.is_empty()).collect();
     if parts.len() >= 2 {
         let first = parts[0].trim_start_matches(['●', '•', '*']).trim();
-        let file = if first.contains('.') && first.len() <= 120 {
+        let file = if first.contains('.') && !first.contains("://") && first.len() <= 120 {
             Some(first.to_string())
         } else {
             None
         };
-        let repo = parts
-            .last()
-            .map(|r| r.trim_matches(['[', ']', '(', ')']).trim())
-            .filter(|r| !r.is_empty() && r.len() <= 80 && !r.contains(':'))
-            .map(str::to_string);
+        let repo = if host_truncated {
+            None
+        } else {
+            parts
+                .last()
+                .map(|r| r.trim_matches(['[', ']', '(', ')']).trim())
+                .filter(|r| is_valid_extracted_repo(exe_key, r))
+                .map(str::to_string)
+        };
         return (file, repo);
     }
 
-    // 终端标题带路径（如 `E:\123pan\AI xianmu\2030\jtieban\DATO-OCR`）
-    if sub.contains('\\') || sub.contains('/') {
-        let seg = sub
-            .rsplit(['\\', '/'])
-            .find(|s| !s.trim().is_empty())
-            .map(|s| s.trim().to_string());
+    // 终端标题带本地路径（排除 https:// 等网页链接，且过滤被截断的 `...` 残片）
+    if !sub.contains("://") && (sub.contains('\\') || sub.contains('/')) {
+        let seg = if host_truncated {
+            None
+        } else {
+            sub.rsplit(['\\', '/'])
+                .find(|s| !s.trim().is_empty())
+                .map(str::trim)
+                .filter(|s| is_valid_extracted_repo(exe_key, s))
+                .map(str::to_string)
+        };
         return (Some(sub.to_string()), seg);
     }
 
@@ -496,7 +809,15 @@ pub fn classify(
 
 /// Drifty 风格的 URL / 视频标题 / 社媒内容级细分。
 fn classify_browser_content(domain: &str, lower_title: &str) -> Option<(&'static str, bool)> {
-    const VIDEO_SITES: &[&str] = &["bilibili.com", "youtube.com", "twitch.tv", "douyin.com", "netflix.com"];
+    const VIDEO_SITES: &[&str] = &[
+        "bilibili.com",
+        "youtube.com",
+        "twitch.tv",
+        "douyu.com",
+        "huya.com",
+        "douyin.com",
+        "netflix.com",
+    ];
     const LEARN_KEYWORDS: &[&str] = &[
         "rust", "swift", "typescript", "react", "tauri", "css", "webgl", "shader", "sql",
         "sqlite", "linux", "docker", "kubernetes", "algorithm", "tutorial", "course", "lecture",
@@ -508,10 +829,24 @@ fn classify_browser_content(domain: &str, lower_title: &str) -> Option<(&'static
         "stackoverflow.com", "localhost", "crates.io", "npmjs.com", "tauri.app",
     ];
     const CREATE_DOMAINS: &[&str] = &[
-        "figma.com", "notion.so", "linear.app", "chatgpt.com", "claude.ai", "gemini.google.com",
+        "figma.com",
+        "notion.so",
+        "linear.app",
+        "chatgpt.com",
+        "claude.ai",
+        "gemini.google.com",
+        "aistudio.google.com",
+        "chat.deepseek.com",
+        "perplexity.ai",
     ];
     const SOCIAL_DISTRACT_DOMAINS: &[&str] = &[
-        "weibo.com", "douyin.com", "x.com", "reddit.com", "xiaohongshu.com", "douban.com",
+        "weibo.com",
+        "douyin.com",
+        "x.com",
+        "bsky.app",
+        "reddit.com",
+        "xiaohongshu.com",
+        "douban.com",
     ];
 
     if VIDEO_SITES.iter().any(|v| domain_matches(domain, v)) {
@@ -631,6 +966,115 @@ mod tests {
         let parsed = parse_window_title("code.exe", title);
         assert_eq!(parsed.file_path.as_deref(), Some("IslandView.tsx"));
         assert_eq!(parsed.git_repo.as_deref(), Some("DATO-OCR"));
+    }
+
+    #[test]
+    fn truncated_ide_title_strips_app_tail_and_never_pollutes_git_repo() {
+        let p1 = parse_window_title("antigravity.exe", "屏幕时间 - jtieban - Antigrav...");
+        assert_eq!(p1.subwindow_name, "屏幕时间 - jtieban");
+        assert_eq!(p1.git_repo, None);
+
+        let p2 = parse_window_title("antigravity.exe", "Untitled Conversation - A...");
+        assert_eq!(p2.subwindow_name, "Untitled Conversation");
+        assert_eq!(p2.git_repo, None);
+
+        let p3 = parse_window_title("antigravity.exe", "Greeting And Hello - jtie...");
+        assert_eq!(p3.git_repo, None);
+
+        let p4 = parse_window_title("antigravity.exe", "部署开发https://github.com/ra...");
+        assert_eq!(p4.file_path, None);
+        assert_eq!(p4.git_repo, None);
+
+        let p5 = parse_window_title("antigravity.exe", "屏幕时间 - jtieban - Antigravity");
+        assert_eq!(p5.subwindow_name, "屏幕时间 - jtieban");
+        assert_eq!(p5.git_repo.as_deref(), Some("jtieban"));
+
+        // 斜杠工作区：T3 Code（含多词工作区与右侧长标题截断）正确识别，浏览器 `... / X` 绝不误识别
+        let t1 = parse_window_title(
+            "t3 code (beta).exe",
+            "ue5biji / 类似 Spatial 的新一代开源白板软件",
+        );
+        assert_eq!(t1.git_repo.as_deref(), Some("ue5biji"));
+
+        let t2 = parse_window_title(
+            "t3 code (beta).exe",
+            "fushi gemini / 重新设计一下需求，替换掉webview的目的是做出更好的显示效果...",
+        );
+        assert_eq!(t2.git_repo.as_deref(), Some("fushi gemini"));
+
+        let t3 = parse_window_title("t3 code (beta).exe", "T3 Code (Beta)");
+        assert_eq!(t3.git_repo, None);
+
+        let b1 = parse_window_title("tabbit browser.exe", "主页 / X - Tabbit");
+        assert_eq!(b1.git_repo, None);
+        assert_eq!(b1.domain.as_deref(), Some("x.com"));
+
+        let b2 = parse_window_title(
+            "tabbit browser.exe",
+            "春水大师投稿视频-春水大师视频分享-哔哩哔哩视频 - Tabbit",
+        );
+        assert_eq!(b2.domain.as_deref(), Some("bilibili.com"));
+        let b2_cls = classify(
+            "tabbit browser.exe",
+            Some(1),
+            "browse",
+            "春水大师投稿视频-春水大师视频分享-哔哩哔哩视频 - Tabbit",
+            &b2,
+            &[],
+            &[],
+        );
+        assert!(b2_cls.is_browser);
+
+        let b3 = parse_window_title(
+            "tabbit browser.exe",
+            "Pull requests · hajisensai/fushi-layout - Tabbit",
+        );
+        assert_eq!(b3.domain.as_deref(), Some("github.com"));
+
+        // 真实用户历史站点：GitHub 仓库/中英文冒号/Release、斗鱼、Google AI Studio、日文 Edge 多标签+個人后缀
+        let b4 = parse_window_title(
+            "tabbit browser.exe",
+            "hajisensai/fushi-layout：Fushi 的 Rust 排版引擎 - Tabbit",
+        );
+        assert_eq!(b4.domain.as_deref(), Some("github.com"));
+        let b5 = parse_window_title("tabbit browser.exe", "版本 v0.1.2 · Xoshbin/asyar - Tabbit");
+        assert_eq!(b5.domain.as_deref(), Some("github.com"));
+        let b6 = parse_window_title(
+            "tabbit browser.exe",
+            "12月主播冲刺激励计划_寅子斗鱼直播 - Tabbit",
+        );
+        assert_eq!(b6.domain.as_deref(), Some("douyu.com"));
+        let b7 = parse_window_title("tabbit browser.exe", "Google AI 工作室 - Tabbit");
+        assert_eq!(b7.domain.as_deref(), Some("aistudio.google.com"));
+        let jp_edge = parse_window_title(
+            "msedge.exe",
+            "我的关注 - 斗鱼 および他 4 ページ - 個人 - Microsoft\u{200b} Edge",
+        );
+        assert_eq!(jp_edge.subwindow_name, "我的关注 - 斗鱼");
+        assert_eq!(jp_edge.domain.as_deref(), Some("douyu.com"));
+
+        // 非斜杠工作区型 IDE（Antigravity / VS Code Insiders / Trae / Postman）绝不因 `" / "` 误拆仓库，后缀完整剥离
+        let ag_slash = parse_window_title(
+            "antigravity.exe",
+            "缓存清理 / 压缩优化 - jtieban - Antigravity",
+        );
+        assert_eq!(ag_slash.git_repo.as_deref(), Some("jtieban"));
+
+        assert!(is_ide_exe("antigravity-x64.exe"));
+        assert_eq!(infer_default_stage("antigravity-x64.exe"), "flow");
+
+        let ins = parse_window_title(
+            "code - insiders.exe",
+            "main.rs - jtieban - Visual Studio Code - Insiders",
+        );
+        assert_eq!(ins.file_path.as_deref(), Some("main.rs"));
+        assert_eq!(ins.git_repo.as_deref(), Some("jtieban"));
+
+        let trae = parse_window_title("trae.exe", "app.ts - jtieban - Trae");
+        assert_eq!(trae.git_repo.as_deref(), Some("jtieban"));
+
+        let pm = parse_window_title("postman.exe", "GET / users - MyAPI");
+        assert_ne!(pm.git_repo.as_deref(), Some("GET"));
     }
 
     #[test]

@@ -1060,12 +1060,6 @@ html[data-view='capture'] #root {
   border-radius: 50%;
   background: #ff3b30;
   box-shadow: 0 0 0 3px rgba(255, 59, 48, 0.25);
-  animation: gif-pulse 1.2s ease-in-out infinite;
-}
-@keyframes gif-pulse {
-  50% {
-    opacity: 0.35;
-  }
 }
 .gif-bar__label {
   color: var(--cn-label-secondary);
@@ -1260,6 +1254,11 @@ html[data-view='capture'] #root {
   color: var(--cn-label-secondary);
   text-align: center;
 }
+/* 录制进行中收紧工具条与移动把手外阴影，防止大半径投影在 WDA_NONE 区域录制时渗入选区边缘 */
+.cap-root[data-phase='gif'] .rec-toolbar,
+.cap-root[data-phase='gif'] .rec-move {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+}
 .rec-time--live {
   color: var(--cn-label);
 }
@@ -1272,7 +1271,7 @@ html[data-view='capture'] #root {
   vertical-align: 1px;
   border-radius: 50%;
   background: var(--cn-red, #ff3b30);
-  animation: gif-pulse 1.2s ease-in-out infinite;
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--cn-red, #ff3b30) 24%, transparent);
 }
 .rec-time.is-warn {
   color: var(--cn-red, #ff3b30);

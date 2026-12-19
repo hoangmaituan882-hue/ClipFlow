@@ -1,12 +1,20 @@
 // 「设置 → 屏幕时间」统一配置面板（Apple macOS Grouped Inset Settings，纯中文人话文案，无独立设置窗重复配置）。
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, Loader2, Radar, Sparkles } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { ExternalLink, Loader2, Pause, Play, Radar, RotateCcw, Sparkles } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { useEvent } from '@/lib/events';
 import { screenRecord } from '@/lib/ipc';
-import type { ProbeSlotStatus, PulseCollectConfig, Settings, SrAiHealthReport } from '@/lib/types';
+import type {
+  LocalOcrBackfillStatus,
+  ProbeSlotStatus,
+  PulseCollectConfig,
+  ScreenTimeUiMode,
+  Settings,
+  SrAiHealthReport,
+} from '@/lib/types';
 import { Button, Collapsible, Segmented, Select, Switch } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
 
@@ -109,6 +117,78 @@ export function ScreenRecordSettingsGroups({
   const [probing, setProbing] = useState(false);
   const health = liveHealth ?? healthQuery.data ?? null;
 
+  const localOcrQuery = useQuery({
+    queryKey: ['sr-local-ocr-status', 'all'],
+    queryFn: () => screenRecord.localOcrStatus(null),
+    staleTime: 0,
+  });
+  const [liveLocalOcr, setLiveLocalOcr] = useState<LocalOcrBackfillStatus | null>(null);
+  const [ocrActionBusy, setOcrActionBusy] = useState(false);
+  const ocrEventSeqRef = useRef<number>(0);
+  const localOcr = liveLocalOcr ?? localOcrQuery.data ?? null;
+
+  useEvent('screen-record-local-ocr-progress', (st) => {
+    if (st.scope === 'day' && st.dayKey) return;
+    ocrEventSeqRef.current += 1;
+    setLiveLocalOcr(st);
+    qc.setQueryData(['sr-local-ocr-status', 'all'], st);
+  });
+
+  useEvent('screen-record-changed', (scope) => {
+    if (scope === null || scope === 'frames') {
+      void qc.invalidateQueries({ queryKey: ['sr-local-ocr-status', 'all'] });
+    }
+  });
+
+  const startLocalOcr = async (includeFailed = false) => {
+    if (ocrActionBusy) return;
+    setOcrActionBusy(true);
+    const seqAtCall = ocrEventSeqRef.current;
+    try {
+      const st = await screenRecord.localOcrBackfillStart({ scope: 'all', includeFailed });
+      if (ocrEventSeqRef.current === seqAtCall) {
+        setLiveLocalOcr(st);
+        qc.setQueryData(['sr-local-ocr-status', 'all'], st);
+      }
+    } catch (err) {
+      notify.error(err);
+    } finally {
+      setOcrActionBusy(false);
+    }
+  };
+
+  const pauseLocalOcr = async () => {
+    if (ocrActionBusy) return;
+    setOcrActionBusy(true);
+    const seqAtCall = ocrEventSeqRef.current;
+    try {
+      const st = await screenRecord.localOcrBackfillCancel();
+      if (ocrEventSeqRef.current === seqAtCall) {
+        setLiveLocalOcr(st);
+        qc.setQueryData(['sr-local-ocr-status', 'all'], st);
+      }
+    } catch (err) {
+      notify.error(err);
+    } finally {
+      setOcrActionBusy(false);
+    }
+  };
+
+  const ocrRunning = Boolean(localOcr?.running);
+  const ocrAutoIdle = Boolean(localOcr?.running && localOcr?.autoIdle);
+  const ocrPending = localOcr?.pendingCount ?? 0;
+  const ocrFailed = localOcr?.failedCount ?? 0;
+  const ocrPaused = Boolean(!ocrRunning && localOcr?.paused && (ocrPending > 0 || ocrFailed > 0));
+  const ocrTotal = localOcr
+    ? Math.max(
+        localOcr.batchTotal ?? 0,
+        localOcr.total ?? 0,
+        (localOcr.batchDone ?? localOcr.processed ?? 0) + ocrPending,
+      )
+    : 0;
+  const ocrDone = localOcr ? Math.min(ocrTotal, localOcr.batchDone ?? localOcr.processed ?? 0) : 0;
+  const ocrPct = ocrTotal > 0 ? Math.min(100, Math.round((ocrDone / ocrTotal) * 100)) : 0;
+
   const updatePulse = async (patch: Partial<PulseCollectConfig>) => {
     const next: PulseCollectConfig = { ...pulseCfg, ...patch };
     qc.setQueryData(['sr-pulse-config'], next);
@@ -165,16 +245,59 @@ export function ScreenRecordSettingsGroups({
         }
       >
         <Row
-          title={isZh ? '独立工作台窗口' : 'Standalone Window'}
-          desc={isZh ? '在单独窗口查看总览、画面时间轴与存储管理' : 'Open overview, timeline, and storage in a standalone window'}
+          title={isZh ? '界面模式' : 'Interface Mode'}
+          desc={
+            isZh
+              ? '完整工作台保留全部统计与工具；切换为「简洁模式」后，在主窗口点击屏幕时间会直接弹出 1:1 macOS 极简独立窗口（两者共用同一份数据）'
+              : 'Full workspace keeps all panels; Simple Mode opens a clean standalone window when clicking Screen Time (shared local database)'
+          }
+        >
+          <Segmented
+            value={(sr?.uiMode ?? 'full') as ScreenTimeUiMode}
+            options={[
+              { value: 'full' as ScreenTimeUiMode, label: isZh ? '完整工作台' : 'Full' },
+              { value: 'simple' as ScreenTimeUiMode, label: isZh ? '简洁模式' : 'Simple' },
+            ]}
+            onChange={(v) => set((d) => void (d.screenRecord.uiMode = v))}
+          />
+        </Row>
+
+        <Row
+          title={isZh ? '独立窗口' : 'Standalone Window'}
+          desc={isZh ? '在单独窗口查看屏幕时间或直接打开存储管理' : 'Open Screen Time or storage management in a standalone window'}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Button size="sm" icon={ExternalLink} onClick={() => void screenRecord.openWindow('storage').catch(notify.error)}>
               {isZh ? '存储管理' : 'Storage'}
             </Button>
-            <Button size="sm" icon={ExternalLink} onClick={() => void screenRecord.openWindow('overview').catch(notify.error)}>
-              {isZh ? '打开工作台' : 'Open'}
+            <Button
+              size="sm"
+              icon={ExternalLink}
+              onClick={() =>
+                void (
+                  (sr?.uiMode ?? 'full') === 'simple'
+                    ? screenRecord.openSimpleWindow('day')
+                    : screenRecord.openWindow('overview')
+                ).catch(notify.error)
+              }
+            >
+              {(sr?.uiMode ?? 'full') === 'simple'
+                ? isZh
+                  ? '打开简洁窗口'
+                  : 'Open Simple'
+                : isZh
+                  ? '打开工作台'
+                  : 'Open'}
             </Button>
+            {(sr?.uiMode ?? 'full') === 'simple' && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void screenRecord.toggleResumeWindow().catch(notify.error)}
+              >
+                {isZh ? '唤回浮层' : 'Resume'}
+              </Button>
+            )}
           </div>
         </Row>
 
@@ -295,10 +418,87 @@ export function ScreenRecordSettingsGroups({
         title={isZh ? '空闲识别与隐私' : 'Idle OCR & Privacy'}
         note={
           isZh
-            ? '待识别截屏仅保留本机。如需立即手动识别，可在「屏幕时间 → 存储」中一键启动。'
-            : 'Pending frames stay strictly on-device. You can also trigger immediate recognition in Screen Time → Storage.'
+            ? '待识别截屏仅保留本机；手动补识支持随时暂停，退出或重启软件后未完成的补识会自动继续。'
+            : 'Pending frames stay strictly on-device. Manual indexing can be paused anytime and resumes automatically after restart.'
         }
       >
+        <Row
+          title={isZh ? '本地文字识别进度' : 'Local OCR Indexing Progress'}
+          desc={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span>
+                {ocrRunning
+                  ? isZh
+                    ? `${ocrAutoIdle ? '空闲自动补识中' : '正在后台补识'}：${ocrDone} / ${ocrTotal} 帧（${ocrPct}%）· 剩余 ${ocrPending} 帧`
+                    : `${ocrAutoIdle ? 'Idle auto-indexing' : 'Indexing'}: ${ocrDone} / ${ocrTotal} (${ocrPct}%) · ${ocrPending} left`
+                  : ocrPaused
+                    ? isZh
+                      ? `已暂停补识：已完成 ${ocrDone} / ${ocrTotal} 帧（${ocrPct}%）· 剩余 ${ocrPending} 帧（已释放引擎内存）`
+                      : `Paused: ${ocrDone} / ${ocrTotal} (${ocrPct}%) · ${ocrPending} left`
+                    : ocrPending > 0
+                      ? isZh
+                        ? `当前有 ${ocrPending} 帧历史截屏待本地识字与脱敏，支持随时暂停与断点续跑`
+                        : `${ocrPending} historical captures waiting for local OCR & redaction`
+                      : ocrFailed > 0
+                        ? isZh
+                          ? `全部待识帧已处理，另有 ${ocrFailed} 帧此前识别失败`
+                          : `All pending frames indexed · ${ocrFailed} failed previously`
+                        : isZh
+                          ? '全部历史截屏已完成本地识字与脱敏'
+                          : 'All captured screens are indexed locally'}
+              </span>
+              {(ocrRunning || ocrPaused) && ocrTotal > 0 && (
+                <div
+                  role="progressbar"
+                  aria-valuenow={ocrPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  style={{
+                    width: '100%',
+                    maxWidth: 320,
+                    height: 5,
+                    borderRadius: 999,
+                    background: 'var(--fill, rgba(128, 128, 128, 0.16))',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${Math.max(ocrPct, ocrRunning ? 2 : 0)}%`,
+                      height: '100%',
+                      borderRadius: 999,
+                      background: ocrPaused ? 'var(--text-3, #8e8e93)' : 'var(--accent, #007aff)',
+                      transition: 'width 220ms cubic-bezier(0.23, 1, 0.32, 1)',
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          }
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {ocrRunning ? (
+              <Button size="sm" icon={Pause} disabled={ocrActionBusy} onClick={() => void pauseLocalOcr()}>
+                {isZh ? '暂停' : 'Pause'}
+              </Button>
+            ) : ocrPending > 0 ? (
+              <Button
+                size="sm"
+                variant={ocrPaused ? 'primary' : 'secondary'}
+                icon={Play}
+                disabled={ocrActionBusy}
+                onClick={() => void startLocalOcr(false)}
+              >
+                {ocrPaused ? (isZh ? '继续补识' : 'Resume') : isZh ? '立即补识' : 'Index Now'}
+              </Button>
+            ) : ocrFailed > 0 ? (
+              <Button size="sm" icon={RotateCcw} disabled={ocrActionBusy} onClick={() => void startLocalOcr(true)}>
+                {isZh ? `重试失败 (${ocrFailed})` : `Retry (${ocrFailed})`}
+              </Button>
+            ) : null}
+          </div>
+        </Row>
+
         <Row
           title={isZh ? '空闲自动识字与脱敏' : 'Auto Local OCR When Idle'}
           desc={

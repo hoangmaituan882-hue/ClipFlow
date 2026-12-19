@@ -41,6 +41,8 @@ pub enum HotkeyAction {
     IslandAsk,
     /// 打开「屏幕时间」独立工作台窗口
     ScreenTime,
+    /// 呼出「主题现场唤回」快捷浮层（默认不绑定）
+    ScreenTimeResume,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -71,6 +73,7 @@ impl HotkeyAction {
             "notesOpenLast" => Self::NotesOpenLast,
             "islandAsk" => Self::IslandAsk,
             "screenTime" => Self::ScreenTime,
+            "screenTimeResume" => Self::ScreenTimeResume,
             _ => return None,
         })
     }
@@ -132,7 +135,14 @@ pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
         HotkeyAction::NotesToggleDeck => crate::notes::toggle_deck_enabled(app),
         HotkeyAction::NotesOpenLast => crate::notes::open_last_note(app),
         HotkeyAction::IslandAsk => crate::island::toggle_ask(app),
-        HotkeyAction::ScreenTime => crate::screen_record::open_window(app, None),
+        HotkeyAction::ScreenTime => {
+            if state(app).screen_record_settings().ui_mode.eq_ignore_ascii_case("simple") {
+                crate::screen_record::open_simple_window(app, None);
+            } else {
+                crate::screen_record::open_window(app, None);
+            }
+        }
+        HotkeyAction::ScreenTimeResume => crate::screen_record::toggle_resume_window(app),
     }
 }
 
@@ -170,6 +180,7 @@ pub fn register_all(app: &AppHandle) -> Vec<HotkeyStatus> {
         (HotkeyAction::NotesToggleDeck, hk.notes_toggle_deck),
         (HotkeyAction::NotesOpenLast, hk.notes_open_last),
         (HotkeyAction::IslandAsk, hk.island_ask),
+        (HotkeyAction::ScreenTimeResume, hk.screen_time_resume),
     ];
     for (action, accel) in wanted {
         let accel = accel.trim().to_string();

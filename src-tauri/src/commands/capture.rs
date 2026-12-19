@@ -463,9 +463,9 @@ pub async fn longshot_set_regions(app: AppHandle, regions: Vec<PhysicalRect>) ->
 }
 
 #[tauri::command]
-pub async fn gif_set_regions(regions: Vec<PhysicalRect>) -> AppResult<()> {
+pub async fn gif_set_regions(app: AppHandle, regions: Vec<PhysicalRect>) -> AppResult<()> {
     crate::capture::record_prep::set_regions(regions.clone());
-    crate::gif_record::set_regions(regions);
+    crate::gif_record::set_regions(&app, regions);
     Ok(())
 }
 
@@ -490,8 +490,8 @@ pub async fn gif_set_capturable(app: AppHandle, on: bool) -> AppResult<()> {
 
 /// 录制中拖了选区右下角的把手：录制区域挪到 `rect`（本屏局部物理坐标）
 #[tauri::command]
-pub async fn gif_move_to(rect: PhysicalRect) -> AppResult<()> {
-    crate::gif_record::move_to(rect);
+pub async fn gif_move_to(app: AppHandle, rect: PhysicalRect) -> AppResult<()> {
+    crate::gif_record::move_to(&app, rect);
     Ok(())
 }
 
