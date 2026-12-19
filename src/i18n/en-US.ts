@@ -1,7 +1,7 @@
 import type { Dict } from './zh-CN';
 
 const enUS: Dict = {
-  common: { remove: 'Remove', eyedropper: 'Pick from screen', ok: 'OK', cancel: 'Cancel', close: 'Close', delete: 'Delete', retry: 'Retry', change: 'Change…', open: 'Open', more: 'More', copy: 'Copy', save: 'Save', clear: 'Clear' },
+  common: { remove: 'Remove', eyedropper: 'Pick from screen', ok: 'OK', cancel: 'Cancel', close: 'Close', delete: 'Delete', retry: 'Retry', change: 'Change…', open: 'Open', more: 'More', copy: 'Copy', save: 'Save', clear: 'Clear', search: 'Search' },
   window: { minimize: 'Minimize', maximize: 'Maximize', restore: 'Restore', close: 'Close' },
   time: {
     justNow: 'Just now',
@@ -321,6 +321,13 @@ const enUS: Dict = {
     channelCn: 'GitHub (CDN)',
     channelGlobal: 'GitHub (Direct)',
     dot: 'Update available',
+    badge: 'Update Available',
+    whatsNew: "What's New",
+    whatsNewDesc: 'Review the highlights and changes introduced in {{version}}',
+    whatsNewOpen: 'View Highlights',
+    whatsNewAll: 'View full {{version}} release notes',
+    whatsNewTrySimple: 'Try Simple Screen Time',
+    whatsNewDone: 'Get Started',
   },
   sync: {
     title: 'Sync',

@@ -23,7 +23,18 @@ import { formatDuration } from '@/views/screen-time/format';
 import { ScreenTimeProvider, useScreenTime } from '@/views/screen-time/useScreenTimeState';
 
 import { LibraryPage } from './LibraryPage';
-import { useUpdate } from './UpdateDialog';
+import { UpdateDialog, useUpdate } from './UpdateDialog';
+import { WhatsNewDialog } from './WhatsNewDialog';
+import {
+  normalizeVersion,
+  readStorageKey,
+  shouldAutoShowUpdate,
+  shouldAutoShowWhatsNew,
+  UPDATE_PROMPTED_KEY,
+  WHATS_NEW_RELEASE,
+  WHATS_NEW_SEEN_KEY,
+  writeStorageKey,
+} from './whatsNewData';
 
 // 非默认主页面与独立侧栏按需懒加载，显著压低主窗口首次解析体积与常驻内存
 const loadClipboardPage = () => import('./ClipboardPage').then((m) => ({ default: m.ClipboardPage }));
@@ -189,8 +200,55 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
   }, [qc]);
-  // 有新版本（且没选"不显示更新提示"）：设置旁边亮个小红点
-  const { prompt: updatePrompt } = useUpdate();
+  // 有新版本（且没选"不显示更新提示"）：设置旁边亮个小红点，并在主窗口首次可见时自动弹出更新公告一次
+  const { status: updateStatus, prompt: updatePrompt } = useUpdate();
+  const [updOpen, setUpdOpen] = useState(false);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const whatsNewAutoFiredRef = useRef(false);
+
+  // 检测到新版本（未跳过、且该版本号尚未在主窗口自动弹过）：直接弹一次更新公告，无需用户自己翻去设置页
+  useEffect(() => {
+    const avail = updateStatus?.available?.version;
+    if (!updatePrompt || !avail) return;
+    const skipped = settings?.update.skippedVersion;
+    const tryShow = () => {
+      if (document.hidden) return;
+      if (!shouldAutoShowUpdate(avail, skipped, readStorageKey(UPDATE_PROMPTED_KEY))) return;
+      writeStorageKey(UPDATE_PROMPTED_KEY, normalizeVersion(avail));
+      setWhatsNewOpen(false);
+      setUpdOpen(true);
+    };
+    tryShow();
+    document.addEventListener('visibilitychange', tryShow);
+    return () => document.removeEventListener('visibilitychange', tryShow);
+  }, [settings?.update.skippedVersion, updatePrompt, updateStatus?.available?.version]);
+
+  // 升级到新版本后首次打开主窗口：自动展示一次「本次更新亮点」公告，之后不再重复打扰
+  const currentVersion = updateStatus?.current;
+  useEffect(() => {
+    if (whatsNewAutoFiredRef.current) return;
+    if (shelf.onboardingOpen || screenTime.onboardingOpen) return;
+    if (!shouldAutoShowWhatsNew(currentVersion, readStorageKey(WHATS_NEW_SEEN_KEY), updatePrompt)) return;
+    let timer: number | null = null;
+    const schedule = () => {
+      if (document.hidden || whatsNewAutoFiredRef.current) return;
+      if (!shouldAutoShowWhatsNew(currentVersion, readStorageKey(WHATS_NEW_SEEN_KEY), updatePrompt)) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (document.hidden || whatsNewAutoFiredRef.current) return;
+        whatsNewAutoFiredRef.current = true;
+        writeStorageKey(WHATS_NEW_SEEN_KEY, WHATS_NEW_RELEASE.version);
+        setWhatsNewOpen(true);
+      }, 420);
+    };
+    schedule();
+    document.addEventListener('visibilitychange', schedule);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', schedule);
+    };
+  }, [currentVersion, screenTime.onboardingOpen, shelf.onboardingOpen, updatePrompt]);
 
   // Rust 侧（托盘、剪贴板面板的齿轮按钮）可以指定打开哪一页：`settings` / `settings:translate`
   useEvent('navigate', (target) => {
@@ -377,6 +435,8 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
                       screenTime.replayOnboarding();
                       navigateTo('screenTime', null);
                     }}
+                    onOpenUpdateDialog={() => setUpdOpen(true)}
+                    onOpenWhatsNew={() => setWhatsNewOpen(true)}
                   />
                 )}
               </Suspense>
@@ -387,6 +447,17 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
       <GlobalSearchModal
         privacyBlur={screenTime.privacyBlur}
         onNavigateMainPage={(p) => navigateTo(p, null)}
+      />
+      {updateStatus && <UpdateDialog status={updateStatus} open={updOpen} onClose={() => setUpdOpen(false)} />}
+      <WhatsNewDialog
+        open={whatsNewOpen}
+        onClose={() => {
+          writeStorageKey(WHATS_NEW_SEEN_KEY, WHATS_NEW_RELEASE.version);
+          setWhatsNewOpen(false);
+        }}
+        onTrySimpleScreenTime={() => {
+          void screenRecord.openSimpleWindow('day').catch(notify.error);
+        }}
       />
     </div>
   );

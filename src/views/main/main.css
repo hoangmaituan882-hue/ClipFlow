@@ -1648,6 +1648,17 @@ html[data-view='main'][data-glass='off'] #root {
   background: color-mix(in srgb, var(--cn-accent) 14%, transparent);
   color: var(--cn-accent);
 }
+.update-dialog__badge {
+  display: inline-flex;
+  align-items: center;
+  margin-bottom: 4px;
+  padding: 2px 8px;
+  border-radius: var(--cn-radius-full);
+  background: color-mix(in srgb, var(--cn-accent) 12%, transparent);
+  color: var(--cn-accent);
+  font: var(--cn-text-caption);
+  letter-spacing: 0.02em;
+}
 .update-dialog__title {
   margin: 0;
 }
@@ -1661,6 +1672,7 @@ html[data-view='main'][data-glass='off'] #root {
   max-height: 46vh;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   margin-bottom: var(--cn-space-4);
   padding: 4px 14px 2px;
   border-radius: var(--cn-radius-md);
@@ -1736,6 +1748,226 @@ html[data-view='main'][data-glass='off'] #root {
 }
 .update-dialog__spacer {
   flex: 1;
+}
+
+/* ── 新版本更新亮点公告弹窗（macOS What's New 风格） ── */
+.whats-new-dialog {
+  width: min(540px, calc(100vw - 48px));
+  max-height: min(84vh, 680px);
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.whats-new__inner {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(84vh, 680px);
+}
+.whats-new__hero {
+  position: relative;
+  flex: none;
+  padding: var(--cn-space-6) var(--cn-space-6) var(--cn-space-4);
+  background:
+    radial-gradient(
+      120% 100% at 12% 0%,
+      color-mix(in srgb, var(--cn-accent) 15%, transparent) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      90% 90% at 92% 0%,
+      color-mix(in srgb, var(--cn-purple) 11%, transparent) 0%,
+      transparent 60%
+    );
+  border-bottom: 0.5px solid var(--cn-separator);
+}
+.whats-new__close {
+  position: absolute;
+  top: var(--cn-space-4);
+  right: var(--cn-space-4);
+  width: 28px;
+  height: 28px;
+  border-radius: var(--cn-radius-full);
+  display: grid;
+  place-items: center;
+  color: var(--cn-label-secondary);
+  background: var(--cn-fill-quaternary);
+  transition:
+    background-color var(--cn-duration-fast) ease-out,
+    color var(--cn-duration-fast) ease-out,
+    transform 100ms ease-out;
+}
+.whats-new__close:hover {
+  background: var(--cn-fill-tertiary);
+  color: var(--cn-label);
+}
+.whats-new__close:active {
+  transform: scale(0.95);
+}
+.whats-new__brand-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: var(--cn-space-3);
+}
+.whats-new__brand {
+  width: 42px;
+  height: 42px;
+  border-radius: var(--cn-radius-xl);
+  display: grid;
+  place-items: center;
+  background: var(--cn-bg-elevated);
+  box-shadow: var(--cn-shadow-sm), 0 0 0 0.5px var(--cn-separator);
+}
+.whats-new__eyebrow {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--cn-radius-full);
+  background: color-mix(in srgb, var(--cn-accent) 13%, transparent);
+  color: var(--cn-accent);
+  font: var(--cn-text-caption);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+.whats-new__title {
+  margin: 0 0 4px;
+  font: var(--cn-text-title-1);
+  color: var(--cn-label);
+  letter-spacing: -0.01em;
+}
+.whats-new__subtitle {
+  margin: 0;
+  font: var(--cn-text-body);
+  color: var(--cn-label-secondary);
+  text-wrap: pretty;
+}
+.whats-new__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: var(--cn-space-4) var(--cn-space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cn-space-3);
+}
+.whats-new__grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.whats-new__card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--cn-space-3);
+  padding: var(--cn-space-3);
+  border-radius: var(--cn-radius-xl);
+  background: var(--cn-fill-quaternary);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--cn-separator) 65%, transparent);
+}
+.whats-new__card-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--cn-radius-lg);
+  display: grid;
+  place-items: center;
+  margin-top: 1px;
+}
+.whats-new__card-icon--accent {
+  background: color-mix(in srgb, var(--cn-accent) 14%, transparent);
+  color: var(--cn-accent);
+}
+.whats-new__card-icon--purple {
+  background: color-mix(in srgb, var(--cn-purple) 14%, transparent);
+  color: var(--cn-purple);
+}
+.whats-new__card-icon--orange {
+  background: color-mix(in srgb, var(--cn-orange) 15%, transparent);
+  color: var(--cn-orange);
+}
+.whats-new__card-icon--green {
+  background: color-mix(in srgb, var(--cn-green) 15%, transparent);
+  color: var(--cn-green);
+}
+.whats-new__card-copy {
+  flex: 1;
+  min-width: 0;
+}
+.whats-new__card-title {
+  margin: 0 0 2px;
+  font: 600 13.5px/1.35 var(--cn-font-sans);
+  color: var(--cn-label);
+}
+.whats-new__card-desc {
+  margin: 0;
+  font: var(--cn-text-callout);
+  color: var(--cn-label-secondary);
+  text-wrap: pretty;
+}
+.whats-new__details {
+  border-radius: var(--cn-radius-lg);
+  background: var(--cn-fill-quaternary);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--cn-separator) 65%, transparent);
+  overflow: hidden;
+}
+.whats-new__summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cn-space-2);
+  padding: 10px 14px;
+  font: 500 12.5px/1.4 var(--cn-font-sans);
+  color: var(--cn-label-secondary);
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--cn-duration-fast) ease-out,
+    color var(--cn-duration-fast) ease-out;
+}
+.whats-new__summary::-webkit-details-marker {
+  display: none;
+}
+.whats-new__summary:hover {
+  background: var(--cn-bg-hover);
+  color: var(--cn-label);
+}
+.whats-new__summary-chevron {
+  flex: none;
+  transition: transform 200ms var(--cn-ease-out);
+}
+.whats-new__details[open] .whats-new__summary-chevron {
+  transform: rotate(180deg);
+}
+.whats-new__notes {
+  max-height: none;
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+  border-top: 0.5px solid var(--cn-separator);
+  padding: 4px 14px 6px;
+}
+.whats-new__actions {
+  flex: none;
+  margin-top: 0;
+  padding: var(--cn-space-3) var(--cn-space-6) var(--cn-space-4);
+  border-top: 0.5px solid var(--cn-separator);
+  background: color-mix(in srgb, var(--cn-bg-elevated) 92%, var(--cn-fill-quaternary));
+  align-items: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .whats-new__summary-chevron,
+  .whats-new__close {
+    transition: none;
+  }
+}
+[data-reduced-motion='true'] .whats-new__summary-chevron,
+[data-reduced-motion='true'] .whats-new__close {
+  transition: none;
 }
 
 /* 智能推荐水珠的颜色：一排小水珠，选中的那颗外面一圈强调色 */

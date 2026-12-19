@@ -17,6 +17,7 @@ const jaJP: Dict = {
     copy: 'コピー',
     save: '保存',
     clear: 'クリア',
+    search: '検索',
   },
   window: { minimize: '最小化', maximize: '最大化', restore: '元に戻す', close: '閉じる' },
   time: {
@@ -366,6 +367,13 @@ const jaJP: Dict = {
     channelCn: 'GitHub（CDN 経由）',
     channelGlobal: 'GitHub（直接）',
     dot: '新しいバージョンあり',
+    badge: '新しいアップデート',
+    whatsNew: 'このバージョンの新機能',
+    whatsNewDesc: '{{version}} で追加された主な機能と改善点を見る',
+    whatsNewOpen: 'お知らせを見る',
+    whatsNewAll: '{{version}} のすべての変更内容を見る',
+    whatsNewTrySimple: 'シンプル画面時間を試す',
+    whatsNewDone: 'はじめる',
   },
   sync: {
     title: 'デバイス間同期',

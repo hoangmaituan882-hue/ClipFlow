@@ -97,6 +97,7 @@ export function UpdateDialog({ status, open, onClose }: { status: UpdateStatus; 
               <ArrowUpCircle size={22} />
             </span>
             <div>
+              <span className="update-dialog__badge">{t('update.badge')}</span>
               <RadixDialog.Title
                 className="cn-dialog__title update-dialog__title"
                 {...zhHeadingProps(t('update.title', { version: info.version }))}

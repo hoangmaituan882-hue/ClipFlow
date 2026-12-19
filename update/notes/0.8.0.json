@@ -1,0 +1,36 @@
+{
+  "added": [
+    "新增屏幕时间「简洁模式」独立窗口：1:1 复刻 macOS Screencap 极简原生视觉，提供「今日 / 时间轴 / 画布 / 主题」四视图，与完整模式共用底层数据并支持随时切换",
+    "新增跨日工作主题（Thread）与窗口级画面裁剪：抓屏自动记录前台窗口区域、卡片展示干净的窗口画面，支持今日一句话大标题、移动主题、在此拆分、不属于此主题与右键重命名/合并",
+    "新增简洁模式 2 列原图全历史搜索（OCR 命中黄框高亮）、一键回到原网页/原应用与独立「主题现场唤回」快捷浮层",
+    "新增版本更新亮点公告与主窗口新版本提示弹窗，升级后一目了然查看本次更新内容，并可在「设置 → 更新」随时重看"
+  ],
+  "improved": [
+    "全新工作流聚合与域名识别引擎：将同一意图的碎片记录智能合并为 5～25 分钟连续动态，自动识别 Tabbit / Edge / Chrome 网页域名拆分为独立站点主题，并支持斜杠工作区识别",
+    "升级时间轴与画布交互体验：时间轴支持全天完整刻度、滑动实时切换对应时刻预览图与移开自动收起；时光机叠层与右侧详情抽屉交互过渡更加平滑自然",
+    "增强本地 OCR 补识体验：搜索页与设置页同步展示补识进度条，支持随时暂停，退出重开软件后自动断点续跑"
+  ],
+  "fixed": [
+    "修复 Windows HDR 模式下录屏画面过曝，以及录制网页无法下载的动画时出现白色闪烁的问题",
+    "修复窗口级裁剪偶发空白图、时间轴底部空白与窗口无法拖动、应用详情页长标题省略截断与画布多访次跳转不精准的问题",
+    "全面加固跨主题防串图、缩略图脱敏竞态防护、原子删除回滚、后台闲置窗口自动释放内存与全局快捷键路由"
+  ],
+  "en": {
+    "added": [
+      "Added a standalone Screencap-inspired Simple Mode Screen Time window with Day, Timeline, Canvas, and Threads views sharing the same backend data as Full Mode",
+      "Added cross-day Threads and window-level frame cropping with AI daily headline polishing, split/move/exclude controls, and right-click rename & merge",
+      "Added 2-column full-history visual search with yellow OCR match highlights, one-click return to original apps/URLs, and a standalone Resume quick-switcher overlay",
+      "Added a post-update release highlights announcement modal and automatic in-app update prompt, replayable anytime from Settings → Update"
+    ],
+    "improved": [
+      "Upgraded episode grouping and domain detection to consolidate fragmented activity into 5–25 minute moments, split Tabbit / Edge / Chrome browsing into per-site threads, and detect slash workspaces",
+      "Polished Timeline and Canvas interactions with full-day scale, live scrubbing frame previews, smooth Time Machine overlay transitions, and synchronized inspector resizing",
+      "Added live progress bars, pause controls, and automatic checkpoint resumption across restarts for local OCR backfill in both Search and Settings"
+    ],
+    "fixed": [
+      "Fixed Windows HDR recording overexposure and white flicker when recording protected web animations",
+      "Fixed occasional blank window-cropped thumbnails, empty bottom canvas space and window dragging, truncated thread detail headers, and multi-visit Canvas jump precision",
+      "Hardened cross-thread cover matching, thumbnail redaction race safety, atomic moment deletion, idle window memory reclamation, and global hotkey routing"
+    ]
+  }
+}

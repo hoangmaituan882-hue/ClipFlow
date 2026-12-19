@@ -75,6 +75,7 @@ import { Group, Row, sectionOf, SettingsSectionContext } from './settingsParts';
 import { StorageCleanRows } from './StorageClean';
 import { TranslateSettingsGroups } from './TranslateSettings';
 import { UpdateBanner, UpdateDialog, useUpdate } from './UpdateDialog';
+import { WHATS_NEW_RELEASE } from './whatsNewData';
 
 /** 验证码保留时间的预设（秒）；0 = 不删 */
 const OTP_EXPIRE_PRESETS = ['30', '60', '300', '0'];
@@ -127,11 +128,15 @@ export function SettingsPage({
   sectionSeq = 0,
   onReplayNotesOnboarding,
   onReplayScreenTimeOnboarding,
+  onOpenUpdateDialog,
+  onOpenWhatsNew,
 }: {
   section: string | null;
   sectionSeq?: number;
   onReplayNotesOnboarding?: () => void;
   onReplayScreenTimeOnboarding?: () => void;
+  onOpenUpdateDialog?: () => void;
+  onOpenWhatsNew?: () => void;
 }) {
   const { t } = useTranslation();
   const settings = useSettings();
@@ -142,6 +147,7 @@ export function SettingsPage({
   const hotkeys = useQuery({ queryKey: ['hotkeys'], queryFn: system.hotkeys });
   const { status: upd, prompt } = useUpdate();
   const [updOpen, setUpdOpen] = useState(false);
+  const openUpdateDialog = () => (onOpenUpdateDialog ? onOpenUpdateDialog() : setUpdOpen(true));
   // 验证码保留时间选了"自定义"（数值还没改成预设以外的值时也要显示输入框）
   const [otpCustom, setOtpCustom] = useState(false);
   // macOS 的屏幕录制 / 辅助功能权限；别的平台两项都是 null，不显示这一组。
@@ -365,7 +371,7 @@ export function SettingsPage({
         <SettingsSectionContext.Provider value={searching ? null : current}>
         <div ref={listRef} className="settings" data-searching={searching}>
           <Collapsible open={!!(prompt && upd)}>
-            {upd && <UpdateBanner status={upd} onOpen={() => setUpdOpen(true)} />}
+            {upd && <UpdateBanner status={upd} onOpen={openUpdateDialog} />}
           </Collapsible>
           <Group id="general" title={t('settings.section.general')}>
             <Row title={t('settings.general.autoStart')}>
@@ -1784,7 +1790,7 @@ export function SettingsPage({
               }
             >
               {upd?.available && (
-                <Button size="sm" variant="primary" onClick={() => setUpdOpen(true)}>
+                <Button size="sm" variant="primary" onClick={openUpdateDialog}>
                   {t('update.view')}
                 </Button>
               )}
@@ -1795,7 +1801,7 @@ export function SettingsPage({
                   void updater
                     .check()
                     .then((s) => {
-                      if (s.available) setUpdOpen(true);
+                      if (s.available) openUpdateDialog();
                       else if (!s.error) notify.success(t('update.upToDate'));
                     })
                     .catch(notify.error)
@@ -1804,6 +1810,16 @@ export function SettingsPage({
                 {t('update.check')}
               </Button>
             </Row>
+            {onOpenWhatsNew && (
+              <Row
+                title={t('update.whatsNew')}
+                desc={t('update.whatsNewDesc', { version: WHATS_NEW_RELEASE.version })}
+              >
+                <Button size="sm" onClick={onOpenWhatsNew}>
+                  {t('update.whatsNewOpen')}
+                </Button>
+              </Row>
+            )}
             <Row title={t('update.auto')} desc={t('update.autoDesc')}>
               <Switch checked={settings.update.autoCheck} onChange={(v) => set((d) => void (d.update.autoCheck = v))} />
             </Row>
@@ -1849,7 +1865,7 @@ export function SettingsPage({
         </div>
         </SettingsSectionContext.Provider>
       </div>
-      {upd && <UpdateDialog status={upd} open={updOpen} onClose={() => setUpdOpen(false)} />}
+      {!onOpenUpdateDialog && upd && <UpdateDialog status={upd} open={updOpen} onClose={() => setUpdOpen(false)} />}
     </section>
   );
 }

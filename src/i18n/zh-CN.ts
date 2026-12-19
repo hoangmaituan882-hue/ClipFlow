@@ -13,6 +13,7 @@ const zhCN = {
     copy: '复制',
     save: '保存',
     clear: '清空',
+    search: '搜索',
   },
   window: { minimize: '最小化', maximize: '最大化', restore: '还原', close: '关闭' },
   time: {
@@ -362,6 +363,13 @@ const zhCN = {
     channelCn: 'GitHub（CDN加速）',
     channelGlobal: 'GitHub（直连）',
     dot: '有新版本',
+    badge: '发现新版本',
+    whatsNew: '本次更新亮点',
+    whatsNewDesc: '查看 {{version}} 版本的新增功能与重要改进',
+    whatsNewOpen: '查看公告',
+    whatsNewAll: '查看 {{version}} 全部更新明细',
+    whatsNewTrySimple: '体验简洁屏幕时间',
+    whatsNewDone: '开始使用',
   },
   sync: {
     title: '多端同步',
