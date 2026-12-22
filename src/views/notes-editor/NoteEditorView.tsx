@@ -27,13 +27,14 @@ import {
   StickyNote,
   Trash2,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent, useWindowEvent } from '@/lib/events';
 import { notes } from '@/lib/ipc';
 import { windowLabel } from '@/lib/platform';
 import { useSettingsStore } from '@/lib/settings';
+import { isAppMenuOpen } from '@/ui/nativeMenu';
 import type {
   EditorMotionPayload,
   KnownAppEntry,
@@ -44,21 +45,13 @@ import type {
   NoteTrigger,
 } from '@/lib/types';
 
-import { NoteAppearancePopover } from '../notes/NoteAppearancePopover';
-import { NoteContextAppsSection } from '../notes/NoteContextAppsSection';
-import { NoteFormatToolbar } from '../notes/NoteFormatToolbar';
 import { NoteStickerLayer } from '../notes/NoteStickerLayer';
-import { NoteStickerPicker } from '../notes/NoteStickerPicker';
 import { withContextApps, withSticker } from '../notes/noteStickers';
-import { NoteMarkdown } from '../notes/NoteMarkdownView';
-import { NotePhotoDeck } from '../notes/NotePhotoDeck';
 import {
   NoteRichEditor,
   type NoteRichEditorHandle,
   type RichFormatState,
 } from '../notes/NoteRichEditor';
-import { NoteVoiceDeck } from '../notes/NoteVoiceDeck';
-import { NoteVoiceRecorder } from '../notes/NoteVoiceRecorder';
 import {
   composeNoteBodyWithAudio,
   splitNoteBodyAndAudio,
@@ -74,10 +67,45 @@ import {
   type NoteImagePlacement,
 } from '../notes/noteImages';
 import { parseTodoStats, toggleTodoLine } from '../notes/noteMarkdown';
-import {
-  computeSmartFloatWidthPct,
-  type CanvasObstacleBox,
-} from '../notes/notePretextWrap';
+import type { CanvasObstacleBox } from '../notes/noteCanvasAvoidance';
+
+// 按需懒加载重型附件/弹层模块，让普通文字便签冷启动免于解析 @chenglou/pretext (210KB)、marked/dompurify/budoux 与音频录制模块
+const LazyNotePhotoDeck = lazy(() =>
+  import('../notes/NotePhotoDeck').then((m) => ({ default: m.NotePhotoDeck })),
+);
+const LazyNoteVoiceDeck = lazy(() =>
+  import('../notes/NoteVoiceDeck').then((m) => ({ default: m.NoteVoiceDeck })),
+);
+const LazyNoteVoiceRecorder = lazy(() =>
+  import('../notes/NoteVoiceRecorder').then((m) => ({ default: m.NoteVoiceRecorder })),
+);
+const LazyNoteMarkdown = lazy(() =>
+  import('../notes/NoteMarkdownView').then((m) => ({ default: m.NoteMarkdown })),
+);
+const LazyNoteFormatToolbar = lazy(() =>
+  import('../notes/NoteFormatToolbar').then((m) => ({ default: m.NoteFormatToolbar })),
+);
+const LazyNoteAppearancePopover = lazy(() =>
+  import('../notes/NoteAppearancePopover').then((m) => ({ default: m.NoteAppearancePopover })),
+);
+const LazyNoteStickerPicker = lazy(() =>
+  import('../notes/NoteStickerPicker').then((m) => ({ default: m.NoteStickerPicker })),
+);
+const LazyNoteContextAppsSection = lazy(() =>
+  import('../notes/NoteContextAppsSection').then((m) => ({ default: m.NoteContextAppsSection })),
+);
+
+type SmartFloatFn = (text: string, font: string, containerWidth: number) => number;
+let cachedSmartFloatWidthPct: SmartFloatFn | null = null;
+let smartFloatPromise: Promise<SmartFloatFn> | null = null;
+function loadSmartFloatWidthPct(): Promise<SmartFloatFn> {
+  if (cachedSmartFloatWidthPct) return Promise.resolve(cachedSmartFloatWidthPct);
+  smartFloatPromise ??= import('../notes/notePretextWrap').then((m) => {
+    cachedSmartFloatWidthPct = m.computeSmartFloatWidthPct;
+    return m.computeSmartFloatWidthPct;
+  });
+  return smartFloatPromise;
+}
 import { playNoteReminderChime } from '../notes/noteSound';
 import {
   formatCountdownDigits,
@@ -249,7 +277,8 @@ export default function NoteEditorView() {
     loadTriggers(activeNoteId);
   }, [activeNoteId, loadTriggers]);
 
-  useEvent('notes-triggers-changed', () => {
+  useEvent('notes-triggers-changed', (changedNoteId) => {
+    if (changedNoteId && changedNoteId !== activeNoteIdRef.current) return;
     loadTriggers(activeNoteIdRef.current);
   });
 
@@ -381,6 +410,15 @@ export default function NoteEditorView() {
     schedule(activeNoteIdRef.current, title, body);
   }, [schedule]);
 
+  const handleOptimisticBody = useCallback((noteId: string, nextBody: string) => {
+    if (activeNoteIdRef.current !== noteId) return;
+    setBody(nextBody);
+    draftRef.current.body = nextBody;
+    setNote((previous) =>
+      previous && previous.id === noteId ? { ...previous, body: nextBody } : previous,
+    );
+  }, []);
+
   const handleDesktopNoteUpdated = useCallback((saved: NoteItem) => {
     if (activeNoteIdRef.current !== saved.id) return;
     setNote((previous) => (previous && previous.revision > saved.revision ? previous : saved));
@@ -454,6 +492,7 @@ export default function NoteEditorView() {
     noteFont,
     bodySize: globalBodySize,
     flushSave,
+    onOptimisticBody: handleOptimisticBody,
     onNoteUpdated: handleDesktopNoteUpdated,
     onAfterEnterEdit: handleAfterEnterEdit,
   });
@@ -573,7 +612,13 @@ export default function NoteEditorView() {
     const patched = patchEcho.current === payload;
     patchEcho.current = null;
     if (patched) return;
-    loadOpenNotes();
+    // 独立常驻纸卡不展示上一条/下一条切换，跳过无关便签变更触发的全库 notes.list() IPC
+    if (!desktopCard.cardModeRef.current || noteStack.isStack) {
+      loadOpenNotes();
+    }
+    if (typeof payload === 'string' && payload && payload !== activeNoteIdRef.current) {
+      return;
+    }
     void refreshNote(activeNoteIdRef.current);
   });
 
@@ -877,16 +922,28 @@ export default function NoteEditorView() {
     [commitImagesUpdate],
   );
 
+  const [smartFloatReady, setSmartFloatReady] = useState(() => cachedSmartFloatWidthPct !== null);
+  useEffect(() => {
+    if (images.length === 0 || cachedSmartFloatWidthPct) return;
+    let alive = true;
+    void loadSmartFloatWidthPct().then(() => {
+      if (alive) setSmartFloatReady(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [images.length]);
+
   const smartFloatWidthPct = useMemo(
     () =>
-      images.length === 0
+      images.length === 0 || !smartFloatReady || !cachedSmartFloatWidthPct
         ? 46
-        : computeSmartFloatWidthPct(
+        : cachedSmartFloatWidthPct(
             textBody,
             `${bodyWeight} ${bodySize}px ${bodyFont}`,
             Math.max(180, (bodyWrapRef.current?.clientWidth ?? 312) - 32),
           ),
-    [bodyFont, bodySize, bodyWeight, images.length, textBody],
+    [bodyFont, bodySize, bodyWeight, images.length, smartFloatReady, textBody],
   );
 
   const handlePlacementChange = useCallback(
@@ -906,11 +963,13 @@ export default function NoteEditorView() {
         const innerW = Math.max(180, (bodyWrapRef.current?.clientWidth ?? 312) - 32);
         const smartW =
           !curW || curW > 64
-            ? computeSmartFloatWidthPct(
-                textBodyRef.current,
-                `${bodyWeight} ${bodySize}px ${bodyFont}`,
-                innerW,
-              )
+            ? cachedSmartFloatWidthPct
+              ? cachedSmartFloatWidthPct(
+                  textBodyRef.current,
+                  `${bodyWeight} ${bodySize}px ${bodyFont}`,
+                  innerW,
+                )
+              : 46
             : curW;
         nextImgs = curImgs.map((img, i) =>
           i === 0 ? { ...img, widthPct: smartW, xPct: undefined, yPx: undefined } : img,
@@ -1202,7 +1261,8 @@ export default function NoteEditorView() {
         desktopCard.residentRef.current ||
         closingRef.current ||
         draggingRef.current ||
-        pickingColorRef.current
+        pickingColorRef.current ||
+        isAppMenuOpen()
       ) {
         return;
       }
@@ -1227,6 +1287,7 @@ export default function NoteEditorView() {
           closingRef.current ||
           draggingRef.current ||
           pickingColorRef.current ||
+          isAppMenuOpen() ||
           phase === 'morph-prep' ||
           phase === 'pop-prep' ||
           document.hasFocus() ||
@@ -1422,6 +1483,9 @@ export default function NoteEditorView() {
         e.preventDefault();
         void flushSave();
         setPreviewMode((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'w') {
+        e.preventDefault();
+        void (noteStack.isStack ? noteStack.closeStack() : handleClose());
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
         e.preventDefault();
         void handleMarkComplete();
@@ -1429,7 +1493,7 @@ export default function NoteEditorView() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cycleNote, desktopCard, flushSave, handleClose, handleMarkComplete, markdownMode, voiceRecorderOpen]);
+  }, [cycleNote, desktopCard, flushSave, handleClose, handleMarkComplete, markdownMode, noteStack, voiceRecorderOpen]);
 
   const pal = paletteOf(desktopCard.effectiveColor);
   const paperCss = useMemo(
@@ -1571,6 +1635,131 @@ export default function NoteEditorView() {
   const isLifted = motion?.phase === 'dragging' || motion?.phase === 'tear-off';
   const isDockHover = motion?.phase === 'dock-hover';
   const isMorphing = motion?.phase === 'morph-prep' || motion?.phase === 'morph-out';
+  const isChecklistCardActive =
+    desktopCard.cardMode &&
+    Boolean(note) &&
+    desktopCard.contentMode === 'checklist' &&
+    todoStats.total > 0;
+  const isFloatingChecklistSurface =
+    isChecklistCardActive &&
+    !noteStack.isStack &&
+    !desktopCard.appearanceOpen &&
+    !desktopCard.stickerEditing;
+
+  // 稳定传给 React.memo(NoteCardModeView) 的引用，避免每秒 ticker/无关渲染穿透到清单卡片
+  const cardNote = useMemo<NoteItem | null>(
+    () =>
+      note
+        ? {
+            ...note,
+            title,
+            body,
+            color: desktopCard.effectiveColor,
+            font: desktopCard.effectiveFont,
+            appearance: desktopCard.effectiveAppearance,
+          }
+        : null,
+    [
+      body,
+      desktopCard.effectiveAppearance,
+      desktopCard.effectiveColor,
+      desktopCard.effectiveFont,
+      note,
+      title,
+    ],
+  );
+
+  const {
+    isStack: noteStackIsStack,
+    stack: noteStackData,
+    stepCard: noteStackStepCard,
+    addNewNoteToStack: noteStackAddNewNote,
+    closeStack: noteStackClose,
+    toggleStackAlwaysOnTop: noteStackTogglePin,
+  } = noteStack;
+  const { resizePreset: desktopResizePreset } = desktopCard;
+
+  const cardStackControls = useMemo(
+    () =>
+      noteStackIsStack && noteStackData
+        ? {
+            title: noteStackData.title,
+            index: noteStackData.activeIndex,
+            total: noteStackData.noteIds.length,
+            slideDir: stackSlide?.dir,
+            slideSeq: stackSlide?.seq,
+            onStep: (dir: 1 | -1) => void noteStackStepCard(dir),
+            onAddNote: () => void noteStackAddNewNote(),
+            onCloseStack: () => void noteStackClose(),
+          }
+        : undefined,
+    [
+      noteStackAddNewNote,
+      noteStackClose,
+      noteStackData,
+      noteStackIsStack,
+      noteStackStepCard,
+      stackSlide?.dir,
+      stackSlide?.seq,
+    ],
+  );
+
+  const cardCollectorControls = useMemo(
+    () => ({
+      isCurrent: Boolean(collectorState?.active && collectorState.noteId === activeNoteId),
+      mode: collectorState?.mode,
+      onStart: (mode: 'todo' | 'quote' | 'paragraph') =>
+        void notes.collectorStart(activeNoteId, mode).catch(() => undefined),
+      onStop: () => void notes.collectorStop().catch(() => undefined),
+    }),
+    [activeNoteId, collectorState?.active, collectorState?.mode, collectorState?.noteId],
+  );
+
+  const handleCardOpenAsStack = useMemo(
+    () =>
+      !noteStackIsStack && note
+        ? () => {
+            const ids = note.folderId
+              ? undefined
+              : [
+                  note.id,
+                  ...openNotes.filter((n) => n.id !== note.id).slice(0, 7).map((n) => n.id),
+                ];
+            void notes
+              .stackCreate({
+                title: note.title.trim() || t('notes.stack.defaultTitle'),
+                sourceFolderId: note.folderId ?? undefined,
+                noteIds: ids,
+                alwaysOnTop: pinned,
+              })
+              .catch(() => undefined);
+          }
+        : undefined,
+    [note, noteStackIsStack, openNotes, pinned, t],
+  );
+
+  const handleCardResizePreset = useCallback(
+    (preset: 'square' | 'wide' | 'tall') => void desktopResizePreset(preset),
+    [desktopResizePreset],
+  );
+
+  const handleCardTogglePin = useCallback(
+    () => void (noteStackIsStack ? noteStackTogglePin() : handleTogglePin()),
+    [handleTogglePin, noteStackIsStack, noteStackTogglePin],
+  );
+
+  const handleCardOpenManager = useCallback(
+    () => void notes.openManager(activeNoteIdRef.current),
+    [],
+  );
+
+  const handleCardDockBack = useCallback(
+    () => void (noteStackIsStack ? noteStackClose() : handleClose()),
+    [handleClose, noteStackClose, noteStackIsStack],
+  );
+
+  const handleCardArchive = useCallback(() => void handleMarkComplete(), [handleMarkComplete]);
+  const handleCardDelete = useCallback(() => void handleDelete(), [handleDelete]);
   const DockIcon =
     activeEdge === 'bottom'
       ? ArrowDownToLine
@@ -1583,6 +1772,14 @@ export default function NoteEditorView() {
       ? ' is-cycle-next'
       : ' is-cycle-prev'
     : '';
+
+  const formatBarEverOpenRef = useRef(false);
+  if (formatBarOpen) formatBarEverOpenRef.current = true;
+  const formatBarEverOpen = formatBarEverOpenRef.current;
+
+  const appearanceEverOpenRef = useRef(false);
+  if (desktopCard.appearanceOpen) appearanceEverOpenRef.current = true;
+  const appearanceEverOpen = appearanceEverOpenRef.current;
 
   return (
     <div
@@ -1621,6 +1818,14 @@ export default function NoteEditorView() {
           widgetTap ? ' is-paper-tap' : ''
         }${dropVeil.active ? ' is-drop-hover' : ''}${pal.isDark ? ' is-dark-card' : ''}${
           desktopCard.effectiveAppearance?.sticker?.textHalo ? ' has-text-halo' : ''
+        }${isFloatingChecklistSurface ? ' is-checklist-surface' : ''}${
+          desktopCard.modeTransition?.kind === 'to-card'
+            ? ' is-to-card'
+            : desktopCard.modeTransition?.kind === 'to-edit'
+              ? ' is-to-edit'
+              : desktopCard.modeTransition?.kind === 'preset'
+                ? ' is-preset-morph'
+                : ''
         }`}
         style={cardMotionStyle}
         onPointerDown={() => {
@@ -1693,59 +1898,30 @@ export default function NoteEditorView() {
               </button>
             </div>
           </div>
-        ) : desktopCard.cardMode && note ? (
+        ) : desktopCard.cardMode && cardNote ? (
           <NoteCardModeView
-            note={{ ...note, title, body, color: desktopCard.effectiveColor, font: desktopCard.effectiveFont, appearance: desktopCard.effectiveAppearance }}
+            note={cardNote}
             fontFamily={bodyFont}
             fontSize={bodySize}
             fontWeight={bodyWeight}
             lineHeight={typography.lineHeight}
             pinned={noteStack.isStack ? Boolean(noteStack.stack?.alwaysOnTop) : pinned}
+            isDarkCard={pal.isDark}
+            todoStats={todoStats}
+            imageCount={images.length}
+            audioCount={audios.length}
             contentMode={desktopCard.contentMode}
             doneOrder={desktopCard.doneOrder}
             canUndo={desktopCard.canUndo}
             hasSticker={Boolean(desktopCard.effectiveAppearance?.sticker)}
-            stackControls={
-              noteStack.isStack && noteStack.stack
-                ? {
-                    title: noteStack.stack.title,
-                    index: noteStack.stack.activeIndex,
-                    total: noteStack.stack.noteIds.length,
-                    slideDir: stackSlide?.dir,
-                    slideSeq: stackSlide?.seq,
-                    onStep: (dir) => void noteStack.stepCard(dir),
-                    onAddNote: () => void noteStack.addNewNoteToStack(),
-                    onCloseStack: () => void noteStack.closeStack(),
-                  }
-                : undefined
-            }
-            collectorControls={{
-              isCurrent: Boolean(collectorState?.active && collectorState.noteId === activeNoteId),
-              mode: collectorState?.mode,
-              onStart: (mode) => void notes.collectorStart(activeNoteId, mode).catch(() => undefined),
-              onStop: () => void notes.collectorStop().catch(() => undefined),
-            }}
-            onOpenAsStack={
-              !noteStack.isStack
-                ? () => {
-                    const ids = note.folderId
-                      ? undefined
-                      : [note.id, ...openNotes.filter((n) => n.id !== note.id).slice(0, 7).map((n) => n.id)];
-                    void notes
-                      .stackCreate({
-                        title: note.title.trim() || t('notes.stack.defaultTitle'),
-                        sourceFolderId: note.folderId ?? undefined,
-                        noteIds: ids,
-                        alwaysOnTop: pinned,
-                      })
-                      .catch(() => undefined);
-                  }
-                : undefined
-            }
+            stackControls={cardStackControls}
+            collectorControls={cardCollectorControls}
+            onOpenAsStack={handleCardOpenAsStack}
             triggers={triggers}
             knownApps={knownApps}
-            nowMs={tickerNow}
+            nowMs={isChecklistCardActive ? 0 : tickerNow}
             mutedInk={pal.mutedInk}
+            enteringCard={desktopCard.modeTransition?.kind === 'to-card'}
             onDragPointerDown={handleDragPointerDown}
             onEnterEdit={desktopCard.enterEditMode}
             onOpenAppearance={desktopCard.openAppearance}
@@ -1753,14 +1929,12 @@ export default function NoteEditorView() {
             onChangeContentMode={desktopCard.setContentMode}
             onChangeDoneOrder={desktopCard.setDoneOrder}
             onBatchAction={desktopCard.handleBatchAction}
-            onResizePreset={(preset) => void desktopCard.resizePreset(preset)}
-            onTogglePin={() =>
-              void (noteStack.isStack ? noteStack.toggleStackAlwaysOnTop() : handleTogglePin())
-            }
-            onOpenManager={() => void notes.openManager(activeNoteId)}
-            onDockBack={() => void (noteStack.isStack ? noteStack.closeStack() : handleClose())}
-            onArchive={() => void handleMarkComplete()}
-            onDelete={() => void handleDelete()}
+            onResizePreset={handleCardResizePreset}
+            onTogglePin={handleCardTogglePin}
+            onOpenManager={handleCardOpenManager}
+            onDockBack={handleCardDockBack}
+            onArchive={handleCardArchive}
+            onDelete={handleCardDelete}
             onToggleTodo={desktopCard.handleCardToggleTodo}
           />
         ) : (
@@ -1931,39 +2105,43 @@ export default function NoteEditorView() {
                 )}
 
                 {images.length > 0 && (
-                  <NotePhotoDeck
-                    noteId={activeNoteId}
-                    images={images}
-                    placement={placement}
-                    defaultFloatWidthPct={smartFloatWidthPct}
-                    freshPaths={freshImagePaths}
-                    onRemove={handleRemoveImage}
-                    onReorder={handleReorderImages}
-                    onPlacementChange={handlePlacementChange}
-                    onFreeMove={handlePhotoFreeMove}
-                    onResize={handleResizeImages}
-                    onDragActiveChange={handlePhotoDragActive}
-                    onPlacementHintChange={setPhotoPlacementHint}
-                    onFreeObstacleChange={setPhotoFreeObstacle}
-                  />
+                  <Suspense fallback={null}>
+                    <LazyNotePhotoDeck
+                      noteId={activeNoteId}
+                      images={images}
+                      placement={placement}
+                      defaultFloatWidthPct={smartFloatWidthPct}
+                      freshPaths={freshImagePaths}
+                      onRemove={handleRemoveImage}
+                      onReorder={handleReorderImages}
+                      onPlacementChange={handlePlacementChange}
+                      onFreeMove={handlePhotoFreeMove}
+                      onResize={handleResizeImages}
+                      onDragActiveChange={handlePhotoDragActive}
+                      onPlacementHintChange={setPhotoPlacementHint}
+                      onFreeObstacleChange={setPhotoFreeObstacle}
+                    />
+                  </Suspense>
                 )}
 
                 {previewMode ? (
-                  <NoteMarkdown
-                    body={textBody}
-                    fontFamily={bodyFont}
-                    fontSize={bodySize}
-                    fontWeight={bodyWeight}
-                    canvasObstacles={canvasObstacles}
-                    emptyPlaceholder={
-                      images.length > 0 || audios.length > 0 ? '' : t('notes.bodyPlaceholder')
-                    }
-                    onToggleTodo={handleToggleTodoPreview}
-                    onDoubleClick={() => {
-                      setPreviewMode(false);
-                      window.requestAnimationFrame(() => richRef.current?.focus(true));
-                    }}
-                  />
+                  <Suspense fallback={null}>
+                    <LazyNoteMarkdown
+                      body={textBody}
+                      fontFamily={bodyFont}
+                      fontSize={bodySize}
+                      fontWeight={bodyWeight}
+                      canvasObstacles={canvasObstacles}
+                      emptyPlaceholder={
+                        images.length > 0 || audios.length > 0 ? '' : t('notes.bodyPlaceholder')
+                      }
+                      onToggleTodo={handleToggleTodoPreview}
+                      onDoubleClick={() => {
+                        setPreviewMode(false);
+                        window.requestAnimationFrame(() => richRef.current?.focus(true));
+                      }}
+                    />
+                  </Suspense>
                 ) : (
                   <NoteRichEditor
                     ref={richRef}
@@ -1989,33 +2167,35 @@ export default function NoteEditorView() {
                 {isFloatPhoto && <div className="hmn-float-clear" aria-hidden="true" />}
 
                 {audios.length > 0 && (
-                  <NoteVoiceDeck
-                    audios={audios}
-                    transcribingPaths={transcribingPaths}
-                    transcribeErrors={transcribeErrors}
-                    onDismissTranscribeError={handleDismissTranscribeError}
-                    autoExpandPath={autoExpandVoicePath}
-                    suspendPlayback={voiceRecorderOpen}
-                    fontFamily={bodyFont}
-                    fontSize={bodySize}
-                    fontWeight={bodyWeight}
-                    previewMode={previewMode}
-                    triggers={triggers}
-                    knownApps={knownApps}
-                    onRequestKnownApps={handleRequestKnownApps}
-                    onTriggerAction={handleTriggerAction}
-                    onPasteImages={handlePasteImages}
-                    onBlurAttached={() => void flushSave()}
-                    onDoubleClickPreview={() => setPreviewMode(false)}
-                    onUpdateAudio={handleUpdateAudio}
-                    onDeleteAudio={handleDeleteAudio}
-                    onRetryTranscribe={runTranscribe}
-                    onInsertText={appendLinesToBody}
-                    onInsertTodo={appendLinesToBody}
-                    onInsertReminder={appendLinesToBody}
-                    onDragActiveChange={handlePhotoDragActive}
-                    onFreeObstaclesChange={setVoiceFreeObstacles}
-                  />
+                  <Suspense fallback={null}>
+                    <LazyNoteVoiceDeck
+                      audios={audios}
+                      transcribingPaths={transcribingPaths}
+                      transcribeErrors={transcribeErrors}
+                      onDismissTranscribeError={handleDismissTranscribeError}
+                      autoExpandPath={autoExpandVoicePath}
+                      suspendPlayback={voiceRecorderOpen}
+                      fontFamily={bodyFont}
+                      fontSize={bodySize}
+                      fontWeight={bodyWeight}
+                      previewMode={previewMode}
+                      triggers={triggers}
+                      knownApps={knownApps}
+                      onRequestKnownApps={handleRequestKnownApps}
+                      onTriggerAction={handleTriggerAction}
+                      onPasteImages={handlePasteImages}
+                      onBlurAttached={() => void flushSave()}
+                      onDoubleClickPreview={() => setPreviewMode(false)}
+                      onUpdateAudio={handleUpdateAudio}
+                      onDeleteAudio={handleDeleteAudio}
+                      onRetryTranscribe={runTranscribe}
+                      onInsertText={appendLinesToBody}
+                      onInsertTodo={appendLinesToBody}
+                      onInsertReminder={appendLinesToBody}
+                      onDragActiveChange={handlePhotoDragActive}
+                      onFreeObstaclesChange={setVoiceFreeObstacles}
+                    />
+                  </Suspense>
                 )}
 
                 {photoPlacementHint === 'bottom' && (
@@ -2110,29 +2290,35 @@ export default function NoteEditorView() {
 
         {/* 1:1 复刻参考视频的物理双胶囊录音浮层（位于底栏上方，不遮挡正文） */}
         {voiceRecorderOpen && (
-          <NoteVoiceRecorder
-            autoStart
-            onCommit={handleCommitVoiceClip}
-            onClose={() => setVoiceRecorderOpen(false)}
-          />
+          <Suspense fallback={null}>
+            <LazyNoteVoiceRecorder
+              autoStart
+              onCommit={handleCommitVoiceClip}
+              onClose={() => setVoiceRecorderOpen(false)}
+            />
+          </Suspense>
         )}
 
         {/* 1:1 复刻视频 00:30–00:33：「Aa」展开式格式化与单条便签字体工具栏 */}
-        <NoteFormatToolbar
-          open={formatBarOpen}
-          formatState={formatState}
-          noteFont={noteFont}
-          globalFontStyle={settings?.notes?.fontStyle}
-          globalCustomFont={settings?.notes?.customFont}
-          fontWeight={bodyWeight}
-          onSelectBlock={(b) => ensureEditThen(() => richRef.current?.setBlockType(b))}
-          onToggleBullet={() => ensureEditThen(() => richRef.current?.toggleBullet())}
-          onToggleTodo={handleInsertTodo}
-          onToggleFormat={(cmd) => ensureEditThen(() => richRef.current?.toggleFormat(cmd))}
-          onOpenLink={() => ensureEditThen(() => richRef.current?.openLinkDialog())}
-          onSelectFont={(f) => void handleFontPick(f)}
-          onChangeFontWeight={handleWeightChange}
-        />
+        {formatBarEverOpen && (
+          <Suspense fallback={null}>
+            <LazyNoteFormatToolbar
+              open={formatBarOpen}
+              formatState={formatState}
+              noteFont={noteFont}
+              globalFontStyle={settings?.notes?.fontStyle}
+              globalCustomFont={settings?.notes?.customFont}
+              fontWeight={bodyWeight}
+              onSelectBlock={(b) => ensureEditThen(() => richRef.current?.setBlockType(b))}
+              onToggleBullet={() => ensureEditThen(() => richRef.current?.toggleBullet())}
+              onToggleTodo={handleInsertTodo}
+              onToggleFormat={(cmd) => ensureEditThen(() => richRef.current?.toggleFormat(cmd))}
+              onOpenLink={() => ensureEditThen(() => richRef.current?.openLinkDialog())}
+              onSelectFont={(f) => void handleFontPick(f)}
+              onChangeFontWeight={handleWeightChange}
+            />
+          </Suspense>
+        )}
 
         {/* 底栏（1:1 复刻新版视频：紧凑色点循环 + 调色板弹层 + 待办 + Aa 开关 | 垃圾桶 + ✓ Complete + Close） */}
         <footer className="hmn-editor-footer" onPointerDown={handleDragPointerDown}>
@@ -2240,14 +2426,25 @@ export default function NoteEditorView() {
         </>
         )}
 
-        {/* 独立角落贴纸装饰层（普通态 pointer-events: none 不挡勾选；编辑态支持拖拽/缩放/旋转/键盘微调） */}
-        <NoteStickerLayer
-          sticker={desktopCard.effectiveAppearance?.sticker}
-          editing={desktopCard.stickerEditing}
-          onDraftChange={desktopCard.setStickerDraft}
-          onCommitEdit={(next) => void desktopCard.commitStickerEdit(next)}
-          onCancelEdit={desktopCard.cancelStickerEdit}
-        />
+        {/* 独立角落贴纸装饰层（普通态 pointer-events: none 不挡勾选；浮动清单卡片自收缩态下暂隐以免脱离纸面） */}
+        {!isFloatingChecklistSurface && (
+          <NoteStickerLayer
+            sticker={desktopCard.effectiveAppearance?.sticker}
+            editing={desktopCard.stickerEditing}
+            onDraftChange={desktopCard.setStickerDraft}
+            onCommitEdit={(next) => void desktopCard.commitStickerEdit(next)}
+            onCancelEdit={desktopCard.cancelStickerEdit}
+          />
+        )}
+
+        {/* 变成纸卡时的温润纸面落定柔光扫影（纯 transform + opacity，340ms 后自动卸载） */}
+        {desktopCard.modeTransition?.kind === 'to-card' && !isFloatingChecklistSurface && (
+          <div
+            key={desktopCard.modeTransition.seq}
+            className="hmn-card-settle-sheen"
+            aria-hidden="true"
+          />
+        )}
 
         {/* 纸角掀开换肤瞬态层 */}
         {desktopCard.peelVeil && (
@@ -2259,67 +2456,71 @@ export default function NoteEditorView() {
           />
         )}
 
-        {/* 统一「纸张与装饰」轻量弹出卡（实时预览，取消零写入） */}
-        <NoteAppearancePopover
-          open={desktopCard.appearanceOpen}
-          value={
-            desktopCard.stylePreview ?? {
-              color: desktopCard.effectiveColor,
-              font: desktopCard.effectiveFont,
-              appearance: desktopCard.effectiveAppearance ?? { version: 1 },
-            }
-          }
-          globalFontSize={globalBodySize}
-          globalFontWeight={globalBodyWeight}
-          paletteChoices={paletteChoices}
-          onPreviewChange={desktopCard.previewAppearance}
-          onApply={desktopCard.applyAppearance}
-          onCancel={desktopCard.cancelAppearance}
-          onSetAsDefault={desktopCard.setDefaultAppearance}
-          onPickingColorChange={(picking) => {
-            pickingColorRef.current = picking;
-          }}
-          extraSection={
-            <>
-              <NoteStickerPicker
-                value={
-                  (desktopCard.stylePreview?.appearance ?? desktopCard.effectiveAppearance)?.sticker
+        {/* 统一「纸张与装饰」轻量弹出卡（实时预览，取消零写入；首次点开才加载弹层与贴纸/应用选择器） */}
+        {appearanceEverOpen && (
+          <Suspense fallback={null}>
+            <LazyNoteAppearancePopover
+              open={desktopCard.appearanceOpen}
+              value={
+                desktopCard.stylePreview ?? {
+                  color: desktopCard.effectiveColor,
+                  font: desktopCard.effectiveFont,
+                  appearance: desktopCard.effectiveAppearance ?? { version: 1 },
                 }
-                onChange={(nextSticker) => {
-                  const curDraft = desktopCard.stylePreview ?? {
-                    color: desktopCard.effectiveColor,
-                    font: desktopCard.effectiveFont,
-                    appearance: desktopCard.effectiveAppearance ?? { version: 1 },
-                  };
-                  desktopCard.previewAppearance({
-                    ...curDraft,
-                    appearance: withSticker(curDraft.appearance, nextSticker),
-                  });
-                }}
-                onStartDirectEdit={desktopCard.startStickerEdit}
-              />
-              <NoteContextAppsSection
-                selectedApps={
-                  (desktopCard.stylePreview?.appearance ?? desktopCard.effectiveAppearance)
-                    ?.contextApps ?? []
-                }
-                knownApps={knownApps}
-                onRequestKnownApps={handleRequestKnownApps}
-                onChange={(nextApps) => {
-                  const curDraft = desktopCard.stylePreview ?? {
-                    color: desktopCard.effectiveColor,
-                    font: desktopCard.effectiveFont,
-                    appearance: desktopCard.effectiveAppearance ?? { version: 1 },
-                  };
-                  desktopCard.previewAppearance({
-                    ...curDraft,
-                    appearance: withContextApps(curDraft.appearance, nextApps),
-                  });
-                }}
-              />
-            </>
-          }
-        />
+              }
+              globalFontSize={globalBodySize}
+              globalFontWeight={globalBodyWeight}
+              paletteChoices={paletteChoices}
+              onPreviewChange={desktopCard.previewAppearance}
+              onApply={desktopCard.applyAppearance}
+              onCancel={desktopCard.cancelAppearance}
+              onSetAsDefault={desktopCard.setDefaultAppearance}
+              onPickingColorChange={(picking) => {
+                pickingColorRef.current = picking;
+              }}
+              extraSection={
+                <>
+                  <LazyNoteStickerPicker
+                    value={
+                      (desktopCard.stylePreview?.appearance ?? desktopCard.effectiveAppearance)?.sticker
+                    }
+                    onChange={(nextSticker) => {
+                      const curDraft = desktopCard.stylePreview ?? {
+                        color: desktopCard.effectiveColor,
+                        font: desktopCard.effectiveFont,
+                        appearance: desktopCard.effectiveAppearance ?? { version: 1 },
+                      };
+                      desktopCard.previewAppearance({
+                        ...curDraft,
+                        appearance: withSticker(curDraft.appearance, nextSticker),
+                      });
+                    }}
+                    onStartDirectEdit={desktopCard.startStickerEdit}
+                  />
+                  <LazyNoteContextAppsSection
+                    selectedApps={
+                      (desktopCard.stylePreview?.appearance ?? desktopCard.effectiveAppearance)
+                        ?.contextApps ?? []
+                    }
+                    knownApps={knownApps}
+                    onRequestKnownApps={handleRequestKnownApps}
+                    onChange={(nextApps) => {
+                      const curDraft = desktopCard.stylePreview ?? {
+                        color: desktopCard.effectiveColor,
+                        font: desktopCard.effectiveFont,
+                        appearance: desktopCard.effectiveAppearance ?? { version: 1 },
+                      };
+                      desktopCard.previewAppearance({
+                        ...curDraft,
+                        appearance: withContextApps(curDraft.appearance, nextApps),
+                      });
+                    }}
+                  />
+                </>
+              }
+            />
+          </Suspense>
+        )}
 
         {/* 拖近吸附边缘磁吸接纳时的松手提示胶囊 */}
         <div className={`hmn-dock-hint${isDockHover ? ' is-visible' : ''}`} aria-hidden={!isDockHover}>
@@ -2327,12 +2528,14 @@ export default function NoteEditorView() {
           <span>{t('notes.dropToDock')}</span>
         </div>
 
-        <div
-          className="hmn-resize-grip"
-          onPointerDown={() => {
-            void getCurrentWindow().startResizeDragging('SouthEast').catch(() => undefined);
-          }}
-        />
+        {!isFloatingChecklistSurface && (
+          <div
+            className="hmn-resize-grip"
+            onPointerDown={() => {
+              void getCurrentWindow().startResizeDragging('SouthEast').catch(() => undefined);
+            }}
+          />
+        )}
       </div>
     </div>
   );

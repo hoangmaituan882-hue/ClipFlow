@@ -3,19 +3,19 @@
 import './main.css';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ClipboardList, Clock, Crop, Images, Keyboard, MonitorSmartphone, PanelTop, ScanText, ScrollText, Search, Settings as SettingsIcon, StickyNote, type LucideIcon } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Activity, ClipboardList, Clock, Crop, Download, Gauge, Images, Keyboard, MonitorSmartphone, PanelTop, Puzzle, ScanText, ScrollText, Search, Settings as SettingsIcon, Square, StickyNote, type LucideIcon } from 'lucide-react';
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { capture, clipboard, inputStats, screenRecord } from '@/lib/ipc';
+import { capture, clipboard, inputStats, plugins as pluginIpc, screenRecord } from '@/lib/ipc';
 import { useMotionStore } from '@/lib/motion';
 import { shortcutLabel } from '@/lib/platform';
 import { useLiveInvalidation, useNoteStats } from '@/lib/queries';
 import { useSettings } from '@/lib/settings';
 import { BrandMark } from '@/ui/BrandMark';
 import { GlobalSearchModal, openGlobalSearch } from '@/ui/GlobalSearchModal';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 import { TitleBar } from '@/ui/TitleBar';
 import { formatCompactCount } from '@/views/input-stats/tklLayout';
 import { NotesShelfProvider, useNotesShelf } from '@/views/notes-manager/shelf/useNotesShelfState';
@@ -114,10 +114,116 @@ const NAV: { id: Page; icon: LucideIcon }[] = [
   { id: 'settings', icon: SettingsIcon },
 ];
 
+// 侧栏动态计数独立成叶组件，隔离剪贴板 / 便签 / 2 秒输入统计高频刷新，避免整棵 MainView 与当前活跃页面随敲字每 2 秒重渲染
+const ClipboardCountBadge = memo(function ClipboardCountBadge() {
+  const stats = useQuery({ queryKey: ['clip-stats'], queryFn: clipboard.stats });
+  if (!stats.data) return null;
+  return <span className="sidebar__count cn-numeric">{stats.data.total.toLocaleString()}</span>;
+});
+
+const NotesCountBadge = memo(function NotesCountBadge() {
+  const noteStats = useNoteStats();
+  if (!noteStats.data || noteStats.data.active <= 0) return null;
+  return <span className="sidebar__count cn-numeric">{noteStats.data.active}</span>;
+});
+
+const InputStatsCountBadge = memo(function InputStatsCountBadge() {
+  const qc = useQueryClient();
+  const todayInput = useQuery({ queryKey: ['input-stats-today'], queryFn: inputStats.today });
+  useEvent('input-stats-tick', (tick) => {
+    if (document.hidden) return;
+    qc.setQueryData(['input-stats-today'], tick);
+  });
+  useEffect(() => {
+    const onVis = () => {
+      if (!document.hidden) {
+        void qc.invalidateQueries({ queryKey: ['input-stats-today'] });
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [qc]);
+  if (!todayInput.data || todayInput.data.todayKeystrokes <= 0) return null;
+  return (
+    <span className="sidebar__count cn-numeric">
+      {formatCompactCount(todayInput.data.todayKeystrokes)}
+    </span>
+  );
+});
+
+const SIDEBAR_PLUGIN_ICONS: Record<string, LucideIcon> = {
+  gauge: Gauge,
+  download: Download,
+};
+
+const SidebarPlugins = memo(function SidebarPlugins() {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const list = useQuery({
+    queryKey: ['plugins-list'],
+    queryFn: pluginIpc.list,
+    refetchOnWindowFocus: true,
+  });
+  useEvent('plugins-changed', () => {
+    void qc.invalidateQueries({ queryKey: ['plugins-list'] });
+  });
+  const visible = (list.data ?? []).filter((p) => p.installed && p.pref.showInSidebar);
+  if (visible.length === 0) return null;
+  return (
+    <>
+      <div className="sidebar__plugins-divider" aria-hidden="true" />
+      {visible.map((item) => {
+        const Icon = SIDEBAR_PLUGIN_ICONS[item.icon] ?? Puzzle;
+        const label = t(`settings.plugins.items.${item.id}.name`, { defaultValue: item.name });
+        return (
+          <div key={item.id} className="sidebar__plugin-row">
+            <button
+              type="button"
+              className={`sidebar__item${item.running ? ' sidebar__plugin-item' : ''}`}
+              title={
+                item.running
+                  ? t('settings.plugins.sidebarRunning')
+                  : t('settings.plugins.sidebarReady')
+              }
+              onClick={() => {
+                void pluginIpc
+                  .launch(item.id)
+                  .then(() => qc.invalidateQueries({ queryKey: ['plugins-list'] }))
+                  .catch(notify.error);
+              }}
+            >
+              <Icon size={16} strokeWidth={1.5} />
+              <span>{label}</span>
+              {item.running && <span className="sidebar__plugin-dot" aria-hidden="true" />}
+            </button>
+            {item.running && (
+              <button
+                type="button"
+                className="sidebar__plugin-stop"
+                title={t('settings.plugins.stop')}
+                aria-label={t('settings.plugins.stop')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void pluginIpc
+                    .stop(item.id)
+                    .then(() => qc.invalidateQueries({ queryKey: ['plugins-list'] }))
+                    .catch(notify.error);
+                }}
+              >
+                <Square size={10} fill="currentColor" strokeWidth={1.8} />
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+});
+
 export default function MainView() {
   const [page, setPage] = useState<Page>('library');
   return (
-    <NotesShelfProvider defaultSidebarOpen={true}>
+    <NotesShelfProvider defaultSidebarOpen={true} active={page === 'notes'}>
       <ScreenTimeProvider defaultSidebarOpen={true} active={page === 'screenTime'}>
         <MainViewInner page={page} setPage={setPage} />
       </ScreenTimeProvider>
@@ -127,7 +233,6 @@ export default function MainView() {
 
 function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => void }) {
   const { t } = useTranslation();
-  const qc = useQueryClient();
   useLiveInvalidation();
   const shelf = useNotesShelf();
   const screenTime = useScreenTime();
@@ -176,8 +281,6 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
       if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current);
     };
   }, []);
-  const stats = useQuery({ queryKey: ['clip-stats'], queryFn: clipboard.stats });
-  const noteStats = useNoteStats();
   const settings = useSettings();
   const notesLayout = settings?.notes?.managerLayout ?? 'shelf';
   const isNotesShelfPage = page === 'notes' && (notesLayout !== 'classic' || shelf.onboardingOpen);
@@ -186,20 +289,6 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
   const showScreenTimeSidebar = isScreenTimePage && !showMainNavInScreenTime;
   const collapseSidebar =
     (showNotesSidebar && !shelf.sidebarOpen) || (showScreenTimeSidebar && !screenTime.sidebarOpen);
-  const todayInput = useQuery({ queryKey: ['input-stats-today'], queryFn: inputStats.today });
-  useEvent('input-stats-tick', (tick) => {
-    if (document.hidden) return;
-    qc.setQueryData(['input-stats-today'], tick);
-  });
-  useEffect(() => {
-    const onVis = () => {
-      if (!document.hidden) {
-        void qc.invalidateQueries({ queryKey: ['input-stats-today'] });
-      }
-    };
-    document.addEventListener('visibilitychange', onVis);
-    return () => document.removeEventListener('visibilitychange', onVis);
-  }, [qc]);
   // 有新版本（且没选"不显示更新提示"）：设置旁边亮个小红点，并在主窗口首次可见时自动弹出更新公告一次
   const { status: updateStatus, prompt: updatePrompt } = useUpdate();
   const [updOpen, setUpdOpen] = useState(false);
@@ -336,10 +425,8 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
               >
                 <Icon size={16} strokeWidth={1.5} />
                 {t(`nav.${id}`)}
-                {id === 'clipboard' && stats.data && <span className="sidebar__count cn-numeric">{stats.data.total.toLocaleString()}</span>}
-                {id === 'notes' && noteStats.data && noteStats.data.active > 0 && (
-                  <span className="sidebar__count cn-numeric">{noteStats.data.active}</span>
-                )}
+                {id === 'clipboard' && <ClipboardCountBadge />}
+                {id === 'notes' && <NotesCountBadge />}
                 {id === 'island' && (settings?.island?.enabled ?? true) && (
                   <span className="sidebar__count cn-numeric">{settings?.island?.widgets?.length ?? 9}</span>
                 )}
@@ -348,14 +435,11 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
                     {formatDuration(screenTime.sidebarSummary!.totals.activeMs)}
                   </span>
                 )}
-                {id === 'inputStats' && todayInput.data && todayInput.data.todayKeystrokes > 0 && (
-                  <span className="sidebar__count cn-numeric">
-                    {formatCompactCount(todayInput.data.todayKeystrokes)}
-                  </span>
-                )}
+                {id === 'inputStats' && <InputStatsCountBadge />}
                 {id === 'settings' && updatePrompt && <span className="sidebar__dot" title={t('update.dot')} />}
               </button>
             ))}
+            <SidebarPlugins />
             <span className="sidebar__spacer" />
             <button
               type="button"

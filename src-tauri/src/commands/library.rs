@@ -14,7 +14,7 @@ use crate::{capture, imaging, library, ocr, pin, wm};
 
 #[tauri::command]
 pub async fn library_query(app: AppHandle, query: ShotQuery) -> AppResult<ShotPage> {
-    state(&app).db.with(|c| repo::query(c, &query))
+    blocking(move || state(&app).db.with_read(|c| repo::query(c, &query))).await
 }
 
 #[tauri::command]
@@ -289,7 +289,7 @@ pub async fn ocr_latex_remove(app: AppHandle) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn ocr_history(app: AppHandle, query: OcrQuery) -> AppResult<OcrPage> {
-    state(&app).db.with(|c| ocr_repo::query(c, &query))
+    blocking(move || state(&app).db.with_read(|c| ocr_repo::query(c, &query))).await
 }
 
 #[tauri::command]

@@ -771,7 +771,18 @@ let motionSynced = false;
 /** Call once on window boot so every Tauri window receives live motion tokens and cross-window updates. */
 export function initMotionSync(): void {
   const { config, playbackRate } = useMotionStore.getState();
-  applyMotionTokens(config, playbackRate);
+  // 默认 macOS 令牌已静态内嵌在 tokens.css 中，无自定义覆盖时启动期零数值求解、零 :root 样式写入
+  let hasCustomConfig = false;
+  if (typeof window !== 'undefined') {
+    try {
+      hasCustomConfig = Boolean(window.localStorage.getItem(STORAGE_CONFIG_KEY));
+    } catch {
+      hasCustomConfig = false;
+    }
+  }
+  if (hasCustomConfig || playbackRate !== 1) {
+    applyMotionTokens(config, playbackRate);
+  }
   if (motionSynced || typeof window === 'undefined') return;
   motionSynced = true;
   window.addEventListener('storage', (e) => {

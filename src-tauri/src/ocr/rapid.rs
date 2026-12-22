@@ -67,6 +67,11 @@ impl RapidEngine {
                 "-use_angle_cls=1",
                 "-limit_side_len=2048",
                 "-ensure_ascii=1",
+                // 关闭 OneDNN(MKL-DNN) 无限原语缓存并限制线程数/批大小：
+                // 默认 mkldnn=true + 10 线程在连续 2K/4K 识字下会迅速膨胀至 2.7–3.2 GB 内存。
+                "-enable_mkldnn=0",
+                "-cpu_threads=2",
+                "-rec_batch_num=4",
             ],
         )
     }

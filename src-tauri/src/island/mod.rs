@@ -101,7 +101,7 @@ fn primary_monitor() -> Option<MonitorInfo> {
         .or_else(|| monitors.into_iter().next())
 }
 
-/// 应用就绪与设置变更时调用：按设置显示 / 隐藏灵动岛。
+/// 应用就绪与设置变更时调用：按设置显示 / 隐藏灵动岛（关闭时直接销毁窗口释放 WebView2 渲染进程）。
 pub fn reconfigure(app: &AppHandle) {
     let cfg = state(app).settings.read().island.clone();
     let ui = app.clone();
@@ -110,8 +110,16 @@ pub fn reconfigure(app: &AppHandle) {
             if let Some(win) = ui.get_webview_window(WINDOW) {
                 apply_focusable(&win, false);
                 platform::hide_window(&win);
+                crate::lifecycle::forget(WINDOW);
+                crate::web_watch::clear(WINDOW);
+                let _ = win.destroy();
+                platform::trim_process_memory();
             }
-            ISLAND.lock().pointer_inside = false;
+            {
+                let mut st = ISLAND.lock();
+                st.pointer_inside = false;
+                st.memory_low = false;
+            }
             return;
         }
         ensure_window(&ui);
@@ -125,11 +133,18 @@ pub fn reconfigure(app: &AppHandle) {
         live::set_levels_wanted(false);
         live::set_system_wanted(false);
         mixer::pause_watch();
+        clear_caches();
         set_idle_memory(app, true);
     }
     wake_watcher();
     live::notify_reconfigured();
     osd_suppress::sync(app);
+}
+
+/// 清空灵动岛歌曲封面与歌词内存缓存（主动释放内存或关闭灵动岛时调用）。
+pub fn clear_caches() {
+    artwork::clear_cache();
+    lyrics::clear_cache();
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -498,6 +513,7 @@ fn watcher_loop(app: AppHandle) {
     let mut outside_since: Option<Instant> = None;
     let mut last_cursor: Option<(i32, i32)> = None;
     let mut idle_ticks: u32 = 0;
+    let mut resting_since: Option<Instant> = None;
 
     loop {
         let seen_wake = *WATCHER_WAKE_LOCK.lock();
@@ -508,6 +524,7 @@ fn watcher_loop(app: AppHandle) {
         };
         if !enabled {
             outside_since = None;
+            resting_since = None;
             let mut seq = WATCHER_WAKE_LOCK.lock();
             if *seq == seen_wake {
                 WATCHER_WAKE_CV.wait(&mut seq);
@@ -529,9 +546,10 @@ fn watcher_loop(app: AppHandle) {
                     let _ = app.emit_to(WINDOW, events::ISLAND_APPS_CHANGED, ());
                 }
             }
+            let rect_fs = !bounds.is_empty() && platform::is_fullscreen_on_monitor(bounds);
+            crate::screen_record::reminders::set_island_fullscreen_hint(&app, rect_fs);
             if !hidden_cap && (hide_in_fullscreen || was_hidden) {
-                let should_hide =
-                    hide_in_fullscreen && !bounds.is_empty() && platform::is_fullscreen_on_monitor(bounds);
+                let should_hide = hide_in_fullscreen && rect_fs;
                 if should_hide != was_hidden {
                     let was_inside = {
                         let mut st = ISLAND.lock();
@@ -617,6 +635,7 @@ fn watcher_loop(app: AppHandle) {
 
         if hidden {
             outside_since = None;
+            resting_since = None;
             let mut seq = WATCHER_WAKE_LOCK.lock();
             if *seq == seen_wake {
                 let _ = WATCHER_WAKE_CV.wait_for(&mut seq, Duration::from_millis(400));
@@ -655,13 +674,20 @@ fn watcher_loop(app: AppHandle) {
         }
         let near = cx >= near_box.0 && cx <= near_box.1 && cy <= near_box.2;
         let sleep_ms = if hit || prev_inside {
+            resting_since = None;
+            set_idle_memory(&app, false);
             16
         } else if near {
+            resting_since = None;
+            set_idle_memory(&app, false);
             if idle_ticks < 20 { 20 } else { 64 }
-        } else if idle_ticks < 8 {
-            96
         } else {
-            220
+            // 光标远离顶部灵动岛区域持续 >= 10 秒，静默切入 WebView2 低内存目标（保持可见，靠近前即刻唤醒）
+            let since = *resting_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_secs(10) {
+                set_idle_memory(&app, true);
+            }
+            if idle_ticks < 8 { 96 } else { 220 }
         };
         std::thread::sleep(Duration::from_millis(sleep_ms));
     }

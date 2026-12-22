@@ -16,24 +16,38 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
-/// 藏起来多久就销毁。没列出来的窗口不管：截图遮罩、剪贴板面板、划词小圆点常驻（按下快捷键、
-/// 选中文字就要立刻出来）；贴图、编辑窗口、AI 窗口这些各管各的。
+/// 藏起来多久就销毁。重型窗口（主窗口、屏幕时间、AI、识字、便签管理）点关闭到托盘后 15 秒即回收
+/// WebView2 进程与 GPU 缓冲（兼顾防误关）；热键/划词小浮窗适当留短缓存保持跟手。
 const RELEASE_AFTER: &[(&str, Duration)] = &[
-    (crate::wm::MAIN, Duration::from_secs(120)),
-    (crate::wm::TOAST, Duration::from_secs(30)),
+    (crate::wm::MAIN, Duration::from_secs(15)),
+    (crate::ocr::WINDOW, Duration::from_secs(15)),
+    (crate::ai::WINDOW, Duration::from_secs(15)),
+    (crate::notes::MANAGER_WINDOW, Duration::from_secs(15)),
+    (crate::screen_record::WINDOW, Duration::from_secs(15)),
+    (crate::screen_record::window::SIMPLE_WINDOW, Duration::from_secs(15)),
+    (crate::screen_record::window::RESUME_WINDOW, Duration::from_secs(15)),
+    (crate::editor::WINDOW, Duration::from_secs(20)),
+    (crate::wm::TOAST, Duration::from_secs(20)),
+    (crate::clipboard::ghost::LABEL, Duration::from_secs(30)),
+    (crate::clipboard::preview::LABEL, Duration::from_secs(30)),
+    (crate::clipboard::peek::LABEL, Duration::from_secs(45)),
+    (crate::popmenu::WINDOW, Duration::from_secs(60)),
+    (
+        crate::translate::spotlight::WINDOW,
+        Duration::from_secs(90),
+    ),
     (
         crate::translate::selection::WINDOW,
-        Duration::from_secs(300),
+        Duration::from_secs(120),
     ),
-    (crate::ocr::WINDOW, Duration::from_secs(120)),
-    (crate::notes::MANAGER_WINDOW, Duration::from_secs(120)),
-    (crate::screen_record::WINDOW, Duration::from_secs(120)),
-    (crate::screen_record::window::SIMPLE_WINDOW, Duration::from_secs(120)),
-    (crate::screen_record::window::RESUME_WINDOW, Duration::from_secs(120)),
+    (
+        crate::translate::selection::BUTTON_WINDOW,
+        Duration::from_secs(120),
+    ),
 ];
 
-/// 巡检间隔
-const SWEEP_EVERY: Duration = Duration::from_secs(10);
+/// 巡检间隔（5 秒一次轻巡检，保证关窗 15 秒释放精准触发）
+const SWEEP_EVERY: Duration = Duration::from_secs(5);
 /// 等页面报到最多等多久（正常两三百毫秒）
 const READY_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -169,7 +183,12 @@ fn sweep(app: &AppHandle) {
                 continue;
             };
             // 收进程序坞的窗口不算藏着：那是用户放着待会儿要用的。销毁的话程序坞里会留下一个没有页面的空窗口
-            if crate::platform::is_window_visible(&window) || window.is_minimized().unwrap_or(false) {
+            let busy = (label == crate::editor::WINDOW && crate::editor::is_open())
+                || (label == crate::popmenu::WINDOW && crate::popmenu::is_open());
+            if busy
+                || crate::platform::is_window_visible(&window)
+                || window.is_minimized().unwrap_or(false)
+            {
                 hidden.remove(label);
                 continue;
             }
@@ -181,11 +200,17 @@ fn sweep(app: &AppHandle) {
         }
     }
     // 锁外复核再销毁，避免同步触发 WindowEvent::Destroyed -> forget() 重入 HIDDEN_SINCE 死锁
+    let mut destroyed_any = false;
     for window in to_destroy {
         if !crate::platform::is_window_visible(&window) && !window.is_minimized().unwrap_or(false) {
             tracing::debug!(label = window.label(), "窗口闲置，释放");
-            let _ = window.destroy();
+            if window.destroy().is_ok() {
+                destroyed_any = true;
+            }
         }
+    }
+    if destroyed_any {
+        crate::platform::trim_process_memory();
     }
 }
 

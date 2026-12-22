@@ -1197,8 +1197,8 @@ pub async fn translate_region(
     // 英文那几块原样不动，看着像没翻
     let (target, provider) = {
         let tr = state(app).settings.read().translate.clone();
+        let configured = tr.effective_default_target().to_string();
         let provider = Some(tr.region_provider).filter(|p| !p.is_empty() && p != "auto");
-        let configured = tr.target_language;
         let target = if configured != "auto" {
             configured
         } else {

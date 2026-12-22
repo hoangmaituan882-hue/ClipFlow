@@ -6,7 +6,7 @@ import {
   Bluetooth, BluetoothOff, CalendarDays, ChartNoAxesColumn, Layers, ListChecks, MemoryStick, Pause, Pin,
   Ruler, Scan, Search, Shield, SlidersHorizontal, Timer, Wifi, WifiOff, X,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
@@ -121,7 +121,7 @@ function DropdownSurface({ box, children, onRegion }: {
   );
 }
 
-export function IslandToolbar({
+export const IslandToolbar = memo(function IslandToolbar({
   width, centerWidth, centerIsClock, panels, active, controlsSub, weather, weatherUnit, system,
   glass, now, focus, screen, privacy, shelfCount, onRegions, onPanel, onCapture,
   panelShape, pendingTodos, busy, onUnitTyping, children,
@@ -441,17 +441,12 @@ export function IslandToolbar({
                 <button type="button" aria-label={t('island.close')} onClick={() => onPanel(null)}><X size={15} /></button>
               </header>
               <div className="itb-body">
-                {active === 'screentime' && activity && (
-                  <RecentActivity now={now} data={activity} />
-                )}
                 <motion.div className="isl-panel-slide" key={active} initial={reduce ? false : { opacity: 0, y: -4 }}
                   animate={{ opacity: 1, y: 0 }} transition={reduce ? { duration: 0 } : OPEN_SPRING}>
                   {active === 'units' ? (
                     <UnitPanel value={conversion} onChange={setConversion} onTyping={onUnitTyping} />
-                  ) : active === 'screentime' && (privacy || !screen) ? (
-                    <div className="itb-private">{privacy
-                      ? <><Shield size={22} />{t('island.screenPrivacy')}</>
-                      : <><ChartNoAxesColumn size={22} />{t('island.ccOff')}</>}</div>
+                  ) : active === 'screentime' && privacy ? (
+                    <div className="itb-private"><Shield size={22} />{t('island.screenPrivacy')}</div>
                   ) : children}
                 </motion.div>
               </div>
@@ -461,4 +456,4 @@ export function IslandToolbar({
       </AnimatePresence>
     </div>
   );
-}
+});

@@ -8,7 +8,7 @@ import './capture.css';
 import '@/views/annotate/annotate.css';
 
 import { Columns2, Copy, Eye, Languages, Lock, Move, X } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -20,7 +20,7 @@ import { capture, gif, reportError, system } from '@/lib/ipc';
 import { useSettingsStore } from '@/lib/settings';
 import { isMac, shotUrl, windowLabel } from '@/lib/platform';
 import { DEFAULT_GROUPS, MID_ACTIONS, TAIL_ACTIONS, type CaptureIntent, type CaptureTable, type CaptureTables, type FinishAction, type HandleStyle, type RegionRect, type FrameStyle, type SessionInfo, type TailAction } from '@/lib/types';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 import { AnnotationEngine, toolOf } from '@/views/annotate/engine';
 import { BRUSH_RANGE, PEN_RANGE, watermarkOf, type Tool } from '@/views/annotate/model';
 import { bmpSource, type PixelSource } from '@/views/annotate/pixels';
@@ -56,7 +56,9 @@ import {
 } from './geometry';
 import { CodeBadges, CodeResults } from './CodeResults';
 import { candidatesAt, ElementCache, rectKey, tableMagnet, thresholds, withTable, type ElementLevel, type UiElement } from './elements';
-import { aiTableLayout, FormulasInPlace, mergeAiTable, TablesInPlace } from './InPlaceResult';
+// 表格/公式原位渲染携带 210KB temml 与 TableSheet，仅用户触发结构化识别时按需加载
+const LazyTablesInPlace = lazy(() => import('./InPlaceResult').then((m) => ({ default: m.TablesInPlace })));
+const LazyFormulasInPlace = lazy(() => import('./InPlaceResult').then((m) => ({ default: m.FormulasInPlace })));
 import { EffectsPreview, LiveCapturable, LiveDrawRegion } from './RecordPreview';
 import { CameraFrame, Countdown, KeyHud, MoveHandle, PrepEdges, RecordHints, RecordToolbar, sendGlyphs, setRegion } from './RecordUI';
 import { rememberSelection, SelectionPanel } from './SelectionPanel';
@@ -123,6 +125,11 @@ let activeElsewhere: number | null = null;
 let swallowMenu = false;
 
 const scale = () => get().session?.monitor.scaleFactor ?? window.devicePixelRatio;
+
+function sameRect(a: Rect | null, b: Rect | null): boolean {
+  if (a === b) return true;
+  return !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
 
 function screenRect(): Rect {
   const m = get().session?.monitor;
@@ -469,6 +476,8 @@ function endSession() {
   engine.reset();
   window.clearTimeout(childTimer);
   window.clearTimeout(elementTimer);
+  childCache.clear();
+  windowsLocal = [];
   elementCache.clear();
   set({ ...initialOverlay(), glass: keepGlass });
 }
@@ -674,7 +683,10 @@ async function recognizeStructure(kind: 'table' | 'formula', wanted?: 'local' | 
   const whole: RegionRect = { x: 0, y: 0, width: selection.width, height: selection.height };
   /** AI 认一张表（只看这张表的范围），套回原位（对得上就只换字，对不上就按原来的范围画一张） */
   const aiTable = async (area: RegionRect, base?: CaptureTable, colors?: { background: string; color: string }) => {
-    const html = await capture.structure(session.sessionId, MONITOR_ID, abs(area), 'table', 'ai');
+    const [html, { aiTableLayout, mergeAiTable }] = await Promise.all([
+      capture.structure(session.sessionId, MONITOR_ID, abs(area), 'table', 'ai'),
+      import('./InPlaceResult'),
+    ]);
     const table = (base && mergeAiTable(base, html)) ?? aiTableLayout(html, area, colors, base);
     if (!table) throw new Error(i18n.t('capture.structured.notFound'));
     return table;
@@ -744,30 +756,34 @@ function StructuredResultLayer({ state, selection, s, viewport }: { state: Captu
   const busy = state.status === 'running';
   if (state.kind === 'table' && state.tables) {
     return (
-      <TablesInPlace
-        data={state.tables}
-        selection={selection}
-        s={s}
-        viewport={viewport}
-        busy={busy}
-        onAi={() => void recognizeStructure('table', 'ai')}
-        onClose={close}
-        onDone={cancel}
-      />
+      <Suspense fallback={null}>
+        <LazyTablesInPlace
+          data={state.tables}
+          selection={selection}
+          s={s}
+          viewport={viewport}
+          busy={busy}
+          onAi={() => void recognizeStructure('table', 'ai')}
+          onClose={close}
+          onDone={cancel}
+        />
+      </Suspense>
     );
   }
   if (state.kind === 'formula' && state.formulas) {
     return (
-      <FormulasInPlace
-        data={state.formulas}
-        selection={selection}
-        s={s}
-        viewport={viewport}
-        busy={busy}
-        onAi={() => void recognizeStructure('formula', 'ai')}
-        onClose={close}
-        onDone={cancel}
-      />
+      <Suspense fallback={null}>
+        <LazyFormulasInPlace
+          data={state.formulas}
+          selection={selection}
+          s={s}
+          viewport={viewport}
+          busy={busy}
+          onAi={() => void recognizeStructure('formula', 'ai')}
+          onClose={close}
+          onDone={cancel}
+        />
+      </Suspense>
     );
   }
   return null;
@@ -987,9 +1003,13 @@ function handleMove(e: MoveInput) {
   set({ cursor: p });
 
   switch (st.phase) {
-    case 'detect':
-      set({ hover: hoverAt(p, true) });
+    case 'detect': {
+      // 没开窗口识别、或者鼠标下面没有窗口时，hoverAt 每次都新造一个整屏的框：内容没变就别再 set，
+      // 不然整个截图界面每帧都要重新渲染一遍
+      const hover = hoverAt(p, true);
+      if (!sameRect(hover, st.hover)) set({ hover });
       return;
+    }
     case 'pressing': {
       if (!press) return;
       const moved = Math.hypot(p.x - press.at.x, p.y - press.at.y) / scale();
@@ -2077,6 +2097,7 @@ function Toolbars({
           tool={subTool}
           options={subOptions}
           onChange={(o) => {
+            if (engine.text) engine.updateTextStyle(o.text);
             if (picked && pickedTool) engine.applyOptions(o);
             set({ options: o });
           }}

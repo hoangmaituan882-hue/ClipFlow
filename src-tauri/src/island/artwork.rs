@@ -96,6 +96,14 @@ fn cache_put(key: String, val: Option<String>) {
     map.insert(key, val);
 }
 
+/// 主动清空封面 Data URL 内存缓存（禁用灵动岛或手动释放内存时调用）。
+pub fn clear_cache() {
+    if let Some(map) = ART_CACHE.lock().as_mut() {
+        map.clear();
+        map.shrink_to_fit();
+    }
+}
+
 fn has_cjk(s: &str) -> bool {
     s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
 }

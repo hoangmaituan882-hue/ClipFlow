@@ -6,13 +6,12 @@
 import clsx from 'clsx';
 import { Check, Eye, File, Globe, Image, KeyRound, Languages, Link2, MonitorSmartphone, Palette, Pin, ScanText, Sparkles, Star, Type } from 'lucide-react';
 import { type QueryClient, useQuery } from '@tanstack/react-query';
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { readableOn, relativeTime } from '@/lib/format';
 import { clipboard } from '@/lib/ipc';
 import { assetUrl, isMac, modKey } from '@/lib/platform';
-import { Tooltip } from '@/ui/overlays';
 import type { ClipItem } from '@/lib/types';
 
 import { highlightCode, looksLikeCode } from './codeText';
@@ -213,20 +212,25 @@ function cardIconPath(icon: string): string {
   return isMac && icon.endsWith('-hd.png') ? icon.replace(/-hd\.png$/, '-card.png') : icon;
 }
 
-/** 解码好的图（按地址）。GIF 卡片的第一帧要画到 canvas 上，有现成的就不用等加载回调 */
+/** 仅缓存 GIF 首帧绘制所需的少量 HTMLImageElement（上限 24），普通图片解码后交由 Blink 内存压力缓存自行管理，避免常驻钉死 300 张整图 RGBA */
 const decoded = new Map<string, HTMLImageElement>();
+const MAX_DECODED_GIFS = 24;
 
-function decodeImage(src: string | null | undefined): Promise<void> {
+export function clearDecodedClipImages(): void {
+  decoded.clear();
+}
+
+function decodeImage(src: string | null | undefined, retain = false): Promise<void> {
   if (!src) return Promise.resolve();
-  if (decoded.has(src)) return Promise.resolve();
+  if (retain && decoded.has(src)) return Promise.resolve();
   const img = new window.Image();
   img.src = src;
   return img
     .decode()
     .then(() => {
+      if (!retain) return;
       decoded.set(src, img);
-      // 只留最近的一些，别一直攒着
-      if (decoded.size > 300) decoded.delete(decoded.keys().next().value!);
+      if (decoded.size > MAX_DECODED_GIFS) decoded.delete(decoded.keys().next().value!);
     })
     .catch(() => undefined);
 }
@@ -234,14 +238,14 @@ function decodeImage(src: string | null | undefined): Promise<void> {
 /** 卡片上要显示的图（预览图、文件图标、标题栏的应用图标）先加载、解码好：换上去的那一帧就都有，不会先空一下 */
 export async function preloadCard(item: ClipItem, qc: QueryClient): Promise<void> {
   const jobs: Promise<void>[] = [];
-  if (item.sourceIcon) jobs.push(decodeImage(assetUrl(cardIconPath(item.sourceIcon))));
-  if (item.type === 'image') jobs.push(decodeImage(assetUrl(item.thumbPath ?? item.filePath)));
-  else if (isGifItem(item)) jobs.push(decodeImage(assetUrl(item.thumbPath ?? null)));
+  if (item.sourceIcon) jobs.push(decodeImage(assetUrl(cardIconPath(item.sourceIcon)), false));
+  if (item.type === 'image') jobs.push(decodeImage(assetUrl(item.thumbPath ?? item.filePath), false));
+  else if (isGifItem(item)) jobs.push(decodeImage(assetUrl(item.thumbPath ?? null), true));
   else if (item.type === 'files' && item.files[0]) {
     jobs.push(
       qc
         .fetchQuery(fileIconQuery(item.files[0]))
-        .then((rel) => decodeImage(assetUrl(rel ?? null)))
+        .then((rel) => decodeImage(assetUrl(rel ?? null), false))
         .catch(() => undefined),
     );
   }
@@ -322,7 +326,15 @@ export const ClipCard = memo(function ClipCard({
   // 卡片条里图片铺满标题栏以下（像 Paste），尺寸在底部居中
   const fullBleed = layout === 'card' && (item.type === 'image' || gif);
   const fit = fullBleed ? imageFit(item.width, item.height) : null;
-  const code = item.type === 'text' && looksLikeCode(text, item.sourceApp);
+  const code = useMemo(
+    () => item.type === 'text' && looksLikeCode(text, item.sourceApp),
+    [item.type, text, item.sourceApp],
+  );
+  const highlightedCode = useMemo(() => (code ? highlightCode(text) : null), [code, text]);
+  const textTable = useMemo(
+    () => (item.type === 'text' && !code ? tableOf(text, (item.charCount ?? 0) > text.length) : null),
+    [item.type, code, text, item.charCount],
+  );
 
   switch (item.type) {
     case 'image':
@@ -388,11 +400,10 @@ export const ClipCard = memo(function ClipCard({
       break;
     default: {
       // 复制的表格（制表符分隔的几行）画成小表格
-      const table = code ? null : tableOf(text, (item.charCount ?? 0) > text.length);
       body = code ? (
-        <pre className="clip-card__code cn-mono">{highlightCode(text)}</pre>
-      ) : table ? (
-        <TableBody rows={table} />
+        <pre className="clip-card__code cn-mono">{highlightedCode}</pre>
+      ) : textTable ? (
+        <TableBody rows={textTable} />
       ) : (
         <TextBody text={text} layout={layout} />
       );
@@ -520,21 +531,22 @@ export const ClipCard = memo(function ClipCard({
             <div className="clip-card__actions" onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
               {actionsFor(item).map((a) => {
                 const Icon = ACTION_ICON[a];
-                // 悬停时在按钮正上方出提示（系统 title 要停很久、还出在鼠标底下挡着卡片）
+                // 悬停时在按钮正上方出提示（直接走单一 GlobalTooltip 宿主，零额外包装节点）
                 return (
-                  <Tooltip key={a} content={t(`clip.action.${a}`)} side="top">
-                    <button
-                      type="button"
-                      className="clip-card__action"
-                      aria-label={t(`clip.action.${a}`)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onAction(a, item);
-                      }}
-                    >
-                      <Icon size={14} strokeWidth={2} />
-                    </button>
-                  </Tooltip>
+                  <button
+                    key={a}
+                    type="button"
+                    className="clip-card__action"
+                    data-tip={t(`clip.action.${a}`)}
+                    data-tip-side="top"
+                    aria-label={t(`clip.action.${a}`)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAction(a, item);
+                    }}
+                  >
+                    <Icon size={14} strokeWidth={2} />
+                  </button>
                 );
               })}
             </div>

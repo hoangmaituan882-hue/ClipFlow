@@ -10,7 +10,7 @@ import { relativeTime } from '@/lib/format';
 import { useEvent } from '@/lib/events';
 import { clipboard, ocr } from '@/lib/ipc';
 import { assetUrl } from '@/lib/platform';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 
 import { isGifItem } from './ClipCard';
 import { ZoomImage } from './ZoomImage';

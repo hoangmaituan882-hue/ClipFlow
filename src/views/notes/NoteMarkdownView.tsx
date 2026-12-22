@@ -9,7 +9,7 @@ import React, { useLayoutEffect, useRef } from 'react';
 import { system } from '@/lib/ipc';
 import { renderChineseBreaks, zhHeadingProps } from '@/lib/typography';
 
-import { syncCanvasTextAvoidance, type CanvasObstacleBox } from './notePretextWrap';
+import { syncCanvasTextAvoidance, type CanvasObstacleBox } from './noteCanvasAvoidance';
 import { syncTodoScribbleOverlays } from './noteSketchStrike';
 
 const TODO_RE = /^(\s*)[-*+]\s+\[([ xX])\]\s*(.*)$/;

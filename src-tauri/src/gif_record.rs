@@ -700,7 +700,7 @@ fn run(ctx: &mut RecordCtx, mut recorder: ScreenRecorder) {
         let moved = ACTIVE.lock().as_mut().and_then(|a| a.moved.take());
         if let Some(local) = moved {
             match recorder.set_region(ctx.monitor.id, local) {
-                Ok(()) => {
+                Ok(img) => {
                     ctx.local = local;
                     ctx.global = PhysicalRect::new(
                         ctx.monitor.bounds.x + local.x,
@@ -708,14 +708,14 @@ fn run(ctx: &mut RecordCtx, mut recorder: ScreenRecorder) {
                         local.width,
                         local.height,
                     );
-                    clean = None;
+                    changed |= img.is_some();
+                    clean = img;
                 }
                 Err(err) => tracing::warn!("挪录制区域失败：{err}"),
             }
         }
-        // 等到下一拍，期间来的新画面只留最新的
-        let wait = next_tick.saturating_duration_since(Instant::now());
-        if let Some(img) = recorder.next(wait.max(Duration::from_millis(1))) {
+        // 等到下一拍，期间来的新画面只留最新的，只拷这一帧选区
+        if let Some(img) = recorder.latest(next_tick) {
             clean = Some(img);
             changed = true;
         }

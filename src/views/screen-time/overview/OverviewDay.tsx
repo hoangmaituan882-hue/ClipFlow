@@ -74,7 +74,7 @@ export function OverviewDay({
   });
 
   const { data: dayFrames = [] } = useQuery({
-    queryKey: ['sr-day-frames', st.dayKey],
+    queryKey: ['sr-day-replay', st.dayKey],
     queryFn: () => screenRecord.replayFrames(st.dayKey, 1, null),
     staleTime: 25_000,
     placeholderData: keepPreviousData,

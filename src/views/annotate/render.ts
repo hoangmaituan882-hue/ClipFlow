@@ -3,10 +3,12 @@
 import { readableOn } from '@/lib/format';
 import type { Point, Rect } from '@/views/capture/geometry';
 
+import { arrowBounds, drawArrowAnnotation } from './arrowGeometry';
 import {
   DEFAULT_FILL_OPACITY,
   formatCounter,
   HIGHLIGHT_ALPHA,
+  resolveOutlineColor,
   TEXT_FONT,
   TEXT_LINE_HEIGHT,
   type Annotation,
@@ -346,95 +348,8 @@ function applyDash(ctx: Ctx, dash: Dash | undefined, lineWidth: number) {
   } else ctx.setLineDash([]);
 }
 
-/** 实心三角箭头头，尖在 tip，沿 (ux, uy) 方向 */
-function arrowHead(ctx: Ctx, tip: Point, ux: number, uy: number, len: number, half: number) {
-  const bx = tip.x - ux * len;
-  const by = tip.y - uy * len;
-  ctx.beginPath();
-  ctx.moveTo(tip.x, tip.y);
-  ctx.lineTo(bx - uy * half, by + ux * half);
-  ctx.lineTo(bx + uy * half, by - ux * half);
-  ctx.closePath();
-  ctx.fill();
-}
-
-/** 直线、双向箭头、虚线 / 点线的箭头：一根等宽的线，两头按需要加三角 */
-function drawLineArrow(ctx: Ctx, a: Extract<Annotation, { kind: 'arrow' }>) {
-  const dx = a.to.x - a.from.x;
-  const dy = a.to.y - a.from.y;
-  const len = Math.hypot(dx, dy);
-  if (len < 1) return;
-  const ux = dx / len;
-  const uy = dy / len;
-  const w = a.lineWidth;
-  const headEnd = a.style !== 'line';
-  const headStart = a.style === 'double';
-  let headLen = Math.max(w * 3.6, 8);
-  let headHalf = Math.max(w * 1.8, 4);
-  const heads = (headEnd ? 1 : 0) + (headStart ? 1 : 0);
-  if (heads && headLen * heads > len * 0.8) {
-    const k = (len * 0.8) / (headLen * heads);
-    headLen *= k;
-    headHalf *= k;
-  }
-  // 线身让开箭头头，免得虚线的一截从三角尖上戳出来
-  const from = headStart ? { x: a.from.x + ux * headLen * 0.8, y: a.from.y + uy * headLen * 0.8 } : a.from;
-  const to = headEnd ? { x: a.to.x - ux * headLen * 0.8, y: a.to.y - uy * headLen * 0.8 } : a.to;
-  ctx.strokeStyle = a.color;
-  ctx.fillStyle = a.color;
-  ctx.lineWidth = w;
-  ctx.lineCap = 'round';
-  applyDash(ctx, a.dash, w);
-  ctx.beginPath();
-  ctx.moveTo(from.x, from.y);
-  ctx.lineTo(to.x, to.y);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  if (headEnd) arrowHead(ctx, a.to, ux, uy, headLen, headHalf);
-  if (headStart) arrowHead(ctx, a.from, -ux, -uy, headLen, headHalf);
-}
-
 function drawArrow(ctx: Ctx, a: Extract<Annotation, { kind: 'arrow' }>) {
-  if (a.style === 'line' || a.style === 'double' || (a.dash && a.dash !== 'solid')) {
-    drawLineArrow(ctx, a);
-    return;
-  }
-  const dx = a.to.x - a.from.x;
-  const dy = a.to.y - a.from.y;
-  const len = Math.hypot(dx, dy);
-  if (len < 1) return;
-  // 微信那种"实心三角 + 渐宽尾巴"，不是一根线加两条斜线
-  const w = a.style === 'thick' ? a.lineWidth * 1.6 : a.lineWidth;
-  const ux = dx / len;
-  const uy = dy / len;
-  const nx = -uy;
-  const ny = ux;
-  let headLen = w * 6;
-  let headHalf = w * 2;
-  if (headLen > len * 0.7) {
-    const k = (len * 0.7) / headLen;
-    headLen *= k;
-    headHalf *= k;
-  }
-  const tail = Math.max(0.5, w * 0.12);
-  const bx = a.to.x - ux * headLen;
-  const by = a.to.y - uy * headLen;
-  const half = w / 2;
-  ctx.beginPath();
-  ctx.moveTo(a.from.x + nx * tail, a.from.y + ny * tail);
-  ctx.lineTo(bx + nx * half, by + ny * half);
-  ctx.lineTo(bx + nx * headHalf, by + ny * headHalf);
-  ctx.lineTo(a.to.x, a.to.y);
-  ctx.lineTo(bx - nx * headHalf, by - ny * headHalf);
-  ctx.lineTo(bx - nx * half, by - ny * half);
-  ctx.lineTo(a.from.x - nx * tail, a.from.y - ny * tail);
-  ctx.closePath();
-  ctx.fillStyle = a.color;
-  ctx.fill();
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = Math.max(1, w * 0.15);
-  ctx.strokeStyle = a.color;
-  ctx.stroke();
+  drawArrowAnnotation(ctx, a);
 }
 
 /** 二次贝塞尔平滑：相邻采样点的中点作端点、采样点作控制点，线条才是曲线不是折线。 */
@@ -715,26 +630,40 @@ function drawText(ctx: Ctx, a: Extract<Annotation, { kind: 'text' }>) {
   const lines = a.content.split('\n');
   ctx.lineJoin = 'round';
   if (a.style === 'fill') {
-    // 底色块：选的颜色当底，字按底色深浅挑黑或白
+    // 底色块：选的颜色当底，字按底色深浅挑黑或白，带柔和投影
     const m = measureText(a);
     const px = a.fontSize * TEXT_FILL_PAD_X;
     const py = a.fontSize * TEXT_FILL_PAD_Y;
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.16)';
+    ctx.shadowBlur = Math.max(2, a.fontSize * 0.18);
+    ctx.shadowOffsetY = Math.max(1, a.fontSize * 0.06);
     ctx.fillStyle = a.color;
     ctx.beginPath();
-    ctx.roundRect(a.at.x - px, a.at.y - py, m.width + px * 2, m.height + py * 2, a.fontSize * 0.3);
+    ctx.roundRect(a.at.x - px, a.at.y - py, m.width + px * 2, m.height + py * 2, a.fontSize * 0.32);
     ctx.fill();
+    ctx.restore();
     ctx.fillStyle = readableOn(a.color) === 'white' ? '#fff' : 'rgba(0,0,0,0.88)';
     lines.forEach((line, i) => ctx.fillText(line, a.at.x, a.at.y + i * lh + pad));
     return;
   }
   if (a.style === 'outline') {
-    // 白色粗描边：压在花哨背景上也看得清
-    ctx.lineWidth = Math.max(2, a.fontSize / 5);
-    ctx.strokeStyle = readableOn(a.color) === 'white' ? '#fff' : '#000';
+    // 贴纸级清晰轮廓：圆润外描边 + 轻投影分离浅底 + 锐利内填色
+    const strokeW = Math.max(3, a.fontSize * 0.24);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.miterLimit = 2;
+    ctx.lineWidth = strokeW;
+    ctx.strokeStyle = resolveOutlineColor(a.color, a.outlineColor);
     ctx.fillStyle = a.color;
     lines.forEach((line, i) => {
       const y = a.at.y + i * lh + pad;
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.22)';
+      ctx.shadowBlur = Math.max(2, a.fontSize * 0.16);
+      ctx.shadowOffsetY = Math.max(1, a.fontSize * 0.05);
       ctx.strokeText(line, a.at.x, y);
+      ctx.restore();
       ctx.fillText(line, a.at.x, y);
     });
     return;
@@ -891,12 +820,8 @@ export function annotationBounds(a: Annotation): Rect {
         height: Math.max(a.source.y + a.source.height, a.center.y + r) - y,
       };
     }
-    case 'arrow': {
-      const w = (a.style === 'thick' ? a.lineWidth * 1.6 : Math.max(a.lineWidth * 1.8, 4)) * 2 + 2;
-      const x = Math.min(a.from.x, a.to.x) - w;
-      const y = Math.min(a.from.y, a.to.y) - w;
-      return { x, y, width: Math.abs(a.to.x - a.from.x) + w * 2, height: Math.abs(a.to.y - a.from.y) + w * 2 };
-    }
+    case 'arrow':
+      return arrowBounds(a);
     case 'pen':
     case 'highlight':
     case 'mosaic': {
@@ -909,8 +834,9 @@ export function annotationBounds(a: Annotation): Rect {
     }
     case 'text': {
       const m = measureText(a);
-      const px = a.style === 'fill' ? a.fontSize * TEXT_FILL_PAD_X : a.style === 'outline' ? a.fontSize / 10 : 0;
-      const py = a.style === 'fill' ? a.fontSize * TEXT_FILL_PAD_Y : a.style === 'outline' ? a.fontSize / 10 : 0;
+      const outlinePad = a.style === 'outline' ? Math.ceil(Math.max(3, a.fontSize * 0.24) * 0.7 + a.fontSize * 0.18) : 0;
+      const px = a.style === 'fill' ? a.fontSize * TEXT_FILL_PAD_X : outlinePad;
+      const py = a.style === 'fill' ? a.fontSize * TEXT_FILL_PAD_Y : outlinePad;
       return { x: a.at.x - 2 - px, y: a.at.y - 2 - py, width: m.width + 4 + px * 2, height: m.height + 4 + py * 2 };
     }
   }

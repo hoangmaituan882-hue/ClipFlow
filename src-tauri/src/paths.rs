@@ -350,6 +350,14 @@ impl AppPaths {
         self.root.join("app-icons")
     }
 
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.root.join("plugins")
+    }
+
+    pub fn plugin_dir(&self, id: &str) -> PathBuf {
+        self.plugins_dir().join(id)
+    }
+
     /// 打包进安装目录的资源（OCR 引擎等）。
     pub fn resource(&self, rel: &str) -> Option<PathBuf> {
         let dir = self.resources.as_ref()?;

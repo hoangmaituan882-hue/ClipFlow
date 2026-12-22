@@ -23,6 +23,7 @@ import {
   type Rect,
 } from '@/views/capture/geometry';
 
+import { arrowMidPoint, curveFromMidPoint, distToArrow } from './arrowGeometry';
 import { DEFAULT_FILL_OPACITY, newId, type Annotation, type TextStyle, type Tool, type ToolOptions, type Watermark } from './model';
 import {
   annotationBounds,
@@ -50,12 +51,13 @@ export interface TextDraft {
   fontSize: number;
   bold: boolean;
   style?: TextStyle;
+  outlineColor?: string;
   /** 重新编辑已有文字时，原来那条的 id */
   editing?: string;
 }
 
-/** 选中标注上的控制点：矩形类八个方向，箭头两头，角度标注还有顶点 */
-export type AnnotationHandle = Handle | 'from' | 'to' | 'vertex';
+/** 选中标注上的控制点：矩形类八个方向，箭头两头 + 中间弯曲/环形手柄，角度标注还有顶点 */
+export type AnnotationHandle = Handle | 'from' | 'to' | 'mid' | 'vertex';
 
 export interface SelectionInfo {
   id: string;
@@ -169,6 +171,8 @@ export class AnnotationEngine {
   version = 0;
   /** 选中的标注 id */
   selected: string | null = null;
+  /** 编辑器模式开启：画完箭头/图形/文字后自动选中，方便直接拖弯曲手柄或改样式 */
+  autoSelectOnEnd = false;
   /** 上一次改选中标注样式的时间（合并撤销用，见 `applyOptions`） */
   private lastRestyle: { id: string; at: number } | null = null;
 
@@ -180,6 +184,7 @@ export class AnnotationEngine {
   /** 已提交的那层画布上现在有没有东西（没有就不用清） */
   private committedDirty = false;
   private history: Annotation[][] = [];
+  private redoHistory: Annotation[][] = [];
   private transform: { handle: AnnotationHandle | 'move'; at: Point; orig: Annotation; moved: boolean } | null = null;
   /** 水印（整张图平铺），null = 不画。不进撤销历史：改设置一样随时开关 */
   watermark: Watermark | null = null;
@@ -217,6 +222,9 @@ export class AnnotationEngine {
     this.anglePending = false;
     this.watermark = null;
     this.history = [];
+    this.redoHistory = [];
+    // 同步清空全屏底图 ArrayBuffer / ImageBitmap 引用，避免截图结束隐藏后每块屏常驻 15–33MB 像素缓冲
+    this.backdrop = { pixels: null, bitmap: null };
     this.clearCanvas(this.committed);
     this.committedEmpty = true;
     this.clearCanvas(this.drafting);
@@ -250,16 +258,38 @@ export class AnnotationEngine {
   private checkpoint() {
     this.history.push(structuredClone(this.annotations));
     if (this.history.length > MAX_HISTORY) this.history.shift();
+    this.redoHistory = [];
   }
 
   get canUndo(): boolean {
     return this.history.length > 0;
   }
 
+  get canRedo(): boolean {
+    return this.redoHistory.length > 0;
+  }
+
+  get hasEdits(): boolean {
+    return this.annotations.some((a) => !(a.kind === 'label' && a.hidden)) || Boolean(this.watermark);
+  }
+
   undo() {
     const prev = this.history.pop();
     if (!prev) return;
+    this.redoHistory.push(structuredClone(this.annotations));
+    if (this.redoHistory.length > MAX_HISTORY) this.redoHistory.shift();
     this.annotations = prev;
+    if (this.selected && !this.find(this.selected)) this.selected = null;
+    this.renderCommitted();
+    this.changed();
+  }
+
+  redo() {
+    const next = this.redoHistory.pop();
+    if (!next) return;
+    this.history.push(structuredClone(this.annotations));
+    if (this.history.length > MAX_HISTORY) this.history.shift();
+    this.annotations = next;
     if (this.selected && !this.find(this.selected)) this.selected = null;
     this.renderCommitted();
     this.changed();
@@ -304,7 +334,18 @@ export class AnnotationEngine {
       }
       case 'arrow': {
         const o = opts.arrow;
-        this.draft = { kind: 'arrow', id: newId(), from: p, to: p, color: o.color, lineWidth: o.lineWidth * s, style: o.style, dash: o.dash };
+        this.draft = {
+          kind: 'arrow',
+          id: newId(),
+          from: p,
+          to: p,
+          color: o.color,
+          lineWidth: o.lineWidth * s,
+          style: o.style,
+          dash: o.dash,
+          lineShape: o.lineShape,
+          outline: o.outline,
+        };
         break;
       }
       case 'pen':
@@ -444,6 +485,21 @@ export class AnnotationEngine {
     }
     this.checkpoint();
     this.annotations.push(d);
+    if (
+      this.autoSelectOnEnd &&
+      (d.kind === 'arrow' ||
+        d.kind === 'rect' ||
+        d.kind === 'ellipse' ||
+        d.kind === 'counter' ||
+        d.kind === 'highlightRect' ||
+        d.kind === 'spotlight' ||
+        d.kind === 'magnifier' ||
+        d.kind === 'mosaicRect' ||
+        d.kind === 'distance' ||
+        d.kind === 'angle')
+    ) {
+      this.selected = d.id;
+    }
     this.renderCommitted();
     this.changed();
   }
@@ -636,7 +692,7 @@ export class AnnotationEngine {
         return Math.abs(d - 1) * Math.min(rx, ry) <= a.lineWidth / 2 + tol;
       }
       case 'arrow':
-        return distToSegment(p, a.from, a.to) <= (a.style === 'thick' ? a.lineWidth * 1.6 : a.lineWidth) + tol;
+        return distToArrow(p, a) <= (a.style === 'sticker' ? a.lineWidth * 2.1 : a.style === 'thick' ? a.lineWidth * 1.6 : a.lineWidth) + tol;
       case 'highlightRect':
         return inRect(a.rect, p, tol);
       case 'spotlight': {
@@ -697,6 +753,7 @@ export class AnnotationEngine {
           handles: [
             { id: 'from', at: a.from },
             { id: 'to', at: a.to },
+            { id: 'mid', at: arrowMidPoint(a) },
           ],
         };
       case 'text': {
@@ -744,7 +801,10 @@ export class AnnotationEngine {
   hitHandle(p: Point, radius: number): AnnotationHandle | null {
     const info = this.selectionInfo();
     if (!info) return null;
-    for (const h of info.handles) if (Math.hypot(p.x - h.at.x, p.y - h.at.y) <= radius) return h.id;
+    for (const h of info.handles) {
+      const r = h.id === 'mid' ? radius * 1.5 : radius;
+      if (Math.hypot(p.x - h.at.x, p.y - h.at.y) <= r) return h.id;
+    }
     return null;
   }
 
@@ -753,10 +813,27 @@ export class AnnotationEngine {
     const a = this.selectedAnnotation;
     if (!a) return;
     this.transform = { handle, at: p, orig: structuredClone(a), moved: false };
+    this.changed();
   }
 
   get transforming(): boolean {
     return this.transform !== null;
+  }
+
+  /** 当前正在拖拽的控制点（供选区浮层渲染蓝色按压光环） */
+  get activeHandle(): AnnotationHandle | 'move' | null {
+    return this.transform?.handle ?? null;
+  }
+
+  /** 方向键微调选中标注位置（800ms 内连续微调合并为一步撤销）。 */
+  nudgeSelected(dx: number, dy: number): boolean {
+    const a = this.selectedAnnotation;
+    if (!a || (dx === 0 && dy === 0)) return false;
+    const now = performance.now();
+    if (this.lastRestyle?.id !== a.id || now - this.lastRestyle.at > RESTYLE_MERGE_MS) this.checkpoint();
+    this.lastRestyle = { id: a.id, at: now };
+    this.replace(translated(a, dx, dy));
+    return true;
   }
 
   updateTransform(p: Point, shift: boolean) {
@@ -780,11 +857,15 @@ export class AnnotationEngine {
       next = tf.handle === 'vertex' ? { ...o, vertex: p } : tf.handle === 'from' ? { ...o, a: p } : { ...o, b: p };
     } else if (o.kind === 'magnifier' && (tf.handle === 'from' || tf.handle === 'to')) {
       next = tf.handle === 'from' ? { ...o, center: p } : { ...o, radius: Math.max(12 * this.scale, Math.hypot(p.x - o.center.x, p.y - o.center.y)) };
-    } else if (o.kind === 'arrow' && (tf.handle === 'from' || tf.handle === 'to')) {
-      next = tf.handle === 'from' ? { ...o, from: shift ? constrainAngle(o.to, p) : p } : { ...o, to: shift ? constrainAngle(o.from, p) : p };
-    } else if (isBoxed(o) && tf.handle !== 'from' && tf.handle !== 'to' && tf.handle !== 'vertex') {
+    } else if (o.kind === 'arrow' && (tf.handle === 'from' || tf.handle === 'to' || tf.handle === 'mid')) {
+      if (tf.handle === 'mid') {
+        next = { ...o, curve: curveFromMidPoint(o.from, o.to, p, this.scale, o.lineShape === 'loop') };
+      } else {
+        next = tf.handle === 'from' ? { ...o, from: shift ? constrainAngle(o.to, p) : p } : { ...o, to: shift ? constrainAngle(o.from, p) : p };
+      }
+    } else if (isBoxed(o) && tf.handle !== 'from' && tf.handle !== 'to' && tf.handle !== 'mid' && tf.handle !== 'vertex') {
       next = { ...o, rect: resizeByHandle(o.rect, tf.handle, p) };
-    } else if (o.kind === 'text' && tf.handle !== 'from' && tf.handle !== 'to' && tf.handle !== 'vertex') {
+    } else if (o.kind === 'text' && tf.handle !== 'from' && tf.handle !== 'to' && tf.handle !== 'mid' && tf.handle !== 'vertex') {
       next = scaledText(o, tf.handle, p);
     }
     this.replace(next);
@@ -817,6 +898,39 @@ export class AnnotationEngine {
     return true;
   }
 
+  /** 复制当前选中的标注（向右下轻微偏移并自动选中副本）。 */
+  duplicateSelected(): boolean {
+    const a = this.selectedAnnotation;
+    if (!a) return false;
+    const offset = Math.round(18 * this.scale);
+    const copy = { ...translated(structuredClone(a), offset, offset), id: newId() };
+    this.checkpoint();
+    this.annotations.push(copy);
+    this.selected = copy.id;
+    this.renderCommitted();
+    this.changed();
+    return true;
+  }
+
+  /** 将当前选中箭头的弯曲或环形控制点重置为默认平衡形态。 */
+  resetSelectedArrowCurve(): boolean {
+    const a = this.selectedAnnotation;
+    if (!a || a.kind !== 'arrow' || !a.curve) return false;
+    this.checkpoint();
+    this.replace({ ...a, curve: undefined });
+    return true;
+  }
+
+  /** 反转当前选中箭头的起点与终点（同时翻转弯曲方向，视觉保持在同侧）。 */
+  flipSelectedArrow(): boolean {
+    const a = this.selectedAnnotation;
+    if (!a || a.kind !== 'arrow') return false;
+    this.checkpoint();
+    const curve = a.curve ? { t: 1 - a.curve.t, d: -a.curve.d } : undefined;
+    this.replace({ ...a, from: a.to, to: a.from, curve });
+    return true;
+  }
+
   /** 选中时改了二级工具条上的选项：作用到它身上（CSS 像素 → 物理像素）。 */
   applyOptions(opts: ToolOptions) {
     const a = this.selectedAnnotation;
@@ -830,9 +944,21 @@ export class AnnotationEngine {
         next = { ...a, color: o.color, lineWidth: o.lineWidth * s, filled: o.filled, fillOpacity: o.fillOpacity, dash: o.dash };
         break;
       }
-      case 'arrow':
-        next = { ...a, color: opts.arrow.color, lineWidth: opts.arrow.lineWidth * s, style: opts.arrow.style, dash: opts.arrow.dash };
+      case 'arrow': {
+        const shapeChanged = (a.lineShape ?? 'straight') !== opts.arrow.lineShape;
+        next = {
+          ...a,
+          color: opts.arrow.color,
+          lineWidth: opts.arrow.lineWidth * s,
+          style: opts.arrow.style,
+          dash: opts.arrow.dash,
+          lineShape: opts.arrow.lineShape,
+          outline: opts.arrow.outline,
+          // 切换直线/环形形态时清空旧控制点，立即进入黄金比例默认曲线/环形
+          curve: shapeChanged ? undefined : a.curve,
+        };
         break;
+      }
       case 'pen':
         next = { ...a, color: opts.pen.color, lineWidth: opts.pen.lineWidth * s };
         break;
@@ -858,7 +984,14 @@ export class AnnotationEngine {
         next = { ...a, color: opts.counter.color, size: opts.counter.size * s, numbering: opts.counter.numbering };
         break;
       case 'text':
-        next = { ...a, color: opts.text.color, fontSize: opts.text.fontSize * s, bold: opts.text.bold, style: opts.text.style };
+        next = {
+          ...a,
+          color: opts.text.color,
+          fontSize: opts.text.fontSize * s,
+          bold: opts.text.bold,
+          style: opts.text.style,
+          outlineColor: opts.text.outlineColor,
+        };
         break;
       case 'mosaicRect':
         next = { ...a, mode: opts.mosaic.mode, cell: mosaicCell(opts.mosaic.brushSize * s) };
@@ -886,7 +1019,17 @@ export class AnnotationEngine {
           [a.kind]: { color: a.color, lineWidth: near(a.lineWidth), filled: a.filled, fillOpacity: a.fillOpacity ?? DEFAULT_FILL_OPACITY, dash: a.dash ?? 'solid' },
         };
       case 'arrow':
-        return { ...base, arrow: { color: a.color, lineWidth: near(a.lineWidth), style: a.style, dash: a.dash ?? 'solid' } };
+        return {
+          ...base,
+          arrow: {
+            color: a.color,
+            lineWidth: near(a.lineWidth),
+            style: a.style,
+            dash: a.dash ?? 'solid',
+            lineShape: a.lineShape ?? 'straight',
+            outline: Boolean(a.outline),
+          },
+        };
       case 'pen':
         return { ...base, pen: { color: a.color, lineWidth: near(a.lineWidth) } };
       case 'highlight':
@@ -904,7 +1047,16 @@ export class AnnotationEngine {
       case 'counter':
         return { ...base, counter: { color: a.color, size: near(a.size), numbering: a.numbering } };
       case 'text':
-        return { ...base, text: { color: a.color, fontSize: near(a.fontSize), bold: a.bold, style: a.style ?? 'plain' } };
+        return {
+          ...base,
+          text: {
+            color: a.color,
+            fontSize: near(a.fontSize),
+            bold: a.bold,
+            style: a.style ?? 'plain',
+            outlineColor: a.outlineColor ?? 'auto',
+          },
+        };
       case 'mosaicRect':
         return { ...base, mosaic: { ...base.mosaic, mode: a.mode, shape: 'rect' } };
       default:
@@ -931,7 +1083,16 @@ export class AnnotationEngine {
     this.checkpoint();
     this.annotations = this.annotations.filter((x) => x.id !== id);
     this.selected = null;
-    this.text = { at: a.at, content: a.content, color: a.color, fontSize: a.fontSize, bold: a.bold, style: a.style, editing: a.id };
+    this.text = {
+      at: a.at,
+      content: a.content,
+      color: a.color,
+      fontSize: a.fontSize,
+      bold: a.bold,
+      style: a.style,
+      outlineColor: a.outlineColor,
+      editing: a.id,
+    };
     this.renderCommitted();
     this.changed();
   }
@@ -946,7 +1107,29 @@ export class AnnotationEngine {
     // 点击位置作为第一行文字的垂直中心，体验上更像"在这里打字"
     const size = o.fontSize * this.scale;
     this.selected = null;
-    this.text = { at: { x: p.x, y: p.y - (size * 1.4) / 2 }, content: '', color: o.color, fontSize: size, bold: o.bold, style: o.style };
+    this.text = {
+      at: { x: p.x, y: p.y - (size * 1.4) / 2 },
+      content: '',
+      color: o.color,
+      fontSize: size,
+      bold: o.bold,
+      style: o.style,
+      outlineColor: o.outlineColor,
+    };
+    this.changed();
+  }
+
+  /** 正在输入文字时实时更新字体/颜色/轮廓，无需退出编辑态。 */
+  updateTextStyle(o: ToolOptions['text']) {
+    if (!this.text) return;
+    this.text = {
+      ...this.text,
+      color: o.color,
+      fontSize: o.fontSize * this.scale,
+      bold: o.bold,
+      style: o.style,
+      outlineColor: o.outlineColor,
+    };
     this.changed();
   }
 
@@ -964,7 +1147,19 @@ export class AnnotationEngine {
     if (t && t.content.trim()) {
       // 重新编辑的那次在 editText 时已经存过快照
       if (!t.editing) this.checkpoint();
-      this.annotations.push({ kind: 'text', id: t.editing ?? newId(), at: t.at, content: t.content.replace(/\s+$/, ''), color: t.color, fontSize: t.fontSize, bold: t.bold, style: t.style });
+      const id = t.editing ?? newId();
+      this.annotations.push({
+        kind: 'text',
+        id,
+        at: t.at,
+        content: t.content.replace(/\s+$/, ''),
+        color: t.color,
+        fontSize: t.fontSize,
+        bold: t.bold,
+        style: t.style,
+        outlineColor: t.outlineColor,
+      });
+      if (this.autoSelectOnEnd) this.selected = id;
       this.renderCommitted();
       this.changed();
       return true;

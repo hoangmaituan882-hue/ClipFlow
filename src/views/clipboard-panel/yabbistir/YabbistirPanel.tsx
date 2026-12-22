@@ -24,7 +24,7 @@ import { isMac } from '@/lib/platform';
 import { useSettings, useSettingsStore } from '@/lib/settings';
 import { useLiveInvalidation } from '@/lib/queries';
 import type { ClipItem, ClipType } from '@/lib/types';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 
 import { CategoryEditorView } from './YabbistirCategoryEditor';
 import {
@@ -526,6 +526,18 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
     }
     return map;
   }, [historyItems, typeItems, catItemsList]);
+
+  // 预计算每条记录的分类与标签，避免每次按键/悬停/切换选中时在 120–480 行 JSX 渲染循环里重复跑正则
+  const itemMetaById = useMemo(() => {
+    const map = new Map<
+      number,
+      { kind: ReturnType<typeof classifyItem>; tags: ReturnType<typeof detectTags> }
+    >();
+    for (const [id, it] of itemById) {
+      map.set(id, { kind: classifyItem(it), tags: detectTags(it) });
+    }
+    return map;
+  }, [itemById]);
 
   const trLabels: YabTransformLabels = useMemo(
     () => ({
@@ -2743,8 +2755,9 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
                             }
 
                             const it = row.item!;
-                            const kind = classifyItem(it);
-                            const tags = detectTags(it);
+                            const cachedMeta = itemMetaById.get(it.id);
+                            const kind = cachedMeta ? cachedMeta.kind : classifyItem(it);
+                            const tags = cachedMeta ? cachedMeta.tags : detectTags(it);
                             const rawTitle =
                               kind === 'otp' && otpMask
                                 ? '••••••'

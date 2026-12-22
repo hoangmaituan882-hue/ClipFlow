@@ -8,7 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { LogicalPosition, LogicalSize } from '@tauri-apps/api/dpi';
 import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window';
 import clsx from 'clsx';
-import { ChevronDown, Copy, FileSearch, Languages, ListTodo, RotateCw, ScanText, Sparkles, StickyNote } from 'lucide-react';
+import { ChevronDown, Copy, FileSearch, Languages, RotateCw, ScanText, Sparkles, StickyNote } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -25,7 +25,6 @@ import { AiChat } from '@/views/ai/AiChat';
 import { TranslateBox } from '@/views/translate/TranslateBox';
 
 import { ImageViewer } from './ImageViewer';
-import { OcrChecklistDialog } from './OcrChecklistDialog';
 import { StructuredResult, type StructuredKind, type StructuredState } from './StructuredResult';
 
 /** AI 对话那一列的默认宽度和可调范围（逻辑像素） */
@@ -86,7 +85,6 @@ export default function OcrView() {
   const [texts, setTexts] = useState<string[]>([]);
   const [hover, setHover] = useState<number | null>(null);
   const [showTranslate, setShowTranslate] = useState(false);
-  const [checklistOpen, setChecklistOpen] = useState(false);
   const [ai, setAi] = useState<AiPhase>('closed');
   const showAi = ai !== 'closed';
   /** 网格里给 AI 列留着地方（关的时候面板先滑出去，再收这一列） */
@@ -430,7 +428,7 @@ export default function OcrView() {
                   }}
                 />
                 <div className="ocr-translate">
-                  <TranslateBox text={fullText} />
+                  <TranslateBox text={fullText} resetKey={job.id} />
                 </div>
               </>
             )}
@@ -465,93 +463,85 @@ export default function OcrView() {
         </div>
       )}
       <footer className="ocr-foot cn-hairline-top">
-        <Button variant="primary" icon={Copy} disabled={!fullText} onClick={copyAll}>
-          {t('ocr.copyAll')}
-        </Button>
-        <Button
-          icon={Languages}
-          disabled={job?.status !== 'done' || !fullText}
-          onClick={() => setShowTranslate((v) => !v)}
-        >
-          {showTranslate ? t('ocr.hideTranslate') : t('ocr.translate')}
-        </Button>
-        <Button
-          icon={Sparkles}
-          disabled={job?.status !== 'done' || !fullText}
-          onClick={() => void toggleAi()}
-        >
-          {ai === 'opening' || ai === 'open' ? t('ai.hide') : t('ai.ask')}
-        </Button>
-        <Button
-          icon={StickyNote}
-          disabled={job?.status !== 'done' || !fullText}
-          onClick={() => {
-            const firstLine = fullText.trim().split(/\r?\n/)[0]?.trim() ?? '';
-            const title = firstLine.length > 32 ? `${firstLine.slice(0, 32)}…` : firstLine;
-            void notes
-              .quickCreate({ title, body: fullText, openWindow: false })
-              .then(() => notify.success(t('notes.savedToDeck')))
-              .catch(notify.error);
-          }}
-        >
-          {t('notes.saveAsNote')}
-        </Button>
-        <Button
-          icon={ListTodo}
-          disabled={job?.status !== 'done' || !fullText}
-          onClick={() => setChecklistOpen(true)}
-        >
-          {t('notes.ocrChecklist.trigger')}
-        </Button>
-        <DropdownMenu
-          align="start"
-          items={[
-            { label: t('ocr.rerunRapid'), onSelect: () => rerun('rapid', false) },
-            ...(engines.data?.paddle ? [{ label: t('ocr.rerunPaddle'), onSelect: () => rerun('paddle', false) }] : []),
-            ...(engines.data?.siliconflow || settings?.ocr.engine === 'siliconflow'
-              ? [{ label: t('ocr.rerunSiliconFlow'), onSelect: () => rerun('siliconflow', false) }]
-              : []),
-            { label: t('ocr.rerunSystem'), onSelect: () => rerun('system', false) },
-            { separator: true },
-            { label: t('ocr.rerunUpscale'), onSelect: () => rerun(null, true) },
-          ]}
-        >
-          <Button disabled={!job || job.status === 'running'}>
-            {t('ocr.rerun')}
-            <ChevronDown size={12} strokeWidth={1.5} />
+        <div className="ocr-foot__actions">
+          <Button variant="primary" icon={Copy} disabled={!fullText} onClick={copyAll}>
+            {t('ocr.copyAll')}
           </Button>
-        </DropdownMenu>
-        <DropdownMenu
-          align="start"
-          items={[
-            { label: t('ocr.structured.toTable'), onSelect: () => runStructure('table') },
-            { label: t('ocr.structured.toFormula'), onSelect: () => runStructure('formula') },
-          ]}
-        >
-          <Button disabled={!job || job.status === 'running' || structured?.status === 'running'}>
-            {t('ocr.structured.menu')}
-            <ChevronDown size={12} strokeWidth={1.5} />
+          <Button
+            icon={Languages}
+            disabled={job?.status !== 'done' || !fullText}
+            onClick={() => setShowTranslate((v) => !v)}
+          >
+            {showTranslate ? t('ocr.hideTranslate') : t('ocr.translate')}
           </Button>
-        </DropdownMenu>
-        <span style={{ flex: 1 }} />
-        <label className="ocr-toggle">
-          <Switch
-            checked={autoCopy}
-            onChange={(v) => void useSettingsStore.getState().update((d) => void (d.ocr.autoCopy = v)).catch(notify.error)}
-            label={t('ocr.autoCopy')}
-          />
-          {t('ocr.autoCopy')}
-        </label>
-        <label className="ocr-toggle">
-          <Switch checked={keepBreaks} onChange={setKeepBreaks} label={t('ocr.keepBreaks')} />
-          {t('ocr.keepBreaks')}
-        </label>
+          <Button
+            icon={Sparkles}
+            disabled={job?.status !== 'done' || !fullText}
+            onClick={() => void toggleAi()}
+          >
+            {ai === 'opening' || ai === 'open' ? t('ai.hide') : t('ai.ask')}
+          </Button>
+          <Button
+            icon={StickyNote}
+            disabled={job?.status !== 'done' || !fullText}
+            onClick={() => {
+              const firstLine = fullText.trim().split(/\r?\n/)[0]?.trim() ?? '';
+              const title = firstLine.length > 32 ? `${firstLine.slice(0, 32)}…` : firstLine;
+              void notes
+                .quickCreate({ title, body: fullText, openWindow: false })
+                .then(() => notify.success(t('notes.savedToDeck')))
+                .catch(notify.error);
+            }}
+          >
+            {t('notes.saveAsNote')}
+          </Button>
+          <DropdownMenu
+            align="start"
+            items={[
+              { label: t('ocr.rerunRapid'), onSelect: () => rerun('rapid', false) },
+              ...(engines.data?.paddle ? [{ label: t('ocr.rerunPaddle'), onSelect: () => rerun('paddle', false) }] : []),
+              ...(engines.data?.siliconflow || settings?.ocr.engine === 'siliconflow'
+                ? [{ label: t('ocr.rerunSiliconFlow'), onSelect: () => rerun('siliconflow', false) }]
+                : []),
+              { label: t('ocr.rerunSystem'), onSelect: () => rerun('system', false) },
+              { separator: true },
+              { label: t('ocr.rerunUpscale'), onSelect: () => rerun(null, true) },
+            ]}
+          >
+            <Button disabled={!job || job.status === 'running'}>
+              {t('ocr.rerun')}
+              <ChevronDown size={12} strokeWidth={1.5} />
+            </Button>
+          </DropdownMenu>
+          <DropdownMenu
+            align="start"
+            items={[
+              { label: t('ocr.structured.toTable'), onSelect: () => runStructure('table') },
+              { label: t('ocr.structured.toFormula'), onSelect: () => runStructure('formula') },
+            ]}
+          >
+            <Button disabled={!job || job.status === 'running' || structured?.status === 'running'}>
+              {t('ocr.structured.menu')}
+              <ChevronDown size={12} strokeWidth={1.5} />
+            </Button>
+          </DropdownMenu>
+        </div>
+        <div className="ocr-foot__toggles">
+          <label className="ocr-toggle" title={t('settings.ocr.autoCopy')}>
+            <Switch
+              size="sm"
+              checked={autoCopy}
+              onChange={(v) => void useSettingsStore.getState().update((d) => void (d.ocr.autoCopy = v)).catch(notify.error)}
+              label={t('ocr.autoCopy')}
+            />
+            <span>{t('ocr.autoCopy')}</span>
+          </label>
+          <label className="ocr-toggle" title={t('settings.ocr.keepBreaks')}>
+            <Switch size="sm" checked={keepBreaks} onChange={setKeepBreaks} label={t('ocr.keepBreaks')} />
+            <span>{t('ocr.keepBreaks')}</span>
+          </label>
+        </div>
       </footer>
-      <OcrChecklistDialog
-        open={checklistOpen}
-        rawText={fullText}
-        onClose={() => setChecklistOpen(false)}
-      />
     </div>
   );
 }

@@ -99,6 +99,12 @@ impl<T> Default for BoundedLatestSlot<T> {
     }
 }
 
+pub(crate) enum SlotWait<T> {
+    Item(T),
+    Timeout,
+    Stopped,
+}
+
 impl<T> BoundedLatestSlot<T> {
     pub(crate) fn submit(&self, item: T) -> bool {
         let mut g = self.state.lock();
@@ -112,6 +118,7 @@ impl<T> BoundedLatestSlot<T> {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn take_blocking(&self) -> Option<T> {
         let mut g = self.state.lock();
         loop {
@@ -122,6 +129,27 @@ impl<T> BoundedLatestSlot<T> {
                 return None;
             }
             self.cv.wait(&mut g);
+        }
+    }
+
+    pub(crate) fn take_blocking_timeout(&self, timeout: Duration) -> SlotWait<T> {
+        let mut g = self.state.lock();
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(item) = g.0.take() {
+                return SlotWait::Item(item);
+            }
+            if g.1 {
+                return SlotWait::Stopped;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return SlotWait::Timeout;
+            }
+            let res = self.cv.wait_for(&mut g, deadline.saturating_duration_since(now));
+            if res.timed_out() && g.0.is_none() && !g.1 {
+                return SlotWait::Timeout;
+            }
         }
     }
 
@@ -178,9 +206,23 @@ impl VisualCaptureDispatcher {
             .name("screen-record-visual".into())
             .spawn(move || {
                 let mut worker = CaptureWorker::default();
-                while let Some(job) = slot_run.take_blocking() {
-                    if worker.execute_job(&app, &job, &gen_run) {
-                        let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("frames"));
+                let mut trimmed_idle = true;
+                loop {
+                    match slot_run.take_blocking_timeout(Duration::from_secs(45)) {
+                        SlotWait::Item(job) => {
+                            trimmed_idle = false;
+                            if worker.execute_job(&app, &job, &gen_run) {
+                                let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("frames"));
+                            }
+                        }
+                        SlotWait::Timeout => {
+                            // 空闲超过 45 秒未抓帧时触发一次工作集修剪（不重复刷屏调用）
+                            if !trimmed_idle {
+                                trimmed_idle = true;
+                                platform::trim_process_memory();
+                            }
+                        }
+                        SlotWait::Stopped => break,
                     }
                 }
             }) {
@@ -380,9 +422,34 @@ impl CaptureWorker {
         };
         let captured_monitor_id = monitor.id;
         let captured_monitor_bounds = monitor.bounds;
+        // 每 5 秒才抓一帧，直接按需分配并在函数返回时立即 drop 归还 OS / mimalloc，
+        // 避免常驻钉死 31.6 MB（4K RGBA）整屏缓冲。
         let Ok(mut image) = platform::capture_monitor(captured_monitor_id) else {
             return false;
         };
+        self.process_captured_image(
+            app,
+            job,
+            policy_gen,
+            &pre_sample,
+            captured_monitor_id,
+            captured_monitor_bounds,
+            &mut image,
+        )
+    }
+
+    fn process_captured_image(
+        &mut self,
+        app: &AppHandle,
+        job: &CaptureJob,
+        policy_gen: &AtomicU64,
+        pre_sample: &platform::ActiveWindowSample,
+        captured_monitor_id: platform::MonitorId,
+        captured_monitor_bounds: platform::PhysicalRect,
+        image: &mut image::RgbaImage,
+    ) -> bool {
+        let st = state(app);
+        let cfg = st.screen_record_settings();
         // 截屏完成即锁定真实当前壁钟时间（P1-01 / B3），绝不受后续 OCR/编码耗时漂移或时钟回拨影响
         let captured_ts_ms = now_ms();
 
@@ -431,7 +498,7 @@ impl CaptureWorker {
         // 5. 256-bit dHash 帧差去重（阈值随设置即时生效，关闭时每帧都存；仅在真正落盘入库成功后推进基线）
         self.deduper
             .set_threshold(dedupe::dedupe_threshold_for(&cfg.dedupe_sensitivity));
-        let Some(candidate_fp) = self.deduper.evaluate(&image) else {
+        let Some(candidate_fp) = self.deduper.evaluate(image) else {
             return false;
         };
         let dhash_hex = dedupe::dhash_to_hex(&candidate_fp.hash);
@@ -456,7 +523,7 @@ impl CaptureWorker {
                 "pending",
             )
         } else {
-            let res = ocr_pipeline::run_local_capture_ocr(app, &mut image, used_auto_redact);
+            let res = ocr_pipeline::run_local_capture_ocr(app, image, used_auto_redact);
             let status = if res.ocr_succeeded { "done" } else { "failed" };
             (res, status)
         };
@@ -487,7 +554,7 @@ impl CaptureWorker {
                     )
                 };
                 let Ok((encoded_bytes, ext)) = dedupe::encode_frame_by_tier(
-                    &image,
+                    image,
                     &cfg.image_quality_tier,
                     &cfg.image_format,
                     use_target_size,
@@ -587,7 +654,7 @@ impl CaptureWorker {
             },
             |frame_id| {
                 // 趁截屏像素仍在内存中直接顺手写出 420px 缩略图，列表页打开零二次解码
-                thumbs::write_thumb_from_rgba(&st.paths, frame_id, 1, &image);
+                thumbs::write_thumb_from_rgba(&st.paths, frame_id, 1, image);
                 // 延迟 OCR 帧或本地 OCR 失败帧尚未完成本地识别与脱敏，严禁投递云端 OCR 升级队列
                 if is_deferred_mode || frame_ocr_status != "done" {
                     return;

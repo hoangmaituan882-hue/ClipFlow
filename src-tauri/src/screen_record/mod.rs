@@ -12,9 +12,11 @@
 pub mod ai_health;
 pub mod assistant;
 pub mod capture_worker;
+pub mod convert;
 pub mod dedupe;
 pub mod dynamics;
 pub mod island_bridge;
+pub mod island_dashboard;
 pub mod life;
 pub mod manual_backfill;
 pub mod memory_store;
@@ -24,6 +26,8 @@ pub mod pulse;
 pub mod pulse_categories;
 pub mod pulse_sensors;
 pub mod recall_stream;
+pub mod reminders;
+pub mod report;
 pub mod rules;
 pub mod simple_mode;
 pub mod storage_stats;
@@ -39,7 +43,7 @@ use std::time::{Duration, Instant};
 use chrono::Duration as ChronoDuration;
 use parking_lot::{Condvar, Mutex};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::{AppError, AppResult};
 use crate::events;
@@ -298,9 +302,15 @@ pub fn reconfigure(app: &AppHandle) {
         r.is_capture_paused(),
         cfg.island_sync,
     );
+    reminders::refresh_dnd_status(app);
+    ocr_pipeline::notify_upgrade_worker();
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("settings"));
     let tick = live_tick(app);
     let _ = app.emit(events::SCREEN_RECORD_TICK, &tick);
+}
+
+pub(crate) fn app_cache_gen() -> u64 {
+    rt().app_cache_gen.load(Ordering::Acquire)
 }
 
 pub fn on_system_resume() {
@@ -563,6 +573,8 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
     let mut last_tick_emit_mono = last_mono;
     let mut last_cache_clear_mono = last_mono;
     let mut last_dynamics_mono = last_mono;
+    let mut last_reminder_mono = last_mono - Duration::from_secs(25);
+    let mut last_reminder_away = false;
     let mut last_idle_ocr_probe_mono: Option<Instant> = None;
     let mut last_keys = input_stats::today_tick(&app).today_keystrokes;
     let mut app_cache: HashMap<String, SrApp> = HashMap::new();
@@ -758,6 +770,21 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
         }
         let idle_limit_ms = cfg.idle_away_secs.clamp(30, 3600) * 1000;
         let is_away = sample.is_locked_or_inactive || sample.idle_ms >= idle_limit_ms;
+
+        // Echo 风格健康提醒状态机（久坐 / 护眼 / 深夜 / 应用额度 + 全屏免打扰推迟队列）：
+        // 仅在活跃/离开切换或每 20 秒驱动一次，稳态几乎零开销。
+        if is_away != last_reminder_away
+            || now_mono.saturating_duration_since(last_reminder_mono) >= Duration::from_secs(20)
+        {
+            last_reminder_away = is_away;
+            last_reminder_mono = now_mono;
+            let away_since_ms = if is_away {
+                Some(seg_end.saturating_sub(i64::from(sample.idle_ms)))
+            } else {
+                None
+            };
+            reminders::tick(&app, !is_away, away_since_ms);
+        }
 
         // 事件驱动唤醒时先结算上一已授权活动段（B1）：若本次已切窗/标题变化/离开/进隐私，
         // 将 `seg_start..seg_end` 精确归属给刚刚离开的旧活动段，绝不把旧窗口停留时间误算到新窗口或吞掉。
@@ -1355,13 +1382,31 @@ fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
                         last_emit_stage = effective_stage;
                         last_emit_app = app_row.display_name;
                         last_tick_emit_mono = now_mono;
-                        let tick = live_tick(&app);
-                        let _ = app.emit(events::SCREEN_RECORD_TICK, &tick);
+                        // 仅在主窗口或屏幕时间窗口可见时才广播实时心跳，避免纯后台驻留期间反复序列化 IPC
+                        let has_live_subscriber = [
+                            crate::wm::MAIN,
+                            window::WINDOW,
+                            window::SIMPLE_WINDOW,
+                        ]
+                        .iter()
+                        .any(|lbl| {
+                            app.get_webview_window(lbl)
+                                .and_then(|w| w.is_visible().ok())
+                                .unwrap_or(false)
+                        });
+                        if has_live_subscriber {
+                            let tick = live_tick(&app);
+                            let _ = app.emit(events::SCREEN_RECORD_TICK, &tick);
+                        }
                     }
                 }
         }
 
-        if now_mono.saturating_duration_since(last_cache_clear_mono) >= Duration::from_secs(15) {
+        // 应用隐私/别名变更已通过 app_cache_gen 显式失效；仅在缓存条目数超限时按上限重置，
+        // 避免每 15 秒无条件清空导致前台应用图标反复 PNG 解码与重复 upsert_app 写库
+        if app_cache.len() > 256
+            && now_mono.saturating_duration_since(last_cache_clear_mono) >= Duration::from_secs(60)
+        {
             last_cache_clear_mono = now_mono;
             app_cache.clear();
         }
@@ -1394,7 +1439,7 @@ pub fn query_day_overview(app: &AppHandle, day_key: Option<&str>) -> AppResult<D
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(repo::today_day_key);
-    state(app).db.with(|c| repo::query_day_overview(c, &dk))
+    state(app).db.with_read(|c| repo::query_day_overview(c, &dk))
 }
 
 pub fn query_week_overview(app: &AppHandle, end_day_key: Option<&str>) -> AppResult<WeekOverview> {
@@ -1403,13 +1448,13 @@ pub fn query_week_overview(app: &AppHandle, end_day_key: Option<&str>) -> AppRes
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(repo::today_day_key);
-    state(app).db.with(|c| repo::query_week_overview(c, &dk))
+    state(app).db.with_read(|c| repo::query_week_overview(c, &dk))
 }
 
 pub fn query_month_overview(app: &AppHandle, year: i32, month: u32) -> AppResult<MonthOverview> {
     state(app)
         .db
-        .with(|c| repo::query_month_overview(c, year, month))
+        .with_read(|c| repo::query_month_overview(c, year, month))
 }
 
 pub fn query_sidebar_summary(app: &AppHandle, day_key: Option<&str>) -> AppResult<SidebarSummary> {
@@ -1455,7 +1500,7 @@ pub fn query_apps_summary(app: &AppHandle, day_key: Option<&str>) -> AppResult<V
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(repo::today_day_key);
-    state(app).db.with(|c| repo::query_apps_summary(c, &dk))
+    state(app).db.with_read(|c| repo::query_apps_summary(c, &dk))
 }
 
 pub fn query_app_detail(
@@ -1471,7 +1516,7 @@ pub fn query_app_detail(
         .unwrap_or_else(repo::today_day_key);
     state(app)
         .db
-        .with(|c| repo::query_app_detail(c, app_id, &dk, range_days))
+        .with_read(|c| repo::query_app_detail(c, app_id, &dk, range_days))
 }
 
 pub fn query_day_frames(
@@ -1488,7 +1533,7 @@ pub fn query_day_frames(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(repo::today_day_key);
-    state(app).db.with(|c| {
+    state(app).db.with_read(|c| {
         repo::query_day_frames_page(c, &dk, app_id, filter, newest_first, limit, offset)
     })
 }
@@ -1503,7 +1548,7 @@ pub fn search_frames(
 ) -> AppResult<Vec<SrFrameItem>> {
     state(app)
         .db
-        .with(|c| repo::search_frames_fts(c, query, app_id, day_key, starred_only, limit))
+        .with_read(|c| repo::search_frames_fts(c, query, app_id, day_key, starred_only, limit))
 }
 
 pub fn list_replay_frames(

@@ -14,6 +14,8 @@ export interface NativeItem {
   submenu?: NativeItem[];
   /** 自己画的菜单（popmenu 窗口）里用的图标名，见 PopMenuView 的图标表；系统菜单不画图标 */
   popIcon?: string;
+  /** 自己画的菜单右侧附属短标签（如快捷键或尺寸规格 220×220） */
+  shortcut?: string;
   /** 自己画的菜单里画成红色（删除这种） */
   danger?: boolean;
 }
@@ -65,6 +67,7 @@ function toPop(items: NativeItem[], prefix: string): PopItem[] {
       id,
       label: it.label ?? '',
       icon: it.popIcon,
+      shortcut: it.shortcut,
       checked: it.checked,
       disabled: it.disabled,
       danger: it.danger,

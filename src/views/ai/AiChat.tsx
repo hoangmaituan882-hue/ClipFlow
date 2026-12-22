@@ -282,15 +282,40 @@ export function AiChat({
         }
       };
       const patch = (fn: (r: Turn) => Turn) => setTurns((all) => all.map((m) => (m.id === reply.id ? fn(m) : m)));
+      // 后台每来一小段就发一次，攒 32ms 再刷新避免长回答越写越卡（用 setTimeout，macOS 隐藏窗不跑 rAF）
+      let pendingText = '';
+      let pendingThought = '';
+      let flushTimer = 0;
+      const flush = () => {
+        window.clearTimeout(flushTimer);
+        flushTimer = 0;
+        const [t1, t2] = [pendingText, pendingThought];
+        pendingText = '';
+        pendingThought = '';
+        if (t1 || t2) {
+          patch((r) => ({
+            ...r,
+            content: r.content + t1,
+            ...(t2 ? { reasoning: (r.reasoning ?? '') + t2 } : {}),
+          }));
+        }
+      };
+      const scheduleFlush = () => {
+        if (!flushTimer) flushTimer = window.setTimeout(flush, 32);
+      };
       try {
         await ai.chat({ id: requestId, model: activeModel || null, messages, thinking }, (e) => {
           if (e.type === 'start') patch((r) => ({ ...r, model: e.model }));
           else if (e.type === 'delta') {
             lockThoughtDuration();
-            patch((r) => ({ ...r, content: r.content + e.text }));
-          } else if (e.type === 'reasoning') patch((r) => ({ ...r, reasoning: (r.reasoning ?? '') + e.text }));
-          else if (e.type === 'notice') patch((r) => ({ ...r, notice: e.message }));
+            pendingText += e.text;
+            scheduleFlush();
+          } else if (e.type === 'reasoning') {
+            pendingThought += e.text;
+            scheduleFlush();
+          } else if (e.type === 'notice') patch((r) => ({ ...r, notice: e.message }));
           else {
+            flush();
             lockThoughtDuration();
             if (e.type === 'error') patch((r) => ({ ...r, error: e.message, streaming: false }));
             else patch((r) => ({ ...r, streaming: false }));
@@ -298,6 +323,7 @@ export function AiChat({
           }
         });
       } catch (err) {
+        flush();
         lockThoughtDuration();
         patch((r) => ({ ...r, error: err instanceof Error ? err.message : String(err), streaming: false }));
         running.current = null;

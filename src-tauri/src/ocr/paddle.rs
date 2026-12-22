@@ -109,33 +109,39 @@ async fn install_inner(app: &AppHandle) -> AppResult<()> {
             res.status().as_u16()
         )));
     }
-    let mut data: Vec<u8> = Vec::with_capacity(SIZE as usize);
+    // 流式落盘并增量计算 SHA256，避免在堆内整块缓存 92.7MB 压缩包
+    let mut writer = std::io::BufWriter::with_capacity(64 * 1024, std::fs::File::create(&archive)?);
+    let mut downloaded: u64 = 0;
     let mut hasher = Sha256::new();
     let mut stream = res.bytes_stream();
     let mut last_emit = Instant::now();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
-        hasher.update(&chunk);
-        data.extend_from_slice(&chunk);
-        if data.len() as u64 > SIZE {
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if downloaded > SIZE {
+            drop(writer);
+            let _ = std::fs::remove_file(&archive);
             return Err(AppError::msg("下载的文件大小不对，已停止"));
         }
+        hasher.update(&chunk);
+        std::io::Write::write_all(&mut writer, &chunk)?;
         if last_emit.elapsed() > Duration::from_millis(200) {
             last_emit = Instant::now();
-            let p = data.len() as f32 / SIZE as f32;
+            let p = downloaded as f32 / SIZE as f32;
             set(app, |s| s.progress = Some(p.min(1.0)));
         }
     }
+    std::io::Write::flush(&mut writer)?;
+    drop(writer);
     let digest: String = hasher
         .finalize()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    if data.len() as u64 != SIZE || digest != SHA256 {
+    if downloaded != SIZE || digest != SHA256 {
+        let _ = std::fs::remove_file(&archive);
         return Err(AppError::msg("下载的文件不完整或被改动过，请重试"));
     }
-    std::fs::write(&archive, &data)?;
-    drop(data);
 
     set(app, |s| {
         s.stage = Some("extracting".into());

@@ -480,6 +480,12 @@ pub fn track_webview_idle(window: &WebviewWindow) {
     let _ = window;
 }
 
+/// 回收当前宿主进程的闲置物理工作集页（空闲维护、闲置窗口释放或用户主动释放内存后调用）。
+pub fn trim_process_memory() {
+    #[cfg(windows)]
+    sys::webview_idle::trim_process_memory();
+}
+
 /// 唤醒可能已被隐藏闲置挂起的 WebView（例如 `popmenu` 需在窗口仍隐藏时先执行前端测量再显示）。
 /// 只能在 UI 线程调用；挂起恢复完成后（同步或异步）必定执行一次 `on_active`。
 pub fn wake_webview(window: &WebviewWindow, on_active: impl FnOnce() + 'static) {
@@ -504,7 +510,9 @@ pub fn build_floating(
     builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>,
     kind: FloatingKind,
 ) -> AppResult<WebviewWindow> {
-    sys::effects::build_floating(builder, kind)
+    let built = sys::effects::build_floating(builder, kind);
+    crate::webview_env::built(&built);
+    built
 }
 
 /// 这个窗口现在是不是用户正在用的那个（收键盘的那个）。
@@ -912,6 +920,18 @@ pub fn is_fullscreen_on_monitor(monitor_bounds: PhysicalRect) -> bool {
     {
         let _ = monitor_bounds;
         false
+    }
+}
+
+/// 查询系统免打扰状态（Windows 使用 `SHQueryUserNotificationState`，覆盖全屏游戏/演示/安静时间）。
+pub fn query_system_dnd() -> SystemDndState {
+    #[cfg(windows)]
+    {
+        sys::screen_track::query_system_dnd()
+    }
+    #[cfg(not(windows))]
+    {
+        SystemDndState::default()
     }
 }
 

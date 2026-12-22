@@ -16,6 +16,7 @@ import {
   CloudRain,
   Coffee,
   Copy,
+  Eye,
   FileText,
   Folder,
   Gamepad2,
@@ -31,6 +32,7 @@ import {
   Mic,
   MicOff,
   MonitorSpeaker,
+  Moon,
   Mouse,
   Pause,
   Pin,
@@ -54,6 +56,7 @@ import type {
   ClipDetail,
   IslandDeviceKind,
   IslandDevicePayload,
+  IslandHealthReminderPayload,
   IslandNoticePayload,
   IslandPowerPayload,
   IslandScreenTimePayload,
@@ -61,6 +64,7 @@ import type {
   LyricsData,
   MediaSnapshot,
   NoteTrigger,
+  ScreenTimeUiMode,
   WeatherAlertPayload,
   WeatherSnapshot,
   WeatherUnit,
@@ -98,6 +102,7 @@ export type IslandBanner =
   | { kind: 'reminder'; title: string; trigger: NoteTrigger | null; key: number }
   | { kind: 'weatherAlert'; data: WeatherAlertPayload; key: number }
   | { kind: 'drift'; data: IslandScreenTimePayload; key: number }
+  | { kind: 'healthReminder'; data: IslandHealthReminderPayload; key: number }
   | { kind: 'copy'; clip: ClipDetail; key: number }
   | { kind: 'notice'; data: IslandNoticePayload; key: number };
 
@@ -1194,12 +1199,14 @@ function BatteryRing({ level }: { level: number }) {
 
 export const BannerContent = memo(function BannerContent({
   banner,
+  screenTimeUiMode = 'full',
   onPinClip,
   onOpenClip,
   onReminderAction,
   onDismissBanner,
 }: {
   banner: IslandBanner;
+  screenTimeUiMode?: ScreenTimeUiMode;
   onPinClip: (id: number) => void;
   onOpenClip: (id: number) => void;
   onReminderAction: (trigger: NoteTrigger | null, action: 'done' | 'snooze') => void;
@@ -1282,6 +1289,176 @@ export const BannerContent = memo(function BannerContent({
             }}
           >
             <Check size={13} strokeWidth={2.8} />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (banner.kind === 'healthReminder') {
+    const h = banner.data;
+    const tone =
+      h.kind === 'eye'
+        ? '#30d158'
+        : h.kind === 'late_night'
+          ? '#a78bfa'
+          : h.kind === 'app_limit'
+            ? '#ff9f0a'
+            : h.kind === 'weekly'
+              ? '#f27a3e'
+              : '#ff8a4c';
+    const Icon =
+      h.kind === 'eye'
+        ? Eye
+        : h.kind === 'late_night'
+          ? Moon
+          : h.kind === 'app_limit'
+            ? Hourglass
+            : h.kind === 'weekly'
+              ? Sparkles
+              : Coffee;
+    const btnBase: React.CSSProperties = {
+      height: 25,
+      padding: '0 9px',
+      borderRadius: 999,
+      border: 'none',
+      fontSize: 11,
+      fontWeight: 600,
+      cursor: 'pointer',
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: 4,
+      whiteSpace: 'nowrap',
+    };
+    return (
+      <div
+        style={{
+          position: 'relative',
+          width: '100%',
+          height: '100%',
+          padding: '0 14px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+          color: '#fff',
+          overflow: 'hidden',
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <span
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: `radial-gradient(circle at 22px 50%, ${tone}2b 0%, transparent 52%)`,
+            pointerEvents: 'none',
+          }}
+        />
+        <span
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 11,
+            flex: 'none',
+            display: 'grid',
+            placeItems: 'center',
+            background: `${tone}24`,
+            color: tone,
+            position: 'relative',
+          }}
+        >
+          <Icon size={17} strokeWidth={2.1} />
+        </span>
+        <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 2, position: 'relative' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <strong className="cn-truncate" style={{ fontSize: 12.5, fontWeight: 650, color: '#fff' }}>
+              {h.title}
+            </strong>
+            {h.deferred && (
+              <span
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 600,
+                  padding: '1px 6px',
+                  borderRadius: 999,
+                  background: 'rgba(255,255,255,0.12)',
+                  color: 'rgba(255,255,255,0.72)',
+                  flex: 'none',
+                }}
+              >
+                {isZh ? '全屏已暂缓' : 'Deferred'}
+              </span>
+            )}
+          </div>
+          <span
+            style={{
+              fontSize: 11,
+              color: 'rgba(255,255,255,0.76)',
+              lineHeight: 1.32,
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+            }}
+            title={h.body}
+          >
+            {h.body}
+          </span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 'none', position: 'relative' }}>
+          {h.kind === 'sedentary' && (
+            <button
+              type="button"
+              style={{ ...btnBase, background: `${tone}28`, color: tone }}
+              onClick={() => {
+                if (!h.preview) {
+                  void screenRecord.islandRest(15).catch(() => undefined);
+                }
+                onDismissBanner?.();
+              }}
+            >
+              <Coffee size={10.5} />
+              <span>{isZh ? '歇 15m' : '15m'}</span>
+            </button>
+          )}
+          {h.canSnooze && (
+            <button
+              type="button"
+              style={{ ...btnBase, background: 'rgba(255,255,255,0.13)', color: 'rgba(255,255,255,0.9)' }}
+              onClick={() => {
+                if (!h.preview) {
+                  void screenRecord.reminderSnooze(h.kind, h.snoozeMinutes || 10).catch(() => undefined);
+                }
+                onDismissBanner?.();
+              }}
+            >
+              <span>{isZh ? '稍后' : 'Later'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            style={{ ...btnBase, background: tone, color: '#141210' }}
+            onClick={() => {
+              if (!h.preview) {
+                if (h.kind === 'weekly') {
+                  void (
+                    screenTimeUiMode === 'simple'
+                      ? screenRecord.openSimpleWindow('report')
+                      : screenRecord.openWindow('report')
+                  ).catch(() => undefined);
+                } else if (h.kind === 'app_limit') {
+                  void (
+                    screenTimeUiMode === 'simple'
+                      ? screenRecord.openSimpleWindow('day')
+                      : screenRecord.openWindow('overview')
+                  ).catch(() => undefined);
+                }
+              }
+              onDismissBanner?.();
+            }}
+          >
+            <span>{h.button || (isZh ? '好的' : 'OK')}</span>
           </button>
         </div>
       </div>

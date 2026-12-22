@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -43,6 +43,9 @@ pub fn http_client() -> reqwest::Client {
         // 局域网直连，绝不能走代理
         .no_proxy()
         .connect_timeout(Duration::from_secs(3))
+        // 每次读的超时。主机 20 秒发一次保活、配对长轮询最多挂 25 秒，60 秒都没字节就是连接已经死了
+        // （电脑睡眠、换了 Wi-Fi、主机异常退出没关连接），不设的话事件流会永远挂着、状态一直显示在线
+        .read_timeout(Duration::from_secs(60))
         .build()
         .unwrap_or_default()
 }
@@ -87,8 +90,8 @@ pub async fn find_host(code: &str, port: u16) -> AppResult<(SocketAddr, String)>
     ))
 }
 
-/// 按设备 ID 重新找主机的地址：先 mDNS，找不到再按 `port` 扫本机网段。
-async fn rediscover(host_id: &str, port: u16) -> Option<SocketAddr> {
+/// 按设备 ID 重新找主机的地址：先 mDNS，找不到再按 `port` 扫本机网段（`scan_subnet` 为 false 时不扫）。
+async fn rediscover(host_id: &str, port: u16, scan_subnet: bool) -> Option<SocketAddr> {
     let id = host_id.to_string();
     let found = tokio::task::spawn_blocking(move || {
         discovery::browse(Duration::from_secs(4), |f| f.device_id == id)
@@ -102,8 +105,16 @@ async fn rediscover(host_id: &str, port: u16) -> Option<SocketAddr> {
             return Some(addr);
         }
     }
+    if !scan_subnet {
+        return None;
+    }
     scan(port, |i| i.device_id == host_id).await.map(|(a, _)| a)
 }
+
+/// 主机一直连不上时，扫网段的间隔：第一次马上扫，之后从这么久开始翻倍……
+const SCAN_GAP_FIRST: Duration = Duration::from_secs(60);
+/// ……最长隔这么久。mDNS 每一轮都照常找，只有 mDNS 不通、主机又换了 IP 时，重连才会晚到这么久
+const SCAN_GAP_MAX: Duration = Duration::from_secs(180);
 
 async fn reachable(client: &reqwest::Client, found: &discovery::Found) -> Option<SocketAddr> {
     let mine = discovery::own_ips();
@@ -409,14 +420,23 @@ impl Ctx {
 async fn run(ctx: Ctx, mut stop: watch::Receiver<bool>) {
     let mut addr = ctx.creds.address;
     let mut failures = 0u32;
+    // 扫一次网段要并发问几百个地址：主机离线时不每一轮都扫，间隔逐渐拉长，连上后复原
+    let mut next_scan = Instant::now();
+    let mut scan_gap = SCAN_GAP_FIRST;
     loop {
         if *stop.borrow() {
             break;
         }
         if addr.is_none() || failures >= 2 {
+            let scan_subnet = Instant::now() >= next_scan;
+            if scan_subnet {
+                next_scan = Instant::now() + scan_gap;
+                scan_gap = (scan_gap * 2).min(SCAN_GAP_MAX);
+            }
             if let Some(found) = rediscover(
                 &ctx.creds.host_id,
                 ctx.creds.address.map_or(discovery::DEFAULT_PORT, |a| a.port()),
+                scan_subnet,
             )
             .await {
                 if addr != Some(found) {
@@ -424,6 +444,8 @@ async fn run(ctx: Ctx, mut stop: watch::Receiver<bool>) {
                 }
                 addr = Some(found);
                 failures = 0;
+                next_scan = Instant::now();
+                scan_gap = SCAN_GAP_FIRST;
             }
         }
         let result = match addr {
@@ -432,6 +454,11 @@ async fn run(ctx: Ctx, mut stop: watch::Receiver<bool>) {
         };
         if *stop.borrow() {
             break;
+        }
+        // 这一轮连上过（后来又断了也算）：主机在线，下次找不到时照常马上扫
+        if ctx.status.lock().online {
+            next_scan = Instant::now();
+            scan_gap = SCAN_GAP_FIRST;
         }
         let (error, wait) = match result {
             Ok(()) => (None, 1),
@@ -471,12 +498,22 @@ async fn session(ctx: &Ctx, addr: SocketAddr, stop: &mut watch::Receiver<bool>) 
     }
     let mut stream = res.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
+    // buf 里已经找过、确定没有事件分隔的长度。大图片一个事件十几 MB、分很多块到，
+    // 每块都从头找一遍会变成平方级，所以只从上次找到的地方往后找
+    let mut scanned = 0usize;
     loop {
         tokio::select! {
             chunk = stream.next() => {
                 let Some(chunk) = chunk else { return Ok(()) };
                 buf.extend_from_slice(&chunk?);
-                while let Some(end) = find_event_end(&buf) {
+                loop {
+                    // 分隔最长 4 字节，往回退 3 字节，跨块的分隔也找得到
+                    let from = scanned.saturating_sub(3);
+                    let Some(end) = find_event_end(&buf[from..]).map(|e| e + from) else {
+                        scanned = buf.len();
+                        break;
+                    };
+                    scanned = 0;
                     let raw: Vec<u8> = buf.drain(..end).collect();
                     let text = String::from_utf8_lossy(&raw);
                     let (event, data) = parse_event(&text);

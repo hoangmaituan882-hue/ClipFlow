@@ -35,18 +35,20 @@ use webview2_com::{
 use windows::core::{Interface, BOOL};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::ProcessStatus::{
-    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-    PROCESS_VM_READ,
+    GetCurrentProcess, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, PROCESS_VM_READ,
 };
 use windows::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindowVisible, KillTimer, SetTimer, SWP_HIDEWINDOW, SWP_SHOWWINDOW, WINDOWPOS, WM_NCDESTROY,
-    WM_TIMER, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
+    IsIconic, IsWindowVisible, KillTimer, SetTimer, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
+    SWP_HIDEWINDOW, SWP_SHOWWINDOW, WINDOWPOS, WM_NCDESTROY, WM_SIZE, WM_TIMER,
+    WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
 };
 
 use crate::platform::types::{ProcessMemoryBytes, WebviewInventory, WebviewProcessEntry};
@@ -499,11 +501,26 @@ unsafe extern "system" fn proc(
                 unsafe { SetTimer(Some(hwnd), ID, IDLE_AFTER.as_millis() as u32, None) };
             }
         }
+        WM_SIZE => {
+            // 最小化到任务栏同样视为不可见：保留任务栏窗口壳不销毁，但 8 秒后切入 LOW 内存并 TrySuspend，
+            // 从任务栏还原（SIZE_RESTORED / SIZE_MAXIMIZED）时立刻唤醒恢复正常渲染。
+            if wparam.0 == SIZE_MINIMIZED as usize {
+                transition_to_hidden(instance_id);
+                // SAFETY: 本窗口的定时器
+                unsafe { SetTimer(Some(hwnd), ID, IDLE_AFTER.as_millis() as u32, None) };
+            } else if (wparam.0 == SIZE_RESTORED as usize || wparam.0 == SIZE_MAXIMIZED as usize)
+                && unsafe { IsWindowVisible(hwnd).as_bool() }
+            {
+                // SAFETY: 仅在窗口处于可见态（从任务栏还原/最大化）时唤醒，避免隐藏窗调尺寸误取消挂起定时
+                let _ = unsafe { KillTimer(Some(hwnd), ID) };
+                transition_to_active(instance_id);
+            }
+        }
         WM_TIMER if wparam.0 == ID => {
             // SAFETY: 本窗口
             unsafe {
                 let _ = KillTimer(Some(hwnd), ID);
-                if !IsWindowVisible(hwnd).as_bool() {
+                if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
                     begin_suspend(instance_id);
                 }
             }
@@ -772,6 +789,14 @@ pub fn process_memory(pid: u32) -> Option<ProcessMemoryBytes> {
             working_set_bytes: pmc.WorkingSetSize as u64,
             private_bytes: pmc.PrivateUsage as u64,
         })
+    }
+}
+
+/// 提示 Windows 将当前宿主进程中闲置已释放的物理页移出工作集，降低常驻 Working Set。
+pub fn trim_process_memory() {
+    // SAFETY: GetCurrentProcess() 返回当前进程伪句柄，无需关闭；K32EmptyWorkingSet 仅修剪工作集，不影响堆内存正确性。
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
     }
 }
 

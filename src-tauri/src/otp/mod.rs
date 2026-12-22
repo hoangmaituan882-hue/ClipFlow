@@ -49,16 +49,31 @@ pub fn first_sight(code: &str) -> bool {
     true
 }
 
+static MAY_HAVE_OTP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 pub fn start(app: &AppHandle) {
     mail::reconfigure(app);
 
-    // 收到的验证码（别的设备同步来的）到期也要删，所以哪个平台都开
+    // 收到的验证码（别的设备同步来的）到期也要删，所以哪个平台都开；
+    // 平时无待过期验证码时退避到 60 秒只读复核，避免每 5 秒空转抢占 SQLite 写锁
     let sweeper = app.clone();
     let _ = std::thread::Builder::new()
         .name("otp-expire".into())
-        .spawn(move || loop {
-            std::thread::sleep(EXPIRE_CHECK);
-            remove_expired(&sweeper);
+        .spawn(move || {
+            let mut idle_ticks: u32 = 0;
+            loop {
+                std::thread::sleep(EXPIRE_CHECK);
+                if MAY_HAVE_OTP.load(std::sync::atomic::Ordering::Acquire) {
+                    idle_ticks = 0;
+                    remove_expired(&sweeper);
+                } else {
+                    idle_ticks = idle_ticks.wrapping_add(1);
+                    if idle_ticks >= 12 {
+                        idle_ticks = 0;
+                        remove_expired(&sweeper);
+                    }
+                }
+            }
         });
 
     if !platform::sms_supported() {
@@ -134,6 +149,7 @@ fn deliver(app: &AppHandle, code: &str, from: &Found) {
     }
     wm::toast(app, "success", format!("验证码 {code} 已复制"));
     if let Some(id) = id {
+        MAY_HAVE_OTP.store(true, std::sync::atomic::Ordering::Release);
         crate::sync::on_local(app, id);
     }
 }
@@ -144,14 +160,26 @@ fn remove_expired(app: &AppHandle) {
         return;
     }
     let before = now_ms() - i64::from(secs) * 1000;
-    match state(app).db.with(|c| repo::expired_otp_ids(c, before)) {
-        Ok(ids) if !ids.is_empty() => {
-            tracing::debug!(count = ids.len(), "删除到期的验证码");
-            if let Err(err) = crate::clipboard::delete(app, &ids) {
-                tracing::warn!("删除到期的验证码失败：{err}");
+    let check = state(app).db.with_read(|c| {
+        let ids = repo::expired_otp_ids(c, before)?;
+        let has_remaining: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clipboard_items WHERE type = 'otp' AND pinned = 0 AND favorite = 0)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((ids, has_remaining))
+    });
+    match check {
+        Ok((ids, has_remaining)) => {
+            if !ids.is_empty() {
+                tracing::debug!(count = ids.len(), "删除到期的验证码");
+                if let Err(err) = crate::clipboard::delete(app, &ids) {
+                    tracing::warn!("删除到期的验证码失败：{err}");
+                }
+            } else {
+                MAY_HAVE_OTP.store(has_remaining, std::sync::atomic::Ordering::Release);
             }
         }
-        Ok(_) => {}
         Err(err) => tracing::warn!("查到期的验证码失败：{err}"),
     }
 }

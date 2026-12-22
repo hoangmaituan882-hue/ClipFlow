@@ -27,7 +27,7 @@ import {
   Type,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
@@ -44,14 +44,18 @@ import { DropdownMenu, notify } from '@/ui/overlays';
 import { clipMenu } from './actions';
 import { BoardTabs, boardColor, moveToBoard } from './BoardTabs';
 import { useCardDrag, useKeyHeld, useMultiPick } from './cardGestures';
-import { type CardAction, ClipCard, isGifItem, preloadCard } from './ClipCard';
+import { type CardAction, clearDecodedClipImages, ClipCard, isGifItem, preloadCard } from './ClipCard';
 import { type DateRange, FilterPanel, rangeBounds } from './FilterPanel';
 import { HScrollbar } from './HScrollbar';
 import { OtpBody } from './OtpBody';
 import { PickBar } from './PickBar';
 import { type OrbColor, ORB_COLORS, WaterOrb } from './WaterOrb';
-import { YabbistirPanel, type YabShowPayload } from './yabbistir/YabbistirPanel';
+import type { YabShowPayload } from './yabbistir/YabbistirPanel';
 import { ZoomImage } from './ZoomImage';
+
+const LazyYabbistirPanel = lazy(() =>
+  import('./yabbistir/YabbistirPanel').then((m) => ({ default: m.YabbistirPanel })),
+);
 
 type Filter = 'all' | ClipType | 'pinned' | 'favorite';
 /** 底部卡片条：卡片宽度和间距（高度见 panel.css 的 .panel__cell） */
@@ -133,7 +137,13 @@ export default function PanelView() {
     }
   });
 
-  if (mode === 'yabbistir') return <YabbistirPanel initialShow={yabInit} />;
+  if (mode === 'yabbistir') {
+    return (
+      <Suspense fallback={null}>
+        <LazyYabbistirPanel initialShow={yabInit} />
+      </Suspense>
+    );
+  }
   return <ClassicPanelView initialShow={classicInit} />;
 }
 
@@ -141,7 +151,6 @@ function ClassicPanelView({ initialShow }: { initialShow: { style: 'bottom' | 'v
   useGlassSnapshot();
   const { t } = useTranslation();
   const qc = useQueryClient();
-  useLiveInvalidation();
   const [style, setStyle] = useState<'bottom' | 'vertical'>(initialShow?.style ?? 'bottom');
   const settings = useSettings();
   const blur = !!settings?.clipboard.panelBlur;
@@ -236,6 +245,8 @@ function ClassicPanelView({ initialShow }: { initialShow: { style: 'bottom' | 'v
   const hiding = useRef(false);
   const visibleRef = useRef(false);
   visibleRef.current = visible;
+  // 面板常驻、平时藏着：藏着的时候别跟着每次复制把列表重拉一遍，显示时会重拉
+  useLiveInvalidation(() => visibleRef.current);
   /** 右键菜单关掉之后盯一下焦点（见 watchFocus） */
   const focusWatch = useRef<number | undefined>(undefined);
 
@@ -975,6 +986,32 @@ function ClassicPanelView({ initialShow }: { initialShow: { style: 'bottom' | 'v
   const live = useRef({ items, paste, showMenu, togglePick, onCardPointerDown });
   live.current = { items, paste, showMenu, togglePick, onCardPointerDown };
   const cardHandlers = useRef(new Map<number, CardHandlers>());
+  // 面板藏起后立即释放 GIF 解码缓存并裁剪过期回调映射，避免长驻多日累积内存
+  useEffect(() => {
+    if (visible) return;
+    clearDecodedClipImages();
+    if (cardHandlers.current.size > 80) {
+      const aliveIds = new Set(live.current.items.map((it) => it.id));
+      for (const id of cardHandlers.current.keys()) {
+        if (!aliveIds.has(id)) cardHandlers.current.delete(id);
+      }
+    }
+    // 隐藏满 15 秒后把翻页加载的深页裁剪回首页，防止数百条历史卡片常驻隐藏态 V8 堆
+    const trimTimer = window.setTimeout(() => {
+      if (visibleRef.current) return;
+      qc.setQueriesData<{ pages: unknown[]; pageParams: unknown[] }>(
+        { queryKey: ['clips'] },
+        (old) => {
+          if (!old || !Array.isArray(old.pages) || old.pages.length <= 1) return old;
+          return {
+            pages: old.pages.slice(0, 1),
+            pageParams: old.pageParams.slice(0, 1),
+          };
+        },
+      );
+    }, 15_000);
+    return () => window.clearTimeout(trimTimer);
+  }, [visible, qc]);
   const handlersFor = (id: number): CardHandlers => {
     let h = cardHandlers.current.get(id);
     if (!h) {

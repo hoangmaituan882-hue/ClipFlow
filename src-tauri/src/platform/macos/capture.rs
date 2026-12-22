@@ -91,10 +91,14 @@ impl ScreenRecorder {
         Ok(Self { points, size, crop })
     }
 
-    /// 录制中拖移动把手时更新选区。
-    pub fn set_region(&mut self, id: MonitorId, region: PhysicalRect) -> AppResult<()> {
+    /// 录制中拖移动把手时更新选区。这里没有常驻的录制会话，只是重算抓屏范围，下一拍从新位置抓。
+    pub fn set_region(
+        &mut self,
+        id: MonitorId,
+        region: PhysicalRect,
+    ) -> AppResult<Option<RgbaImage>> {
         *self = Self::start(id, region)?;
-        Ok(())
+        Ok(None)
     }
 
     /// 等 `timeout`（上层给的是离下一拍还有多久）再抓一帧（只有要录的那一块，不透明 RGBA）。
@@ -102,6 +106,12 @@ impl ScreenRecorder {
         std::thread::sleep(timeout);
         let image = capture_rect(self.points, self.size, None).ok()?;
         crate::imaging::crop_opaque(&image, self.crop).ok()
+    }
+
+    /// 等到 `deadline` 再抓一帧（GIF 用，和 `next` 一样每拍抓一次）。
+    pub fn latest(&mut self, deadline: std::time::Instant) -> Option<RgbaImage> {
+        let wait = deadline.saturating_duration_since(std::time::Instant::now());
+        self.next(wait.max(std::time::Duration::from_millis(1)))
     }
 }
 

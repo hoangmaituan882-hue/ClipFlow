@@ -47,10 +47,12 @@ export function WeatherGlyph({
       const sunFill = isMono ? 'currentColor' : '#ffd400';
       return (
         <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={style}>
-          <circle cx="12" cy="12" r="5.1" fill={sunFill} />
-          {SUN_DOTS.map(([cx, cy], idx) => (
-            <circle key={idx} cx={cx} cy={cy} r="1.28" fill={sunFill} />
-          ))}
+          <circle className="isl-liv-sun-core" cx="12" cy="12" r="5.1" fill={sunFill} />
+          <g className="isl-liv-sun-rays">
+            {SUN_DOTS.map(([cx, cy], idx) => (
+              <circle key={idx} cx={cx} cy={cy} r="1.28" fill={sunFill} />
+            ))}
+          </g>
         </svg>
       );
     }
@@ -62,7 +64,7 @@ export function WeatherGlyph({
           d="M19.3 14.7A7.5 7.5 0 0 1 9.3 4.7a7.5 7.5 0 1 0 10 10Z"
           fill={moonFill}
         />
-        <circle cx="17.8" cy="6.1" r="1.25" fill={starFill} />
+        <circle className="isl-liv-star" cx="17.8" cy="6.1" r="1.25" fill={starFill} />
       </svg>
     );
   }
@@ -73,17 +75,18 @@ export function WeatherGlyph({
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={style}>
         {isDay ? (
-          <>
+          <g className="isl-liv-mini-sun">
             <circle cx="7.8" cy="7.6" r="3.1" fill={sunFill} />
             {MINI_SUN_DOTS.map(([cx, cy], idx) => (
               <circle key={idx} cx={cx} cy={cy} r="1.05" fill={sunFill} />
             ))}
-          </>
+          </g>
         ) : (
           <path d="M10.4 10.6a4 4 0 0 1-4.8-4.8 4.2 4.2 0 1 0 4.8 4.8Z" fill={isMono ? 'currentColor' : '#b8ceff'} />
         )}
         {/* 饱满圆润几何云朵（在单色模式下叠加极细底色描边让太阳剪影清晰分离） */}
         <path
+          className="isl-liv-cloud"
           d="M8.4 20.2h10.1a4 4 0 0 0 .42-7.98A5.4 5.4 0 0 0 8.5 11.1a4.1 4.1 0 0 0-.1 9.1Z"
           fill={cloudFill}
           stroke={isMono ? 'var(--w-bg, transparent)' : 'none'}
@@ -99,6 +102,7 @@ export function WeatherGlyph({
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={style}>
         <path
+          className="isl-liv-cloud"
           d="M6.4 18.8h11.3a4.3 4.3 0 0 0 .45-8.58 5.9 5.9 0 0 0-11.3-1.26A4.4 4.4 0 0 0 6.4 18.8Z"
           fill={cloudFill}
         />
@@ -111,13 +115,14 @@ export function WeatherGlyph({
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={style}>
         <path
+          className="isl-liv-cloud"
           d="M6.6 13.8h10.8a3.4 3.4 0 0 0 .32-6.78 4.8 4.8 0 0 0-9.15-.98A3.5 3.5 0 0 0 6.6 13.8Z"
           fill={tint}
           fillOpacity={isMono ? 0.92 : 0.85}
         />
         <g stroke={tint} strokeWidth="2" strokeLinecap="round" strokeOpacity={isMono ? 0.78 : 0.88}>
-          <line x1="4.5" y1="17" x2="19.5" y2="17" />
-          <line x1="6.8" y1="20.4" x2="17.2" y2="20.4" />
+          <line className="isl-liv-mist-1" x1="4.5" y1="17" x2="19.5" y2="17" />
+          <line className="isl-liv-mist-2" x1="6.8" y1="20.4" x2="17.2" y2="20.4" />
         </g>
       </svg>
     );
@@ -129,13 +134,14 @@ export function WeatherGlyph({
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={style}>
         <path
+          className="isl-liv-cloud"
           d="M6.6 15.2h10.9a3.85 3.85 0 0 0 .35-7.68 5.3 5.3 0 0 0-10.1-1.14A3.9 3.9 0 0 0 6.6 15.2Z"
           fill={cloudFill}
         />
         <g stroke={dropColor} strokeWidth="1.8" strokeLinecap="round">
-          <line x1="9.2" y1="17.5" x2="8.1" y2="20.6" />
-          <line x1="13.2" y1="17.5" x2="12.1" y2="20.8" />
-          {cat !== 'drizzle' && <line x1="16.8" y1="17.5" x2="15.7" y2="20.4" />}
+          <line className="isl-liv-drop-1" x1="9.2" y1="17.5" x2="8.1" y2="20.6" />
+          <line className="isl-liv-drop-2" x1="13.2" y1="17.5" x2="12.1" y2="20.8" />
+          {cat !== 'drizzle' && <line className="isl-liv-drop-3" x1="16.8" y1="17.5" x2="15.7" y2="20.4" />}
         </g>
       </svg>
     );
@@ -147,12 +153,13 @@ export function WeatherGlyph({
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={style}>
         <path
+          className="isl-liv-cloud"
           d="M6.6 15h10.9a3.8 3.8 0 0 0 .35-7.58 5.2 5.2 0 0 0-10-1.12A3.85 3.85 0 0 0 6.6 15Z"
           fill={cloudFill}
         />
-        <line x1="9" y1="17.3" x2="8" y2="20.4" stroke={accent} strokeWidth="1.8" strokeLinecap="round" />
-        <circle cx="13.2" cy="19.1" r="1.45" fill={isMono ? 'currentColor' : '#e0f2fe'} />
-        <line x1="16.9" y1="17.3" x2="15.9" y2="20.4" stroke={accent} strokeWidth="1.8" strokeLinecap="round" />
+        <line className="isl-liv-drop-1" x1="9" y1="17.3" x2="8" y2="20.4" stroke={accent} strokeWidth="1.8" strokeLinecap="round" />
+        <circle className="isl-liv-flake-2" cx="13.2" cy="19.1" r="1.45" fill={isMono ? 'currentColor' : '#e0f2fe'} />
+        <line className="isl-liv-drop-3" x1="16.9" y1="17.3" x2="15.9" y2="20.4" stroke={accent} strokeWidth="1.8" strokeLinecap="round" />
       </svg>
     );
   }
@@ -163,12 +170,13 @@ export function WeatherGlyph({
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={style}>
         <path
+          className="isl-liv-cloud"
           d="M6.6 15h10.9a3.8 3.8 0 0 0 .35-7.58 5.2 5.2 0 0 0-10-1.12A3.85 3.85 0 0 0 6.6 15Z"
           fill={cloudFill}
         />
-        <circle cx="8.4" cy="18.4" r="1.4" fill={flake} />
-        <circle cx="12.4" cy="20.1" r="1.4" fill={flake} />
-        <circle cx="16.4" cy="18.4" r="1.4" fill={flake} />
+        <circle className="isl-liv-flake-1" cx="8.4" cy="18.4" r="1.4" fill={flake} />
+        <circle className="isl-liv-flake-2" cx="12.4" cy="20.1" r="1.4" fill={flake} />
+        <circle className="isl-liv-flake-3" cx="16.4" cy="18.4" r="1.4" fill={flake} />
       </svg>
     );
   }
@@ -179,10 +187,11 @@ export function WeatherGlyph({
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={style}>
       <path
+        className="isl-liv-cloud"
         d="M6.6 14.6h10.9a3.7 3.7 0 0 0 .35-7.38 5.1 5.1 0 0 0-9.8-1.1A3.75 3.75 0 0 0 6.6 14.6Z"
         fill={cloudFill}
       />
-      <path d="M13 14.2 9.6 18.6h2.6l-1 3.6 4.4-5h-2.6l.9-3Z" fill={boltFill} />
+      <path className="isl-liv-bolt" d="M13 14.2 9.6 18.6h2.6l-1 3.6 4.4-5h-2.6l.9-3Z" fill={boltFill} />
     </svg>
   );
 }

@@ -447,10 +447,11 @@ pub async fn translate(app: &AppHandle, req: TranslateRequest) -> AppResult<Tran
     let detected = from
         .clone()
         .unwrap_or_else(|| detect::detect(&text).to_string());
+    let default_target = settings.effective_default_target();
     let to = req
         .to
         .filter(|t| t != "auto")
-        .or_else(|| Some(settings.target_language.clone()).filter(|t| t != "auto"))
+        .or_else(|| (default_target != "auto").then(|| default_target.to_string()))
         .unwrap_or_else(|| detect::default_target(&detected).to_string());
 
     let order: Vec<String> = match req.provider.filter(|p| p != "auto") {

@@ -232,7 +232,9 @@ export function Select<T extends string>({
   style,
   ariaLabel,
   placeholder,
+  title,
   onTriggerClick,
+  onTriggerContextMenu,
 }: {
   value: T;
   options: { value: T; label: string; disabled?: boolean }[];
@@ -244,7 +246,9 @@ export function Select<T extends string>({
   style?: CSSProperties;
   ariaLabel?: string;
   placeholder?: string;
+  title?: string;
   onTriggerClick?: MouseEventHandler<HTMLButtonElement>;
+  onTriggerContextMenu?: MouseEventHandler<HTMLButtonElement>;
 }) {
   const encode = (v: string) => (v === '' ? SELECT_EMPTY_SENTINEL : v);
   const decode = (v: string) => (v === SELECT_EMPTY_SENTINEL ? '' : v);
@@ -262,7 +266,9 @@ export function Select<T extends string>({
         className={clsx('cn-select-trigger', size !== 'md' && `cn-select-trigger--${size}`, className)}
         style={triggerStyle}
         aria-label={ariaLabel}
+        title={title}
         onClick={onTriggerClick}
+        onContextMenu={onTriggerContextMenu}
       >
         <RadixSelect.Value placeholder={placeholder} />
         <RadixSelect.Icon className="cn-select-icon">

@@ -88,6 +88,7 @@ pub fn start_rest_break(app: &AppHandle, minutes: u32) -> i64 {
         p
     };
     let _ = app.emit_to(crate::island::WINDOW, events::SCREEN_RECORD_ISLAND, &payload);
+    crate::screen_record::reminders::pause_for_rest(app, minutes);
     until
 }
 
@@ -330,7 +331,8 @@ pub fn observe_and_maybe_emit(app: &AppHandle, obs: &SceneObservation<'_>) {
             obs.drift_nudge_ms,
         );
 
-        let trigger_banner = drift_level == 3 && !st.drift_banner_sent_for_span;
+        let dnd_blocked = crate::screen_record::reminders::current_dnd_status(app).active;
+        let trigger_banner = drift_level == 3 && !st.drift_banner_sent_for_span && !dnd_blocked;
         if trigger_banner {
             st.drift_banner_sent_for_span = true;
         }

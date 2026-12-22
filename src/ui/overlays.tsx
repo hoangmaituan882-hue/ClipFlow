@@ -1,55 +1,16 @@
-// 浮层类组件：Tooltip / 菜单 / 对话框 / 窗口内 toast。
+// 浮层类组件：右键菜单 / 下拉菜单，以及对轻量化 Tooltip / Dialog / Toast 宿主的兼容再导出。
 
 import * as RadixContext from '@radix-ui/react-context-menu';
-import * as RadixDialog from '@radix-ui/react-dialog';
 import * as RadixDropdown from '@radix-ui/react-dropdown-menu';
-import * as RadixTooltip from '@radix-ui/react-tooltip';
 import clsx from 'clsx';
-import { Check, CheckCircle2, Info, XCircle, type LucideIcon } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { useTranslation } from 'react-i18next';
-import { create } from 'zustand';
+import { Check, type LucideIcon } from 'lucide-react';
+import type { ReactNode } from 'react';
 
-import { captureFlipRects, getCurveForKind, playFlipRects, useMotionStore, useRecedeBackdrop } from '@/lib/motion';
 import { shortcutLabel } from '@/lib/platform';
-import { toastStay } from '@/lib/toast';
-import { renderChineseBreaks, zhHeadingProps } from '@/lib/typography';
 
-import { Button, Icon, TextField } from './controls';
+import { Icon } from './controls';
 
-// ───────────────────────── Tooltip ─────────────────────────
-
-export function TooltipProvider({ children }: { children: ReactNode }) {
-  return (
-    <RadixTooltip.Provider delayDuration={400} skipDelayDuration={200}>
-      {children}
-    </RadixTooltip.Provider>
-  );
-}
-
-export function Tooltip({
-  content,
-  shortcut,
-  side = 'bottom',
-  children,
-}: {
-  content: ReactNode;
-  shortcut?: string;
-  side?: 'top' | 'bottom' | 'left' | 'right';
-  children: ReactNode;
-}) {
-  return (
-    <RadixTooltip.Root>
-      <RadixTooltip.Trigger asChild>{children}</RadixTooltip.Trigger>
-      <RadixTooltip.Portal>
-        <RadixTooltip.Content className="cn-tooltip" side={side} sideOffset={6} collisionPadding={8}>
-          {content}
-          {shortcut && <span className="cn-tooltip__kbd">{shortcutLabel(shortcut)}</span>}
-        </RadixTooltip.Content>
-      </RadixTooltip.Portal>
-    </RadixTooltip.Root>
-  );
-}
+export { confirmDialog, DialogHost, notify, promptDialog, Toaster, Tooltip, TooltipProvider } from './host';
 
 // ───────────────────────── 菜单 ─────────────────────────
 
@@ -171,168 +132,5 @@ export function DropdownMenu({
         </RadixDropdown.Content>
       </RadixDropdown.Portal>
     </RadixDropdown.Root>
-  );
-}
-
-// ───────────────────────── 对话框 ─────────────────────────
-
-interface DialogRequest {
-  kind: 'confirm' | 'prompt';
-  title: string;
-  body?: string;
-  confirmLabel?: string;
-  danger?: boolean;
-  initial?: string;
-  placeholder?: string;
-  resolve: (value: string | boolean | null) => void;
-}
-
-const useDialogStore = create<{ request: DialogRequest | null }>(() => ({ request: null }));
-
-export function confirmDialog(opts: { title: string; body?: string; confirmLabel?: string; danger?: boolean }): Promise<boolean> {
-  return new Promise((resolve) => {
-    useDialogStore.setState({
-      request: { kind: 'confirm', ...opts, resolve: (v) => resolve(v === true) },
-    });
-  });
-}
-
-export function promptDialog(opts: { title: string; initial?: string; placeholder?: string; confirmLabel?: string }): Promise<string | null> {
-  return new Promise((resolve) => {
-    useDialogStore.setState({
-      request: { kind: 'prompt', ...opts, resolve: (v) => resolve(typeof v === 'string' ? v : null) },
-    });
-  });
-}
-
-export function DialogHost() {
-  const { t } = useTranslation();
-  const request = useDialogStore((s) => s.request);
-  const [text, setText] = useState('');
-  const inputRef = useRef<HTMLInputElement>(null);
-  const lastReqRef = useRef<DialogRequest | null>(null);
-  if (request) lastReqRef.current = request;
-  const shown = request ?? lastReqRef.current;
-
-  useRecedeBackdrop(!!request);
-
-  useEffect(() => {
-    if (request?.kind === 'prompt') setText(request.initial ?? '');
-  }, [request]);
-
-  const close = (value: string | boolean | null) => {
-    request?.resolve(value);
-    useDialogStore.setState({ request: null });
-  };
-
-  return (
-    <RadixDialog.Root open={!!request} onOpenChange={(open) => !open && close(null)}>
-      <RadixDialog.Portal>
-        <RadixDialog.Overlay className="cn-dialog-overlay" />
-        <RadixDialog.Content
-          className="cn-dialog"
-          onOpenAutoFocus={(e) => {
-            if (request?.kind === 'prompt') {
-              e.preventDefault();
-              setTimeout(() => inputRef.current?.select(), 0);
-            }
-          }}
-        >
-          <div className="cn-dialog__inner">
-            <RadixDialog.Title className="cn-dialog__title" {...zhHeadingProps(shown?.title)}>
-              {renderChineseBreaks(shown?.title)}
-            </RadixDialog.Title>
-            {shown?.body && <RadixDialog.Description className="cn-dialog__body">{shown.body}</RadixDialog.Description>}
-            {shown?.kind === 'prompt' && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  close(text);
-                }}
-                style={{ marginBottom: 'var(--cn-space-5)' }}
-              >
-                <TextField ref={inputRef} value={text} placeholder={shown.placeholder} onChange={(e) => setText(e.target.value)} />
-              </form>
-            )}
-            <div className="cn-dialog__actions">
-              <Button onClick={() => close(null)}>{t('common.cancel')}</Button>
-              <Button
-                variant={shown?.danger ? 'danger' : 'primary'}
-                onClick={() => close(shown?.kind === 'prompt' ? text : true)}
-              >
-                {shown?.confirmLabel ?? t('common.ok')}
-              </Button>
-            </div>
-          </div>
-        </RadixDialog.Content>
-      </RadixDialog.Portal>
-    </RadixDialog.Root>
-  );
-}
-
-// ───────────────────────── 窗口内 toast ─────────────────────────
-
-interface ToastItem {
-  id: number;
-  kind: 'success' | 'error' | 'info';
-  message: string;
-  leaving?: boolean;
-}
-
-const useToastStore = create<{ toasts: ToastItem[] }>(() => ({ toasts: [] }));
-let toastSeq = 0;
-
-function push(kind: ToastItem['kind'], message: string) {
-  const id = ++toastSeq;
-  useToastStore.setState((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, message }] }));
-  const stay = toastStay(kind, message);
-  setTimeout(() => {
-    useToastStore.setState((s) => ({ toasts: s.toasts.map((t) => (t.id === id ? { ...t, leaving: true } : t)) }));
-    const { config, playbackRate } = useMotionStore.getState();
-    const exitMs = Math.max(120, Math.round((150 * config.toastSpeed) / playbackRate));
-    setTimeout(() => useToastStore.setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), exitMs + 20);
-  }, stay);
-}
-
-export const notify = {
-  success: (m: string) => push('success', m),
-  error: (m: unknown) => push('error', m instanceof Error ? m.message : String(m)),
-  info: (m: string) => push('info', m),
-};
-
-const toastIcons = { success: CheckCircle2, error: XCircle, info: Info };
-
-export function Toaster() {
-  const toasts = useToastStore((s) => s.toasts);
-  const listRef = useRef<HTMLDivElement>(null);
-  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
-
-  useLayoutEffect(() => {
-    const container = listRef.current;
-    if (prevRectsRef.current.size > 0 && container) {
-      const { config, playbackRate } = useMotionStore.getState();
-      const curve = getCurveForKind('toast', config, playbackRate);
-      playFlipRects(container, prevRectsRef.current, {
-        duration: curve.durationMs,
-        easing: curve.css,
-      });
-    }
-    prevRectsRef.current = captureFlipRects(container);
-  }, [toasts]);
-
-  return (
-    <div ref={listRef} className="cn-toaster" aria-live="polite">
-      {toasts.map((t) => (
-        <div
-          key={t.id}
-          data-flip-key={String(t.id)}
-          className={clsx('cn-toast cn-glass', `cn-toast--${t.kind}`)}
-          data-leaving={t.leaving || undefined}
-        >
-          <Icon icon={toastIcons[t.kind]} size={16} />
-          <span>{t.message}</span>
-        </div>
-      ))}
-    </div>
   );
 }

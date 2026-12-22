@@ -18,7 +18,7 @@ import type { AnnotationEngine } from '@/views/annotate/engine';
 import type { Tool } from '@/views/annotate/model';
 import { useEngineVersion } from '@/views/annotate/TextEditor';
 import { TOOL_ICONS } from '@/views/annotate/Toolbar';
-import { Tooltip } from '@/ui/overlays';
+import { Tooltip } from '@/ui/host';
 
 import type { Rect } from './geometry';
 import { set, useOverlay } from './store';

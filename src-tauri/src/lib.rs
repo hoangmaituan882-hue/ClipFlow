@@ -41,6 +41,7 @@ mod ocr;
 mod otp;
 mod paths;
 mod pin;
+mod plugins;
 mod popmenu;
 mod record_edit;
 mod record_fx;
@@ -55,6 +56,7 @@ mod tray;
 mod update;
 mod watchdog;
 mod web_watch;
+mod webview_env;
 mod wm;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -246,6 +248,7 @@ pub fn run() {
             screen_record::thumbs::SCHEME,
             screen_record::thumbs::handle,
         )
+        .register_asynchronous_uri_scheme_protocol(notes::fonts::SCHEME, notes::fonts::handle)
         .setup(setup)
         .on_window_event(on_window_event);
     // macOS 内存紧张时会结束后台窗口的网页进程（常驻托盘挂久了最容易碰上）。Tauri 默认会重新加载，
@@ -258,6 +261,7 @@ pub fn run() {
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 if let Some(window) = webview.get_webview_window(webview.label()) {
+                    webview_env::remember(&window);
                     platform::unlock_frame_rate(&window);
                     // 截图遮罩藏着时也要先画好下一次截图的画面，不能停；它藏起来时缩成 1×1 省内存
                     if !window.label().starts_with(capture::overlay::LABEL_PREFIX) {
@@ -469,6 +473,7 @@ pub fn run() {
             commands::system::speak_voices,
             commands::system::mcp_status,
             commands::system::mcp_regenerate_token,
+            commands::system::mcp_self_test,
             commands::system::system_memory_snapshot,
             commands::system::system_reclaim_memory,
             commands::system::window_set_bounds,
@@ -652,6 +657,7 @@ pub fn run() {
             commands::screen_record::screen_record_ask_memory_stream,
             commands::screen_record::screen_record_ask_memory_cancel,
             commands::screen_record::screen_record_island_state,
+            commands::screen_record::screen_record_island_dashboard,
             commands::screen_record::screen_record_island_rest,
             commands::screen_record::screen_record_island_end_rest,
             commands::screen_record::screen_record_island_not_drift,
@@ -717,6 +723,26 @@ pub fn run() {
             commands::screen_record::screen_record_pulse_categories_save,
             commands::screen_record::screen_record_pulse_categories_reset,
             commands::screen_record::screen_record_pulse_categories_open_file,
+            commands::screen_record::screen_record_dnd_status,
+            commands::screen_record::screen_record_reminder_snooze,
+            commands::screen_record::screen_record_reminder_history,
+            commands::screen_record::screen_record_reminder_clear_history,
+            commands::screen_record::screen_record_reminder_preview,
+            commands::screen_record::screen_record_period_report,
+            commands::screen_record::screen_record_weekly_prompt_status,
+            commands::screen_record::screen_record_weekly_prompt_dismiss,
+            commands::screen_record::screen_record_save_report_png,
+            commands::screen_record::screen_record_copy_report_png,
+            commands::plugins::plugins_list,
+            commands::plugins::plugins_check_remote,
+            commands::plugins::plugins_download_install,
+            commands::plugins::plugins_pick_exe,
+            commands::plugins::plugins_import_local,
+            commands::plugins::plugins_link_local,
+            commands::plugins::plugins_launch,
+            commands::plugins::plugins_stop,
+            commands::plugins::plugins_open_folder,
+            commands::plugins::plugins_uninstall,
         ]);
 
     // 这是 windows_subsystem = "windows" 的 GUI 进程，没有控制台，panic 信息进虚空。
@@ -855,10 +881,12 @@ fn on_ready(app: &AppHandle) {
     otp::start(app);
     let ui = app.clone();
     std::thread::spawn(move || mcp::reconfigure(&ui));
+    plugins::start(app);
     update::start(app);
     platform::watch_system_events(on_system_event);
     watchdog::start(app, state(app).paths.logs());
     web_watch::start(app);
+    webview_env::init(app);
     #[cfg(debug_assertions)]
     watchdog::run_demo(app);
     std::thread::spawn(platform::warm_up_capture);
@@ -1013,6 +1041,9 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     }
     if let WindowEvent::Destroyed = event {
         lifecycle::forget(label);
+        if label == ai::WINDOW {
+            ai::clear_stored_images(window.app_handle());
+        }
         if label.starts_with(pin::LABEL_PREFIX) {
             pin::close(window.app_handle(), label);
         }
@@ -1034,6 +1065,7 @@ fn shutdown(app: &AppHandle) {
     }
     input_stats::shutdown(app);
     screen_record::shutdown();
+    plugins::shutdown(app);
     island::mixer::pause_watch();
     island::osd_suppress::stop();
     if let Some(st) = app.try_state::<AppState>() {

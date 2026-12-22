@@ -27,18 +27,21 @@ import { useTranslation } from 'react-i18next';
 import { useEvent, useWindowEvent } from '@/lib/events';
 import { screenRecord } from '@/lib/ipc';
 import { isMac, loadDataDir, shortcutLabel } from '@/lib/platform';
-import { useLiveInvalidation } from '@/lib/queries';
 import { useSettingsStore } from '@/lib/settings';
 import type {
+  ReportPeriodKind,
   SimpleMoment,
   SimpleMomentDetailPayload,
   SimpleSearchHit,
   SimpleThreadDetailPayload,
 } from '@/lib/types';
 import { type NativeItem, popupMenu } from '@/ui/nativeMenu';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 
 import { todayDayKey } from '../format';
+import { MondayWeeklyReportDialog } from '../report/MondayWeeklyReportDialog';
+import { lastWeekMondayKey } from '../report/reportFormat';
+import { ScreenTimeReportModal } from '../report/ScreenTimeReportModal';
 import { SimpleCanvasView } from './SimpleCanvasView';
 import { SimpleDayView } from './SimpleDayView';
 import { SimpleInspector, SimpleLightbox } from './SimpleInspector';
@@ -185,7 +188,6 @@ export default function SimpleScreenTimeWindow() {
   const isDark = useIsDarkTheme();
   const qc = useQueryClient();
   const updateSettings = useSettingsStore((s) => s.update);
-  useLiveInvalidation();
 
   const [section, setSection] = useState<SimpleSection>('day');
   const [dayKey, setDayKey] = useState<string>(() => todayDayKey());
@@ -198,6 +200,11 @@ export default function SimpleScreenTimeWindow() {
     snapshot?: SimpleMoment;
   } | null>(null);
   const [selectedFrameId, setSelectedFrameId] = useState<number | null>(null);
+  const [reportModal, setReportModal] = useState<{
+    open: boolean;
+    kind: ReportPeriodKind;
+    anchorDayKey: string | null;
+  }>({ open: false, kind: 'week', anchorDayKey: null });
   const [expandedFrameId, setExpandedFrameId] = useState<number | null>(null);
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -303,6 +310,10 @@ export default function SimpleScreenTimeWindow() {
 
   // 仅接收发往本窗口的 navigate 事件，避免劫持主窗口或完整模式的导航广播
   useWindowEvent('navigate', (target) => {
+    if (target === 'report') {
+      setReportModal({ open: true, kind: 'week', anchorDayKey: lastWeekMondayKey() });
+      return;
+    }
     if (target === 'day' || target === 'timeline' || target === 'canvas' || target === 'threads') {
       nextSegInstantRef.current = true;
       setSelectedMoment(null);
@@ -323,8 +334,9 @@ export default function SimpleScreenTimeWindow() {
     staleTime: 10_000,
   });
 
-  // 实时同步录制/暂停心跳（零额外 IPC）
+  // 实时同步录制/暂停心跳（窗口不可见时跳过，避免后台隐藏态持续触发全窗重渲染）
   useEvent('screen-record-tick', (tick) => {
+    if (document.hidden) return;
     qc.setQueryData(['sr-simple-live-tick'], tick);
   });
 
@@ -723,6 +735,10 @@ export default function SimpleScreenTimeWindow() {
         },
       },
       {
+        label: isZh ? '查看周报 / 月报…' : 'Weekly / Monthly Report…',
+        onSelect: () => setReportModal({ open: true, kind: 'week', anchorDayKey: null }),
+      },
+      {
         label: isZh ? '屏幕时间设置…' : 'Screen Time Settings…',
         onSelect: () => void screenRecord.openSettingsWindow().catch(notify.error),
       },
@@ -799,12 +815,17 @@ export default function SimpleScreenTimeWindow() {
     }
   }, [momentDetailQuery.error, momentDetailQuery.isError, optimisticDetail, selectedMoment]);
 
-  // 关闭 Inspector 时保留最后一份 detail，让 300ms 右滑收起过程不白屏闪烁
+  // 关闭 Inspector 时仅保留 340ms（覆盖 300ms 右滑收起动画）后释放详情对象，避免常驻大帧列表
   useEffect(() => {
     if (liveInspectorDetail) {
       setLastInspectorDetail(liveInspectorDetail);
+      return;
     }
-  }, [liveInspectorDetail]);
+    if (!showInspector) {
+      const id = window.setTimeout(() => setLastInspectorDetail(null), 340);
+      return () => window.clearTimeout(id);
+    }
+  }, [showInspector, liveInspectorDetail]);
 
   // 1:1 对齐 MainView.swift 快捷键（Ctrl+1..4 切页、Ctrl+[/] 切日、Ctrl+F 聚焦搜索、Space 放大、Esc 逐层退出）
   useEffect(() => {
@@ -882,6 +903,7 @@ export default function SimpleScreenTimeWindow() {
         return;
       }
       if (e.key === 'Escape') {
+        if (document.querySelector('[role="dialog"]')) return;
         if (pickingDay) {
           setPickingDay(false);
         } else if (expandedFrameId !== null) {
@@ -1335,6 +1357,17 @@ export default function SimpleScreenTimeWindow() {
           />
         )}
       </div>
+      <ScreenTimeReportModal
+        open={reportModal.open}
+        initialKind={reportModal.kind}
+        initialAnchorDayKey={reportModal.anchorDayKey}
+        onClose={() => setReportModal((cur) => ({ ...cur, open: false }))}
+      />
+      <MondayWeeklyReportDialog
+        onOpenReport={(weekMonday) =>
+          setReportModal({ open: true, kind: 'week', anchorDayKey: weekMonday })
+        }
+      />
     </div>
   );
 }

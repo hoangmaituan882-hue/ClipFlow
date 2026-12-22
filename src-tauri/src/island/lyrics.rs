@@ -51,6 +51,14 @@ fn cache_put(key: String, val: Option<LyricsData>) {
     map.insert(key, val);
 }
 
+/// 主动清空歌词内存缓存（禁用灵动岛或手动释放内存时调用）。
+pub fn clear_cache() {
+    if let Some(map) = CACHE.lock().as_mut() {
+        map.clear();
+        map.shrink_to_fit();
+    }
+}
+
 /// 解析标准 LRC 文本，支持 `[mm:ss.xx]`、`[mm:ss.xxx]` 与同行多时间戳。
 pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
     let mut out = Vec::new();

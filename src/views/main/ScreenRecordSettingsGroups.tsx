@@ -1,23 +1,28 @@
 // 「设置 → 屏幕时间」统一配置面板（Apple macOS Grouped Inset Settings，纯中文人话文案，无独立设置窗重复配置）。
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, Loader2, Pause, Play, Radar, RotateCcw, Sparkles } from 'lucide-react';
+import { BarChart3, Bell, ExternalLink, Loader2, Pause, Play, Radar, RotateCcw, Sparkles } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { useEvent } from '@/lib/events';
+import { broadcast, useEvent } from '@/lib/events';
 import { screenRecord } from '@/lib/ipc';
 import type {
   LocalOcrBackfillStatus,
   ProbeSlotStatus,
   PulseCollectConfig,
+  ReportPeriodKind,
   ScreenTimeUiMode,
   Settings,
   SrAiHealthReport,
 } from '@/lib/types';
 import { Button, Collapsible, Segmented, Select, Switch } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
+import { todayDayKey } from '@/views/screen-time/format';
+import { lastWeekMondayKey } from '@/views/screen-time/report/reportFormat';
+import { ScreenTimeReportModal } from '@/views/screen-time/report/ScreenTimeReportModal';
 
+import { DEFAULT_SR_NOTIFICATIONS, requestIslandNotificationsTab } from './IslandNotificationsPane';
 import { Group, Row } from './settingsParts';
 
 type QualityTier = 'compact' | 'high' | 'lossless';
@@ -124,6 +129,11 @@ export function ScreenRecordSettingsGroups({
   });
   const [liveLocalOcr, setLiveLocalOcr] = useState<LocalOcrBackfillStatus | null>(null);
   const [ocrActionBusy, setOcrActionBusy] = useState(false);
+  const [reportModal, setReportModal] = useState<{
+    open: boolean;
+    kind: ReportPeriodKind;
+    anchorDayKey: string | null;
+  }>({ open: false, kind: 'week', anchorDayKey: null });
   const ocrEventSeqRef = useRef<number>(0);
   const localOcr = liveLocalOcr ?? localOcrQuery.data ?? null;
 
@@ -299,6 +309,56 @@ export function ScreenRecordSettingsGroups({
               </Button>
             )}
           </div>
+        </Row>
+
+        <Row
+          title={isZh ? '周报与月报' : 'Weekly & Monthly Reports'}
+          desc={
+            isZh
+              ? '查看每周 / 每月屏幕时间与键鼠印记，支持隐藏应用名导出高清长图或卡片 PNG（简洁模式统一在此查看）'
+              : 'Review weekly/monthly highlights with privacy-safe PNG export (Simple Mode reports live here)'
+          }
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <Button
+              size="sm"
+              icon={BarChart3}
+              onClick={() =>
+                setReportModal({ open: true, kind: 'week', anchorDayKey: lastWeekMondayKey() })
+              }
+            >
+              {isZh ? '上周周报' : 'Last Week'}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setReportModal({ open: true, kind: 'week', anchorDayKey: todayDayKey() })}
+            >
+              {isZh ? '本周周报' : 'This Week'}
+            </Button>
+          </div>
+        </Row>
+
+        <Row
+          title={isZh ? '每周一自动提示查看上周周报' : 'Monday Weekly Report Prompt'}
+          desc={
+            isZh
+              ? '每周一首次打开屏幕时间（完整或简洁模式）时自动弹窗提示回顾上周周报'
+              : 'Automatically prompts on Mondays to review last week’s report when opening Screen Time'
+          }
+        >
+          <Switch
+            checked={sr?.notifications?.weeklyReportPrompt ?? true}
+            onChange={(v) =>
+              set((d) => {
+                if (!d.screenRecord.notifications) {
+                  d.screenRecord.notifications = { ...DEFAULT_SR_NOTIFICATIONS, appLimits: [] };
+                }
+                d.screenRecord.notifications.weeklyReportPrompt = v;
+              })
+            }
+            label={isZh ? '每周一自动提示查看上周周报' : 'Monday Weekly Report Prompt'}
+          />
         </Row>
 
         <Row
@@ -561,6 +621,26 @@ export function ScreenRecordSettingsGroups({
             ]}
             onChange={(v) => set((d) => void (d.screenRecord.dailyFocusGoalMins = Number(v)))}
           />
+        </Row>
+
+        <Row
+          title={isZh ? '健康提醒与全屏免打扰' : 'Health Reminders & Fullscreen DND'}
+          desc={
+            isZh
+              ? '久坐、护眼 20-20-20、深夜提醒、应用每日额度与全屏自动推迟统一在灵动岛工作台实时预览和配置'
+              : 'Configure sedentary, eye-care, late-night, app limits, and fullscreen DND with live preview in Island Studio'
+          }
+        >
+          <Button
+            size="sm"
+            icon={Bell}
+            onClick={() => {
+              requestIslandNotificationsTab();
+              void broadcast('navigate', 'island');
+            }}
+          >
+            {isZh ? '前往配置与预览' : 'Open Studio'}
+          </Button>
         </Row>
 
         <Row
@@ -855,6 +935,13 @@ export function ScreenRecordSettingsGroups({
           ))}
         </Collapsible>
       </Group>
+
+      <ScreenTimeReportModal
+        open={reportModal.open}
+        initialKind={reportModal.kind}
+        initialAnchorDayKey={reportModal.anchorDayKey}
+        onClose={() => setReportModal((cur) => ({ ...cur, open: false }))}
+      />
     </>
   );
 }

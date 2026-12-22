@@ -1,10 +1,12 @@
-//! `DATO OCR --mcp`：给只会起子进程的 MCP 客户端（Claude Desktop 之类）用的命令行桥接。
+//! `ClipFlow --mcp`（旧称 `DATO OCR --mcp`）：给只会起子进程的 MCP 客户端（Claude Desktop、Codex 等）用的命令行桥接。
 //!
-//! 一行一条 JSON-RPC 从标准输入读进来，转给正在运行的 DATO OCR 里的 MCP 服务，回复写到标准输出。
-//! 端口和令牌每次都从数据目录的 `mcp.json` 现读（DATO OCR 重启、换了令牌也不用改客户端配置）。
-//! 不启动界面；DATO OCR 没开或者没打开 MCP 时，对请求回一个说明原因的错误（英文：看的是 AI 客户端，它会转述）。
+//! 一行一条 JSON-RPC 从标准输入读进来，转给正在运行的 ClipFlow 里的 MCP 服务，回复写到标准输出。
+//! 端口和令牌每次都从数据目录的 `mcp.json` 现读（应用重启、换了令牌也不用改客户端配置）。
+//! 不启动界面；应用没开或没开启 MCP 时，对带 `id` 的请求返回清晰英文错误。
 
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -15,12 +17,43 @@ struct Target {
     token: String,
 }
 
+fn discovery_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(root) = AppPaths::guess_root() {
+        out.push(root.join("mcp.json"));
+    }
+    // 兜底：若用户尚未完成旧目录迁移（非绿色版/非测试目录），顺带检查旧品牌目录
+    if std::env::var_os("CHENOCR_TEST_DATA_DIR").is_none() && crate::paths::portable_dir().is_none()
+    {
+        if let Some(base) = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join("Library/Application Support"))
+            })
+        {
+            for legacy in ["DATO OCR", "DATO COR", "CHENOCR"] {
+                let p = base.join(legacy).join("mcp.json");
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn target() -> Result<Target, String> {
-    let file = AppPaths::guess_root()
-        .ok_or("cannot find the DATO OCR data folder")?
-        .join("mcp.json");
+    let candidates = discovery_candidates();
+    let file = candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            "ClipFlow (DATO OCR) is not running, or Settings → AI Tools (MCP) → \"Allow AI tools to connect\" is off"
+                .to_string()
+        })?;
     let raw = std::fs::read_to_string(&file).map_err(|_| {
-        "DATO OCR is not running, or Settings → AI Tools → \"Allow AI tools to connect\" is off"
+        "ClipFlow (DATO OCR) is not running, or Settings → AI Tools (MCP) → \"Allow AI tools to connect\" is off"
             .to_string()
     })?;
     let v: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
@@ -41,6 +74,7 @@ fn error_reply(id: Value, message: &str) -> Value {
 pub fn run() {
     let client = reqwest::Client::builder()
         .no_proxy()
+        .timeout(Duration::from_secs(60))
         .build()
         .unwrap_or_default();
     let stdin = std::io::stdin();
@@ -73,20 +107,26 @@ pub fn run() {
                         Some(body).filter(|b| !b.trim().is_empty())
                     }
                     Ok((status, body)) => id.map(|id| {
-                        error_reply(id, &format!("DATO OCR rejected the request ({status}): {body}"))
-                            .to_string()
+                        error_reply(
+                            id,
+                            &format!("ClipFlow rejected the request ({status}): {body}"),
+                        )
+                        .to_string()
                     }),
-                    Err(_) => id.map(|id| {
-                        error_reply(id, "cannot reach DATO OCR; make sure it is running and AI tools are allowed in its settings")
-                            .to_string()
+                    Err(err) => id.map(|id| {
+                        error_reply(
+                            id,
+                            &format!("cannot reach ClipFlow ({err}); make sure it is running and AI tools are enabled in Settings → AI Tools (MCP)"),
+                        )
+                        .to_string()
                     }),
                 }
             }
             Err(msg) => id.map(|id| error_reply(id, &msg).to_string()),
         };
         if let Some(reply) = reply {
-            // 一条消息一行（stdio 传输的规矩：消息里不能有换行）
-            let one_line = reply.replace('\n', " ");
+            // stdio 传输规范：每条 JSON-RPC 消息独占一行，不可夹杂裸 CR/LF
+            let one_line = reply.replace(['\r', '\n'], " ");
             if writeln!(stdout, "{one_line}")
                 .and_then(|_| stdout.flush())
                 .is_err()

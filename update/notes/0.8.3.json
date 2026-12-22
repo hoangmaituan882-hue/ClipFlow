@@ -1,0 +1,36 @@
+{
+  "added": [
+    "新增「插件商店（GitHub 伴侣插件体系）」：支持直接通过 GitHub Releases 按需下载、校验 SHA-256 并安装/更新独立轻量伴侣程序，商店内清晰展示版本、实测/参考内存、技术栈与介绍，首款上架纯 Go Native GPU 系统监视器 ftop-win 并支持侧边栏一键唤起",
+    "灵动岛新增屏幕时间面板（日/周/月视图）、统一缺口常态循环与悬停态跟随、健康提醒横幅（全屏游戏/演示免打扰自动推迟）、微动活图标与开发者实验室（13 态实时画廊）",
+    "新增屏幕时间周报/月报长图分享 PNG 导出（支持逻辑日起点与同比昨日同一时刻），以及待办便签纸卡模式与展开动效",
+    "翻译目标新增右键切换中/英/日快速胶囊（支持无感拖拽排序并记住默认语言），图片编辑新增环形曲线箭头与文字轮廓"
+  ],
+  "improved": [
+    "深度内存与架构优化：拆出独立 Rust Cargo Workspace（clipflow-core）、WebView2 闲置与关窗内存回收、字体改为按需 appfont 协议加载，显著降低常驻内存与编译耗时",
+    "打磨灵动岛交互手感：优化步入「问 AI」的两段式柔和脱扣过渡、修复屏幕时间面板快速滑步时数字上溯与周视图均值胶囊排版",
+    "升级屏幕时间 AI 助手流式回复与图片搜索交互体验，完善本地 MCP 工具集，并补齐 GitHub Actions CI 自动化校验流程"
+  ],
+  "fixed": [
+    "修复进入录屏准备模式时下方工具栏无法点击与录制的问题（消除窗口穿透与区域上报竞态）",
+    "修复悬浮态灵动岛上下 1px 裁边、输入翻译下半部分被截断以及图片悬停预览抽搐的问题",
+    "修复便签纸卡模式下更多菜单被遮挡、图片无法显示及收起操作不便的问题，并同步合入上游若干稳定性修复"
+  ],
+  "en": {
+    "added": [
+      "Added GitHub Plugin Store for lightweight companion apps: download, SHA-256 verify, install, and update directly from GitHub Releases with version, live/estimated memory, tech stack, and sidebar quick-launch (launching with ftop-win pure Go Native GPU monitor)",
+      "Added Dynamic Island Screen Time dashboard (Day/Week/Month), unified collapsed slot cycling with aligned hover Peek cards, health reminders with fullscreen DND deferral, Living Micro-Icons, and an Island Developer Lab (13-state gallery)",
+      "Added Screen Time weekly/monthly PNG shareable report cards (with configurable logical day boundary and yesterday-same-time delta) plus pinned Todo Checklist paper-card notes",
+      "Added right-click Zh/En/Ja quick-target capsule switching with drag-to-reorder in Translate, and curved loop arrows & text outlines in Image Annotation"
+    ],
+    "improved": [
+      "Reduced resident memory and build latency via a Cargo Workspace split (clipflow-core), idle/closed-window WebView2 reclamation, and on-demand appfont: font loading",
+      "Refined Dynamic Island transitions including two-stage soft detach for Ask AI, smooth scrubbing without upward digit glitches in Screen Time, and crisp average badge layout",
+      "Upgraded Screen Time AI Assistant streaming replies and frame picker UX, expanded MCP tools, and added automated GitHub Actions CI workflows"
+    ],
+    "fixed": [
+      "Fixed lower RecordToolbar becoming unclickable in screen recording prep mode by eliminating click-through and region-sync races",
+      "Fixed 1px top/bottom clipping on floating Dynamic Island, bottom truncation in Input Translate, and hover preview jitter",
+      "Fixed clipped context menus and missing images in compact Note Card mode, along with upstream stability fixes"
+    ]
+  }
+}

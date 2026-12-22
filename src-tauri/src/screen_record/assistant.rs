@@ -393,14 +393,53 @@ fn build_grounded_context(
             frame.app_name,
             frame.subwindow_name
         ));
+        if let Some(dom) = frame.domain.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            ctx.push_str(&format!("所在网页域名：{dom}\n"));
+        }
         let ocr_clip: String = frame
             .ocr_text
             .trim()
             .chars()
-            .take(600)
+            .take(1200)
             .collect();
         if !ocr_clip.is_empty() {
             ctx.push_str(&format!("画面 OCR 节选：{ocr_clip}\n"));
+        } else {
+            ctx.push_str("提示：该帧画面尚未提取 OCR 文字，请优先结合应用/窗口标题及前后邻近画面作答。\n");
+            if let Ok(nearby) = repo::list_frames_in_range_capture_only(
+                conn,
+                frame.ts_ms.saturating_sub(120_000),
+                frame.ts_ms.saturating_add(120_000),
+                Some(frame.app_id),
+                4,
+            ) {
+                let mut added = 0usize;
+                for nf in nearby {
+                    if nf.id == frame.id || nf.ocr_text.trim().is_empty() {
+                        continue;
+                    }
+                    let n_ocr: String = nf
+                        .ocr_text
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(260)
+                        .collect();
+                    ctx.push_str(&format!(
+                        "邻近画面 [{}] {}: {}\n",
+                        fmt_hm(nf.ts_ms),
+                        nf.subwindow_name,
+                        n_ocr
+                    ));
+                    audit_app_ids.insert(nf.app_id);
+                    audit_frame_ids.insert(nf.id);
+                    added += 1;
+                    if added >= 2 {
+                        break;
+                    }
+                }
+            }
         }
         ctx.push('\n');
         audit_app_ids.insert(frame.app_id);

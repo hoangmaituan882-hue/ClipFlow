@@ -8,7 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { clipboard } from '@/lib/ipc';
 import type { ClipGroup } from '@/lib/types';
 import { popupMenu } from '@/ui/nativeMenu';
-import { confirmDialog, notify, promptDialog } from '@/ui/overlays';
+import { confirmDialog, notify, promptDialog } from '@/ui/host';
 
 /** 分组可选的颜色（苹果的系统色），新建时按顺序轮着给 */
 export const BOARD_COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'gray'] as const;

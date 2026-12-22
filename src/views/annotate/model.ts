@@ -23,11 +23,18 @@ export type MeasureUnit = 'px' | 'pt';
 
 /** 线型：实线 / 虚线 / 点线 */
 export type Dash = 'solid' | 'dashed' | 'dotted';
-/** 箭头样式：细（渐宽尾巴）、粗、无箭头的直线、两头都有箭头 */
-export type ArrowStyle = 'thin' | 'thick' | 'line' | 'double';
+/** 箭头样式：开口线型、空心三角、轮廓贴纸、渐宽细箭头、粗箭头、直线、双向箭头 */
+export type ArrowStyle = 'open' | 'hollow' | 'sticker' | 'thin' | 'thick' | 'line' | 'double';
+/** 箭头线条形态：常规（直线 / 拖拽弯曲）或环形（手绘感绕圈曲线） */
+export type ArrowLineShape = 'straight' | 'loop';
+/** 相对弦长的弯曲参数：t ∈ [0.15, 0.85] 为控制柄沿弦位置，d 为垂向偏移 / 弦长 */
+export interface ArrowCurve {
+  t: number;
+  d: number;
+}
 /** 序号的写法 */
 export type Numbering = 'arabic' | 'chinese' | 'letter' | 'roman';
-/** 文字样式：普通（细描边）、底色块、白色粗描边 */
+/** 文字样式：普通、轮廓描边、底色块 */
 export type TextStyle = 'plain' | 'fill' | 'outline';
 /** 荧光笔的形状：涂抹、矩形、聚光灯（压暗框外） */
 export type HighlightShape = 'brush' | 'rect' | 'spotlight' | 'magnifier';
@@ -35,7 +42,19 @@ export type HighlightShape = 'brush' | 'rect' | 'spotlight' | 'magnifier';
 export type Annotation =
   | { kind: 'rect'; id: string; rect: Rect; color: string; lineWidth: number; filled: boolean; fillOpacity?: number; dash?: Dash }
   | { kind: 'ellipse'; id: string; rect: Rect; color: string; lineWidth: number; filled: boolean; fillOpacity?: number; dash?: Dash }
-  | { kind: 'arrow'; id: string; from: Point; to: Point; color: string; lineWidth: number; style: ArrowStyle; dash?: Dash }
+  | {
+      kind: 'arrow';
+      id: string;
+      from: Point;
+      to: Point;
+      color: string;
+      lineWidth: number;
+      style: ArrowStyle;
+      dash?: Dash;
+      lineShape?: ArrowLineShape;
+      curve?: ArrowCurve;
+      outline?: boolean;
+    }
   | { kind: 'pen'; id: string; points: Point[]; color: string; lineWidth: number }
   /** 荧光笔涂抹：半透明的宽笔画 */
   | { kind: 'highlight'; id: string; points: Point[]; color: string; lineWidth: number }
@@ -57,7 +76,18 @@ export type Annotation =
   | { kind: 'mosaic'; id: string; points: Point[]; brushSize: number; mode: 'pixelate' | 'blur' }
   /** 矩形马赛克：框住一块整体打码 */
   | { kind: 'mosaicRect'; id: string; rect: Rect; cell: number; mode: 'pixelate' | 'blur' }
-  | { kind: 'text'; id: string; at: Point; content: string; color: string; fontSize: number; bold: boolean; style?: TextStyle }
+  | {
+      kind: 'text';
+      id: string;
+      at: Point;
+      content: string;
+      color: string;
+      fontSize: number;
+      bold: boolean;
+      style?: TextStyle;
+      /** 轮廓颜色：省略或 'auto' 时按文字颜色自动选高对比白/深色轮廓 */
+      outlineColor?: string;
+    }
   /**
    * 文字块：铺一层底色盖住原来的字，再在框里自动换行写新字。截图原位翻译用（`group: 'translation'`），
    * `hidden` 时不画也不导出（"看原文"）
@@ -68,12 +98,12 @@ export type Annotation =
 export interface ToolOptions {
   rect: { lineWidth: number; filled: boolean; fillOpacity: number; dash: Dash; color: string };
   ellipse: { lineWidth: number; filled: boolean; fillOpacity: number; dash: Dash; color: string };
-  arrow: { lineWidth: number; style: ArrowStyle; dash: Dash; color: string };
+  arrow: { lineWidth: number; style: ArrowStyle; dash: Dash; lineShape: ArrowLineShape; outline: boolean; color: string };
   pen: { lineWidth: number; color: string };
   highlight: { shape: HighlightShape; lineWidth: number; color: string; dim: number };
   counter: { size: number; numbering: Numbering; color: string };
   mosaic: { brushSize: number; mode: 'pixelate' | 'blur'; shape: 'brush' | 'rect' };
-  text: { fontSize: number; bold: boolean; style: TextStyle; color: string };
+  text: { fontSize: number; bold: boolean; style: TextStyle; outlineColor: string; color: string };
   measure: { shape: MeasureShape; lineWidth: number; unit: MeasureUnit; color: string };
   /** 水印：整张图平铺。enabled 关着就不画；每次截图开始时关掉 */
   watermark: { enabled: boolean; text: string; fontSize: number; opacity: number; angle: number; color: string };
@@ -100,7 +130,7 @@ export const BRUSH_SIZES = [12, 24, 40];
 /** 滚轮调画笔 / 马赛克粗细的范围（CSS 像素） */
 export const PEN_RANGE: [number, number] = [1, 40];
 export const BRUSH_RANGE: [number, number] = [6, 96];
-export const FONT_SIZES = [14, 18, 24];
+export const FONT_SIZES = [14, 18, 24, 34];
 /** 荧光笔涂抹的粗细 */
 export const HIGHLIGHT_WIDTHS = [10, 16, 24];
 /** 序号圆的直径 */
@@ -116,17 +146,30 @@ export function defaultToolOptions(): ToolOptions {
   return {
     rect: { lineWidth: 4, filled: false, fillOpacity: DEFAULT_FILL_OPACITY, dash: 'solid', color: '#FF3B30' },
     ellipse: { lineWidth: 4, filled: false, fillOpacity: DEFAULT_FILL_OPACITY, dash: 'solid', color: '#FF3B30' },
-    arrow: { lineWidth: 4, style: 'thin', dash: 'solid', color: '#FF3B30' },
+    arrow: { lineWidth: 4, style: 'open', dash: 'solid', lineShape: 'straight', outline: false, color: '#FF3B30' },
     pen: { lineWidth: 4, color: '#FF3B30' },
     highlight: { shape: 'brush', lineWidth: 16, color: '#FFE500', dim: 0.55 },
     counter: { size: 26, numbering: 'arabic', color: '#FF3B30' },
     mosaic: { brushSize: 24, mode: 'pixelate', shape: 'brush' },
-    text: { fontSize: 18, bold: false, style: 'plain', color: '#FF3B30' },
+    text: { fontSize: 18, bold: true, style: 'outline', outlineColor: 'auto', color: '#FF3B30' },
     measure: { shape: 'distance', lineWidth: 2, unit: 'px', color: '#FF3B30' },
     watermark: { enabled: false, text: 'DATO OCR {date}', fontSize: 18, opacity: 0.18, angle: -30, color: '#808080' },
     template: { selected: null },
     eraser: {},
   };
+}
+
+/** 计算轮廓描边的默认对比色：常规彩色和深色用干净的白轮廓（贴纸质感），极浅色（白色/浅黄）自动切深炭灰轮廓。 */
+export function resolveOutlineColor(fillColor: string, custom?: string): string {
+  if (custom && custom !== 'auto') return custom;
+  const m = /^#?([0-9a-f]{6})$/i.exec(fillColor.trim());
+  if (!m) return '#FFFFFF';
+  const hex = m[1]!;
+  const r = parseInt(hex.slice(0, 2), 16) / 255;
+  const g = parseInt(hex.slice(2, 4), 16) / 255;
+  const b = parseInt(hex.slice(4, 6), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 0.82 ? '#1C1C1E' : '#FFFFFF';
 }
 
 let seq = 0;

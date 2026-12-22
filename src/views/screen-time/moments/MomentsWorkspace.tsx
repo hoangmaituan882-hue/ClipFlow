@@ -627,7 +627,10 @@ export function MomentsWorkspace({
     const targetDay = progress.dayKey || st.dayKey;
     setLiveBatchByDay((prev) => ({ ...prev, [targetDay]: progress }));
     if (!progress.running) {
-      void qc.invalidateQueries({ queryKey: ['sr-dynamics-day', targetDay] });
+      void qc.invalidateQueries({
+        queryKey: ['sr-dynamics-day', targetDay],
+        refetchType: document.hidden ? 'none' : 'active',
+      });
     }
   });
 
@@ -635,7 +638,10 @@ export function MomentsWorkspace({
     if (scope && scope !== 'events' && scope !== 'sessions' && scope !== 'apps' && scope !== 'frames') {
       return;
     }
-    void qc.invalidateQueries({ queryKey: ['sr-dynamics-day', st.dayKey] });
+    void qc.invalidateQueries({
+      queryKey: ['sr-dynamics-day', st.dayKey],
+      refetchType: document.hidden ? 'none' : 'active',
+    });
   });
 
   // 切日期时清除选中抽屉与活跃小时（折叠态与批处理进度按 dayKey 独立隔离，P2-09）

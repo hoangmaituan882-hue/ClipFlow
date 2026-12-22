@@ -1,4 +1,5 @@
 import {
+  BarChart3,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -29,11 +30,13 @@ export function ScreenTimeToolbar({
   inAppDetail = false,
   onExpandSidebar,
   onOpenRecall,
+  onOpenReport,
 }: {
   forceShowSidebarBtn?: boolean;
   inAppDetail?: boolean;
   onExpandSidebar?: () => void;
   onOpenRecall?: (mode: 'search' | 'ask', instant?: boolean) => void;
+  onOpenReport?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const isZh = i18n.language.startsWith('zh');
@@ -253,6 +256,18 @@ export function ScreenTimeToolbar({
           >
             {st.privacyBlur ? <EyeOff size={15} strokeWidth={1.5} /> : <Eye size={15} strokeWidth={1.5} />}
           </button>
+
+          {onOpenReport && st.tab === 'overview' && (
+            <button
+              type="button"
+              className="st-pill-btn"
+              onClick={onOpenReport}
+              data-tip={isZh ? '查看周报 / 月报并导出高清分享长图' : 'View Weekly/Monthly Report & export PNG'}
+            >
+              <BarChart3 size={13} strokeWidth={1.7} style={{ color: '#f27a3e' }} />
+              <span className="st-toolbar__label-hide">{isZh ? '周报' : 'Report'}</span>
+            </button>
+          )}
 
           {onOpenRecall && (
             <button

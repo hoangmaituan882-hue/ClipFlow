@@ -4,6 +4,7 @@
 // 设置页仅保留极少低频开关（总开关、全屏自动隐藏、周一起始），日常调校全部在这里所见即所得完成。
 
 import './island-studio.css';
+import '@/views/island/living-icons.css';
 
 import { motion } from 'framer-motion';
 import {
@@ -17,6 +18,7 @@ import {
   ChevronRight,
   ClipboardCopy,
   ClipboardList,
+  Clock3,
   CloudRain,
   CloudSun,
   Hourglass,
@@ -44,17 +46,47 @@ import { broadcast } from '@/lib/events';
 import { island } from '@/lib/ipc';
 import { isMac } from '@/lib/platform';
 import { useSettings, useSettingsStore } from '@/lib/settings';
-import type { IslandSizeMode, IslandStyle, Settings, WeatherCardSize, WeatherSnapshot, WeatherUnit } from '@/lib/types';
+import type {
+  IslandCollapsedMode,
+  IslandSizeMode,
+  IslandStyle,
+  IslandTickerSlotId,
+  IslandTickerTimersPriority,
+  Settings,
+  WeatherCardSize,
+  WeatherSnapshot,
+  WeatherUnit,
+} from '@/lib/types';
 import { ZhHeading } from '@/lib/typography';
 import { Segmented, Switch } from '@/ui/controls';
 import { formatClock, ISLAND_WIDGETS, type IslandWidgetId } from '@/views/island/islandData';
+import {
+  ALL_TICKER_SLOTS,
+  DEFAULT_TICKER_ITEMS,
+  normalizeTickerItems,
+  type NotchTickerSlot,
+} from '@/views/island/islandTickerModel';
 import { toolbarClock, toolbarDate } from '@/views/island/toolbarLayout';
 import { WeatherGlyph } from '@/views/island/WeatherGlyph';
 import { formatTemp, formatTempFigure, weatherConditionLabel, weatherHeroTheme } from '@/views/island/weatherUtils';
 
+import { consumeIslandDeveloperTab, IslandDeveloperPane } from './IslandDeveloperPane';
+import { consumeIslandNotificationsTab, IslandNotificationsPane } from './IslandNotificationsPane';
 import { IslandWeatherCitiesControl } from './IslandWeatherSettings';
 
-type PreviewScene = 'compact' | 'lyric' | 'weather' | 'focus' | 'media' | 'alert';
+type PreviewScene = 'ticker' | 'compact' | 'lyric' | 'weather' | 'focus' | 'media' | 'alert';
+
+const TICKER_SLOT_META: Record<IslandTickerSlotId, { icon: typeof Timer; bg: string }> = {
+  timers: { icon: Timer, bg: '#7c84ff' },
+  clock: { icon: Clock3, bg: '#64748b' },
+  weather: { icon: CloudSun, bg: '#0a84ff' },
+  screentime: { icon: Hourglass, bg: '#14d4c8' },
+  media: { icon: Music2, bg: '#ff375f' },
+  calendar: { icon: CalendarCheck2, bg: '#30d158' },
+  system: { icon: Activity, bg: '#38bdf8' },
+  year: { icon: CalendarDays, bg: '#af52de' },
+  input: { icon: Keyboard, bg: '#ff375f' },
+};
 
 const WIDGET_META: Record<
   IslandWidgetId,
@@ -81,7 +113,31 @@ export function IslandStudioPage() {
   const settings = useSettings();
   const update = useSettingsStore((s) => s.update);
   const [previewScene, setScene] = useState<PreviewScene | null>(null);
+  const [studioTab, setStudioTab] = useState<'studio' | 'notifications' | 'developer'>(() =>
+    consumeIslandDeveloperTab()
+      ? 'developer'
+      : consumeIslandNotificationsTab()
+        ? 'notifications'
+        : 'studio',
+  );
   const [weatherSnap, setWeatherSnap] = useState<WeatherSnapshot | null>(null);
+
+  useEffect(() => {
+    const onOpenNotif = () => {
+      consumeIslandNotificationsTab();
+      setStudioTab('notifications');
+    };
+    const onOpenDev = () => {
+      consumeIslandDeveloperTab();
+      setStudioTab('developer');
+    };
+    window.addEventListener('clipflow:island-studio-notifications', onOpenNotif);
+    window.addEventListener('clipflow:island-studio-developer', onOpenDev);
+    return () => {
+      window.removeEventListener('clipflow:island-studio-notifications', onOpenNotif);
+      window.removeEventListener('clipflow:island-studio-developer', onOpenDev);
+    };
+  }, []);
 
   const set = (mutate: (draft: Settings) => void) => {
     void update(mutate).catch(() => undefined);
@@ -89,8 +145,25 @@ export function IslandStudioPage() {
 
   const cfg = settings?.island;
   const enabled = cfg?.enabled ?? true;
+  const developerMode = Boolean(cfg?.developerMode);
+  const livingIcons = Boolean(cfg?.livingIcons);
   const toolbar = !isMac && !!cfg?.toolbarEnabled;
-  const scene = previewScene ?? (toolbar ? 'compact' : 'weather');
+
+  useEffect(() => {
+    if (!developerMode && studioTab === 'developer') {
+      setStudioTab('studio');
+    }
+  }, [developerMode, studioTab]);
+  const collapsedMode: IslandCollapsedMode = cfg?.collapsedMode === 'classic' ? 'classic' : 'ticker';
+  const tickerItems = useMemo(() => normalizeTickerItems(cfg?.tickerItems), [cfg?.tickerItems]);
+  const tickerIntervalSec =
+    typeof cfg?.tickerIntervalSec === 'number' && Number.isFinite(cfg.tickerIntervalSec)
+      ? Math.max(0, Math.min(60, Math.round(cfg.tickerIntervalSec)))
+      : 5;
+  const tickerTimersPriority: IslandTickerTimersPriority =
+    cfg?.tickerTimersPriority === 'mix' ? 'mix' : 'timers_only';
+  const scene = previewScene ?? (toolbar ? 'compact' : collapsedMode === 'ticker' ? 'ticker' : 'weather');
+  const [pvTickerIdx, setPvTickerIdx] = useState(0);
   const style: IslandStyle = cfg?.style === 'floating' ? 'floating' : 'attached';
   const sizeMode: IslandSizeMode = (cfg?.sizeMode ?? 'auto') as IslandSizeMode;
   const glass = cfg?.glass ?? false;
@@ -175,6 +248,198 @@ export function IslandStudioPage() {
     });
   };
 
+  const orderedTickerSlots = useMemo<IslandTickerSlotId[]>(() => {
+    const rest = ALL_TICKER_SLOTS.filter((id) => !tickerItems.includes(id));
+    return [...tickerItems, ...rest];
+  }, [tickerItems]);
+
+  const toggleTickerSlot = (id: IslandTickerSlotId, nextOn: boolean) => {
+    set((d) => {
+      const cur = normalizeTickerItems(d.island.tickerItems);
+      if (nextOn) {
+        if (!cur.includes(id)) cur.push(id);
+      } else {
+        if (cur.length <= 1) return;
+        const idx = cur.indexOf(id);
+        if (idx >= 0) cur.splice(idx, 1);
+      }
+      d.island.tickerItems = cur;
+    });
+  };
+
+  const moveTickerSlot = (id: IslandTickerSlotId, delta: -1 | 1) => {
+    set((d) => {
+      const cur = normalizeTickerItems(d.island.tickerItems);
+      const idx = cur.indexOf(id);
+      const target = idx + delta;
+      if (idx < 0 || target < 0 || target >= cur.length) return;
+      const tmp = cur[idx]!;
+      cur[idx] = cur[target]!;
+      cur[target] = tmp;
+      d.island.tickerItems = cur;
+    });
+  };
+
+  const resetTickerOrder = () => {
+    set((d) => {
+      d.island.tickerItems = [...DEFAULT_TICKER_ITEMS];
+    });
+  };
+
+  const pvTickerSlots = useMemo<NotchTickerSlot[]>(() => {
+    const sampleTimers: NotchTickerSlot[] = [
+      {
+        key: 'pv-timer-deep',
+        kind: 'timers',
+        panelTarget: 'focus',
+        peekKind: 'focus',
+        title: 'Deep work',
+        value: '24:53',
+        progress: 0.72,
+        color: '#7c84ff',
+        iconKind: 'timer',
+        needsSecondTick: false,
+      },
+      {
+        key: 'pv-timer-sw',
+        kind: 'timers',
+        panelTarget: 'focus',
+        peekKind: 'focus',
+        title: t('island.stopwatchMode'),
+        value: '00:54',
+        progress: 0.88,
+        color: '#4dc28a',
+        iconKind: 'stopwatch',
+        needsSecondTick: false,
+      },
+    ];
+    if (tickerTimersPriority === 'timers_only' && tickerItems.includes('timers')) {
+      return sampleTimers;
+    }
+    const list: NotchTickerSlot[] = [];
+    for (const id of tickerItems) {
+      if (id === 'timers') list.push(...sampleTimers);
+      else if (id === 'clock') {
+        list.push({
+          key: 'pv-clock',
+          kind: 'clock',
+          panelTarget: 'calendar',
+          peekKind: 'clock',
+          title: toolbarDate(Date.now(), i18n.language || 'zh-CN'),
+          value: formatClock(Date.now()),
+          progress: 0.68,
+          color: '#e5e5ea',
+          iconKind: 'clock',
+          needsSecondTick: false,
+        });
+      } else if (id === 'weather') {
+        list.push({
+          key: 'pv-weather',
+          kind: 'weather',
+          panelTarget: 'weather',
+          peekKind: 'weather',
+          title: `${weatherSnap?.displayName || '上海'} · ${weatherConditionLabel(weatherSnap?.weatherCode ?? 0, i18n.language || 'zh-CN')}`,
+          value: formatTemp(weatherSnap?.temperature ?? 24, weatherUnit),
+          progress: 0.65,
+          color: '#fbbf24',
+          iconKind: 'weather',
+          weatherCode: weatherSnap?.weatherCode ?? 0,
+          weatherIsDay: weatherSnap?.isDay ?? true,
+          needsSecondTick: false,
+        });
+      } else if (id === 'screentime') {
+        list.push({
+          key: 'pv-screentime',
+          kind: 'screentime',
+          panelTarget: 'screentime',
+          peekKind: 'screentime',
+          title: t('island.screentime'),
+          value: '3h 42m',
+          progress: 0.76,
+          color: '#14d4c8',
+          iconKind: 'screentime',
+          needsSecondTick: false,
+        });
+      } else if (id === 'media') {
+        list.push({
+          key: 'pv-media',
+          kind: 'media',
+          panelTarget: 'media',
+          peekKind: 'media',
+          title: 'Blinding Lights',
+          value: '',
+          progress: 0.52,
+          color: '#ff4560',
+          iconKind: 'media',
+          mediaPlaying: true,
+          needsSecondTick: false,
+        });
+      } else if (id === 'calendar') {
+        list.push({
+          key: 'pv-calendar',
+          kind: 'calendar',
+          panelTarget: 'calendar',
+          peekKind: 'calendar',
+          title: t('islandStudio.tickerSlot.calendar'),
+          value: '18m',
+          progress: 0.74,
+          color: '#30d158',
+          iconKind: 'calendar',
+          needsSecondTick: false,
+        });
+      } else if (id === 'system') {
+        list.push({
+          key: 'pv-system',
+          kind: 'system',
+          panelTarget: 'system',
+          peekKind: 'system',
+          title: 'CPU 24%',
+          value: 'CPU 24%',
+          progress: 0.62,
+          color: '#38bdf8',
+          iconKind: 'system',
+          needsSecondTick: false,
+        });
+      } else if (id === 'year') {
+        list.push({
+          key: 'pv-year',
+          kind: 'year',
+          panelTarget: 'year',
+          peekKind: 'year',
+          title: '2026 · W51',
+          value: '97.1%',
+          progress: 0.97,
+          color: '#af52de',
+          iconKind: 'year',
+          needsSecondTick: false,
+        });
+      } else if (id === 'input') {
+        list.push({
+          key: 'pv-input',
+          kind: 'input',
+          panelTarget: 'input',
+          peekKind: 'input',
+          title: t('island.input'),
+          value: '8.4k',
+          progress: 0.84,
+          color: '#ff375f',
+          iconKind: 'input',
+          needsSecondTick: false,
+        });
+      }
+    }
+    return list.length > 0 ? list : sampleTimers;
+  }, [tickerItems, tickerTimersPriority, t, i18n.language, weatherSnap?.displayName, weatherSnap?.weatherCode, weatherSnap?.temperature, weatherSnap?.isDay, weatherUnit]);
+
+  useEffect(() => {
+    if (scene !== 'ticker' || pvTickerSlots.length <= 1) return;
+    const ms = Math.max(2200, (tickerIntervalSec || 3) * 1000);
+    const id = window.setInterval(() => {
+      setPvTickerIdx((i) => (i + 1) % pvTickerSlots.length);
+    }, Math.min(ms, 3400));
+    return () => window.clearInterval(id);
+  }, [scene, pvTickerSlots.length, tickerIntervalSec]);
+
   const lang = i18n.language || 'zh-CN';
   const pvHours = useMemo(() => {
     if (weatherSnap?.hours?.length) {
@@ -229,6 +494,8 @@ export function IslandStudioPage() {
   // 计算实时舞台中预览胶囊的形状
   const previewShape = (() => {
     switch (scene) {
+      case 'ticker':
+        return { w: 204, h: 32, r: isFloating ? 16 : 12 };
       case 'compact':
         return toolbar ? toolbarClock : { w: 204, h: 32, r: isFloating ? 16 : 12 };
       case 'lyric':
@@ -287,6 +554,38 @@ export function IslandStudioPage() {
         </div>
       </header>
 
+      <div className="ist-tab-bar">
+        <Segmented<'studio' | 'notifications' | 'developer'>
+          value={developerMode || studioTab !== 'developer' ? studioTab : 'studio'}
+          onChange={setStudioTab}
+          options={
+            developerMode
+              ? [
+                  { value: 'studio', label: t('islandStudio.tabStudio') },
+                  { value: 'notifications', label: t('islandStudio.tabNotifications') },
+                  { value: 'developer', label: t('islandStudio.tabDeveloper') },
+                ]
+              : [
+                  { value: 'studio', label: t('islandStudio.tabStudio') },
+                  { value: 'notifications', label: t('islandStudio.tabNotifications') },
+                ]
+          }
+        />
+      </div>
+
+      {studioTab === 'developer' && developerMode ? (
+        <IslandDeveloperPane
+          settings={settings}
+          set={set}
+          onCloseDeveloperMode={() => {
+            setStudioTab('studio');
+            set((d) => void (d.island.developerMode = false));
+          }}
+        />
+      ) : studioTab === 'notifications' ? (
+        <IslandNotificationsPane settings={settings} set={set} style={style} glass={glass} />
+      ) : (
+        <>
       {/* 区域 1：实时桌面交互预览舞台 */}
       <section className="ist-stage-card" aria-label={t('islandStudio.liveStage')}>
         <div className={`ist-stage${toolbar ? ' is-toolbar' : ''}${scene === 'weather' && weatherCardSize !== 'compact' ? ' is-tall' : ''}${!enabled ? ' is-off' : ''}`}>
@@ -313,7 +612,7 @@ export function IslandStudioPage() {
             }}
           >
             <motion.div
-              className={`ist-preview-pill${glass ? ' is-glass' : ''}`}
+              className={`ist-preview-pill${glass ? ' is-glass' : ''}${livingIcons ? ' is-living-icons' : ''}`}
               initial={false}
               animate={{
                 width: previewShape.w,
@@ -363,6 +662,30 @@ export function IslandStudioPage() {
               )}
 
               <div className="ist-preview-pill__inner">
+                {scene === 'ticker' && (() => {
+                  const slot = pvTickerSlots[pvTickerIdx % pvTickerSlots.length]!;
+                  const SlotIcon = TICKER_SLOT_META[slot.kind]?.icon ?? Clock3;
+                  return (
+                    <div className="ist-pv-compact cn-numeric">
+                      {slot.iconKind === 'weather' ? (
+                        <WeatherGlyph code={slot.weatherCode ?? pvCode} isDay={slot.weatherIsDay ?? pvDay} size={16} variant="color" />
+                      ) : (
+                        <SlotIcon size={14} style={{ color: slot.color, flexShrink: 0 }} />
+                      )}
+                      {slot.iconKind === 'media' ? (
+                        <span className="ist-pv-eq" aria-hidden="true">
+                          <i style={{ height: 6 }} />
+                          <i style={{ height: 11 }} />
+                          <i style={{ height: 8 }} />
+                          <i style={{ height: 10 }} />
+                        </span>
+                      ) : (
+                        <span style={{ color: slot.kind === 'timers' ? slot.color : undefined }}>{slot.value}</span>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {scene === 'compact' && (
                   <div className="ist-pv-compact cn-numeric">
                     {toolbar ? (
@@ -509,6 +832,7 @@ export function IslandStudioPage() {
           <div className="ist-stage-tabs" role="tablist" aria-label={t('islandStudio.previewScenes')}>
             {(
               [
+                ['ticker', t('islandStudio.sceneTicker')],
                 ['compact', t('islandStudio.sceneCompact')],
                 ['lyric', t('islandStudio.sceneLyric')],
                 ['weather', t('islandStudio.sceneWeather')],
@@ -673,6 +997,178 @@ export function IslandStudioPage() {
           </div>
         </section>
       </div>
+
+      {/* 区域 2.5：收起态展示模式（经典单槽 vs 缺口循环）与常态轮播槽自定义 */}
+      <section className="ist-card">
+        <div className="ist-card__head">
+          <div>
+            <h2 className="ist-card__title">{t('islandStudio.collapsedModeTitle')}</h2>
+            <p className="ist-card__sub">{t('islandStudio.collapsedModeDesc')}</p>
+          </div>
+          {collapsedMode === 'ticker' && (
+            <button type="button" className="ist-reset-link" onClick={resetTickerOrder}>
+              {t('islandStudio.resetOrder')}
+            </button>
+          )}
+        </div>
+
+        <div className="ist-pick-grid">
+          <button
+            type="button"
+            className={`ist-visual-opt${collapsedMode === 'ticker' ? ' is-selected' : ''}`}
+            onClick={() => {
+              setScene('ticker');
+              set((d) => void (d.island.collapsedMode = 'ticker'));
+            }}
+          >
+            <span className="ist-visual-opt__thumb" aria-hidden="true">
+              <span className="ist-thumb-ticker">
+                <i className="ist-thumb-ticker__ring" />
+                <i className="ist-thumb-ticker__num" />
+              </span>
+            </span>
+            <span className="ist-visual-opt__meta">
+              <strong>{t('islandStudio.modeTicker')}</strong>
+              {collapsedMode === 'ticker' && (
+                <span className="ist-chk-badge">
+                  <Check size={10} strokeWidth={3} />
+                </span>
+              )}
+            </span>
+            <span className="ist-visual-opt__desc">{t('islandStudio.modeTickerDesc')}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`ist-visual-opt${collapsedMode === 'classic' ? ' is-selected' : ''}`}
+            onClick={() => {
+              setScene('compact');
+              set((d) => void (d.island.collapsedMode = 'classic'));
+            }}
+          >
+            <span className="ist-visual-opt__thumb" aria-hidden="true">
+              <span className="ist-thumb-classic-wrap">
+                <span className="ist-thumb-notch">
+                  <i className="ist-thumb-dot" />
+                  <i className="ist-thumb-bar" />
+                </span>
+                <i className="ist-thumb-orb" />
+              </span>
+            </span>
+            <span className="ist-visual-opt__meta">
+              <strong>{t('islandStudio.modeClassic')}</strong>
+              {collapsedMode === 'classic' && (
+                <span className="ist-chk-badge">
+                  <Check size={10} strokeWidth={3} />
+                </span>
+              )}
+            </span>
+            <span className="ist-visual-opt__desc">{t('islandStudio.modeClassicDesc')}</span>
+          </button>
+        </div>
+
+        {collapsedMode === 'ticker' && (
+          <>
+            <div className="ist-ticker-prefs" onMouseEnter={() => setScene('ticker')}>
+              <div className="ist-size-row">
+                <div className="ist-size-row__label">
+                  <strong>{t('islandStudio.tickerTimersPriority')}</strong>
+                  <span>{t('islandStudio.tickerTimersPriorityDesc')}</span>
+                </div>
+                <Segmented
+                  value={tickerTimersPriority}
+                  options={[
+                    { value: 'timers_only' as IslandTickerTimersPriority, label: t('islandStudio.tickerPriorityTimersOnly') },
+                    { value: 'mix' as IslandTickerTimersPriority, label: t('islandStudio.tickerPriorityMix') },
+                  ]}
+                  onChange={(v) => set((d) => void (d.island.tickerTimersPriority = v))}
+                />
+              </div>
+
+              <div className="ist-size-row">
+                <div className="ist-size-row__label">
+                  <strong>{t('islandStudio.tickerInterval')}</strong>
+                  <span>{t('islandStudio.tickerIntervalDesc')}</span>
+                </div>
+                <Segmented
+                  value={String(tickerIntervalSec)}
+                  options={[
+                    { value: '3', label: '3s' },
+                    { value: '5', label: '5s' },
+                    { value: '8', label: '8s' },
+                    { value: '12', label: '12s' },
+                    { value: '0', label: t('islandStudio.tickerIntervalManual') },
+                  ]}
+                  onChange={(v) => set((d) => void (d.island.tickerIntervalSec = Number(v)))}
+                />
+              </div>
+            </div>
+
+            <div className="ist-ticker-deck" onMouseEnter={() => setScene('ticker')}>
+              <div className="ist-ticker-deck__head">
+                <strong>
+                  {t('islandStudio.tickerSlotsTitle')} · {tickerItems.length}/{ALL_TICKER_SLOTS.length}
+                </strong>
+                <span>{t('islandStudio.tickerSlotsDesc')}</span>
+              </div>
+              <div className="ist-ticker-grid">
+                {orderedTickerSlots.map((id) => {
+                  const meta = TICKER_SLOT_META[id];
+                  const Icon = meta.icon;
+                  const idx = tickerItems.indexOf(id);
+                  const on = idx >= 0;
+                  return (
+                    <div key={id} className={`ist-tchip${on ? ' is-on' : ' is-off'}`}>
+                      <div className="ist-tchip__top">
+                        <span className="ist-tchip__ico" style={{ background: meta.bg }}>
+                          <Icon size={14} strokeWidth={2.1} />
+                        </span>
+                        <div className="ist-tchip__meta">
+                          <strong>{t(`islandStudio.tickerSlot.${id}`)}</strong>
+                          <span>{t(`islandStudio.tickerSlotDesc.${id}`)}</span>
+                        </div>
+                        <Switch
+                          checked={on}
+                          disabled={on && tickerItems.length <= 1}
+                          onChange={(v) => toggleTickerSlot(id, v)}
+                          label={t(`islandStudio.tickerSlot.${id}`)}
+                        />
+                      </div>
+                      <div className="ist-wcard__foot">
+                        <span className="ist-wcard__order cn-numeric">
+                          {on ? `#${idx + 1}` : t('islandStudio.widgetHidden')}
+                        </span>
+                        {on && (
+                          <span className="ist-wcard__moves">
+                            <button
+                              type="button"
+                              className="ist-wcard__mbtn"
+                              aria-label={t('islandStudio.moveLeft')}
+                              disabled={idx === 0}
+                              onClick={() => moveTickerSlot(id, -1)}
+                            >
+                              <ChevronLeft size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="ist-wcard__mbtn"
+                              aria-label={t('islandStudio.moveRight')}
+                              disabled={idx === tickerItems.length - 1}
+                              onClick={() => moveTickerSlot(id, 1)}
+                            >
+                              <ChevronRight size={13} />
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
+      </section>
 
       {/* 区域 3：小组件可视化拼装与自定义排序板 */}
       <section className="ist-card">
@@ -962,6 +1458,8 @@ export function IslandStudioPage() {
           </div>
         </section>
       </div>
+        </>
+      )}
       </div>
     </div>
   );

@@ -153,7 +153,8 @@ pub fn engine_diagnostics(app: &AppHandle) -> Vec<OcrEngineDiag> {
 
 pub fn status(app: &AppHandle) -> EngineStatus {
     let st = state(app);
-    let rapid_running = st.ocr.rapid.lock().is_some();
+    // 无锁读取原子 PID，避免 OCR 推理期间阻塞状态查询长达 20 秒
+    let rapid_running = st.ocr.rapid_pid.load(Ordering::Acquire) != 0;
     let paddle_download = st.ocr.paddle_download.lock().clone();
     let (siliconflow, siliconflow_from_ai) = siliconflow::availability(app);
     EngineStatus {
@@ -231,12 +232,15 @@ pub fn release_idle_engines(app: &AppHandle) -> bool {
             }
         }
     }
-    let released = !to_kill.is_empty();
+    let mut released = !to_kill.is_empty();
     for mut engine in to_kill {
         engine.kill();
     }
+    if latex::unload() {
+        released = true;
+    }
     if released {
-        tracing::info!("已释放空闲本地识字引擎进程");
+        tracing::info!("已释放空闲本地识字与公式识别引擎");
     }
     released
 }
@@ -466,7 +470,9 @@ pub fn ensure_window(app: &AppHandle) -> AppResult<tauri::WebviewWindow> {
         .transparent(true)
         .shadow(true)
         .center()
-        .build()?;
+        .build();
+    crate::webview_env::built(&window);
+    let window = window?;
     wm::apply_window_effects(app, &window);
     Ok(window)
 }

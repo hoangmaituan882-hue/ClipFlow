@@ -5,7 +5,7 @@ import { Maximize2, Minus, Plus } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { Tooltip } from '@/ui/overlays';
+import { Tooltip } from '@/ui/host';
 
 const MIN_SCALE = 0.02;
 const MAX_SCALE = 8;

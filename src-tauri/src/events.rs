@@ -128,9 +128,17 @@ pub const SCREEN_RECORD_TICK: &str = "screen-record-tick";
 pub const SCREEN_RECORD_CHANGED: &str = "screen-record-changed";
 /// 屏幕时间 → 灵动岛场景联动事件（8 大实时场景跃迁）
 pub const SCREEN_RECORD_ISLAND: &str = "screen-record-island";
+/// 屏幕时间健康提醒 → 灵动岛弹窗横幅（久坐 / 护眼 20-20-20 / 深夜 / 应用额度 / 周报）
+pub const ISLAND_HEALTH_REMINDER: &str = "island-health-reminder";
+/// 灵动岛免打扰状态变化（全屏 / 演示模式 / 安静时段，供前端同步推迟计时器与提醒横幅）
+pub const ISLAND_DND_CHANGED: &str = "island-dnd-changed";
 /// 屏幕时间动态 AI 归纳实时流式进度（段状态 / 流式正文 / 批处理进度）
 pub const SCREEN_RECORD_DYNAMICS_PROGRESS: &str = "screen-record-dynamics-progress";
 /// 屏幕时间延迟按需本地 OCR 补识进度
 pub const SCREEN_RECORD_LOCAL_OCR_PROGRESS: &str = "screen-record-local-ocr-progress";
 /// 屏幕时间历史原图一键转省空间（有损 WebP）进度
 pub const SCREEN_RECORD_RECOMPRESS_PROGRESS: &str = "screen-record-recompress-progress";
+/// 伴侣功能插件的安装、关联或运行状态发生变化
+pub const PLUGINS_CHANGED: &str = "plugins-changed";
+/// 伴侣功能插件从 GitHub 下载、校验与解压安装的实时进度
+pub const PLUGINS_DOWNLOAD_PROGRESS: &str = "plugins-download-progress";

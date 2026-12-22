@@ -222,6 +222,48 @@ pub(crate) fn pdh_cstatus_is_valid(cstatus: u32) -> bool {
     cstatus == 0 || cstatus == 1
 }
 
+/// 从 PDH 原始 UTF-16 实例名中零分配提取 `luid_0x..._0x...` 片段，供 2 秒 GPU Engine 零占用去重复用。
+#[inline]
+fn to_ascii_lower_u16(c: u16) -> u16 {
+    if (b'A' as u16..=b'Z' as u16).contains(&c) {
+        c + 32
+    } else {
+        c
+    }
+}
+
+#[inline]
+pub(crate) fn eq_utf16_ascii_ci(a: &[u16], b: &[u16]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(&x, &y)| to_ascii_lower_u16(x) == to_ascii_lower_u16(y))
+}
+
+pub(crate) fn extract_utf16_luid_slice(wide: &[u16]) -> Option<&[u16]> {
+    const PREFIX: [u16; 5] = [b'l' as u16, b'u' as u16, b'i' as u16, b'd' as u16, b'_' as u16];
+    let pos = (0..=wide.len().saturating_sub(PREFIX.len())).find(|&i| {
+        wide[i..i + PREFIX.len()]
+            .iter()
+            .zip(PREFIX.iter())
+            .all(|(&c, &p)| to_ascii_lower_u16(c) == p)
+    })?;
+    let after_prefix = pos + PREFIX.len();
+    let u1_rel = wide[after_prefix..].iter().position(|&c| c == b'_' as u16)?;
+    if u1_rel == 0 {
+        return None;
+    }
+    let lo_start = after_prefix + u1_rel + 1;
+    let lo_len = wide[lo_start..]
+        .iter()
+        .position(|&c| c == b'_' as u16)
+        .unwrap_or(wide.len() - lo_start);
+    if lo_len == 0 {
+        return None;
+    }
+    Some(&wide[pos..lo_start + lo_len])
+}
+
 /// 解析 GPU PDH 实例名中的物理适配器 LUID 与引擎类型；无法解析 LUID 返回 `None`（绝不归入共享 `"default"` 跨源混拼，R5）。
 fn parse_gpu_instance_luid_and_engtype(name: &str) -> (Option<String>, String) {
     let lower = name.to_ascii_lowercase();
@@ -426,8 +468,9 @@ mod imp {
 
     use super::{
         aggregate_gpu_adapter_metrics, com_init_requires_uninit, compute_net_delta_mib_per_sec,
-        pdh_cstatus_is_valid, pdh_has_missing_requested_counter, track_single_domain_missing,
-        PulseCollectConfig, RawTelemetrySample, BINARY_MIB as MIB, PDH_FAIL_REOPEN_THRESHOLD,
+        eq_utf16_ascii_ci, extract_utf16_luid_slice, pdh_cstatus_is_valid,
+        pdh_has_missing_requested_counter, track_single_domain_missing, PulseCollectConfig,
+        RawTelemetrySample, BINARY_MIB as MIB, PDH_FAIL_REOPEN_THRESHOLD,
     };
 
     const SENSOR_RETRY_INTERVAL: Duration = Duration::from_secs(30);
@@ -679,11 +722,15 @@ mod imp {
     }
 
     /// 独立 GPU PDH 查询句柄（引擎占用 + 整卡 Dedicated VRAM）：与磁盘 PDH 隔离（R5）。
+    /// 复用 PDH 原始缓冲与结果容器，避免每 2 秒反复分配 300–500 条引擎字符串。
     struct GpuPdhCounters {
         query: PDH_HQUERY,
         gpu_engine: Option<PDH_HCOUNTER>,
         gpu_vram: Option<PDH_HCOUNTER>,
         primed: bool,
+        pdh_buf: Vec<PDH_FMT_COUNTERVALUE_ITEM_W>,
+        eng_items: Vec<(String, f64)>,
+        vram_items: Vec<(String, f64)>,
     }
 
     impl GpuPdhCounters {
@@ -711,6 +758,9 @@ mod imp {
                 gpu_engine,
                 gpu_vram,
                 primed,
+                pdh_buf: Vec::new(),
+                eng_items: Vec::new(),
+                vram_items: Vec::new(),
             })
         }
 
@@ -736,17 +786,17 @@ mod imp {
                 self.primed = true;
                 return PdhCollectOutcome::WarmingUp;
             }
-            let eng_items = self
-                .gpu_engine
-                .and_then(|c| read_pdh_array_items(c))
-                .unwrap_or_default();
-            let vram_items = self
-                .gpu_vram
-                .and_then(|c| read_pdh_array_items(c))
-                .unwrap_or_default();
+            self.eng_items.clear();
+            if let Some(c) = self.gpu_engine {
+                read_pdh_array_items_into(c, &mut self.pdh_buf, &mut self.eng_items, true);
+            }
+            self.vram_items.clear();
+            if let Some(c) = self.gpu_vram {
+                read_pdh_array_items_into(c, &mut self.pdh_buf, &mut self.vram_items, false);
+            }
             PdhCollectOutcome::Ready(aggregate_gpu_adapter_metrics(
-                eng_items.iter().map(|(k, v)| (k.as_str(), *v)),
-                vram_items.iter().map(|(k, v)| (k.as_str(), *v)),
+                self.eng_items.iter().map(|(k, v)| (k.as_str(), *v)),
+                self.vram_items.iter().map(|(k, v)| (k.as_str(), *v)),
                 preferred_gpu_luid,
             ))
         }
@@ -760,7 +810,12 @@ mod imp {
         }
     }
 
-    fn read_pdh_array_items(counter: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
+    fn read_pdh_array_items_into(
+        counter: PDH_HCOUNTER,
+        pdh_buf: &mut Vec<PDH_FMT_COUNTERVALUE_ITEM_W>,
+        out: &mut Vec<(String, f64)>,
+        dedupe_zero_by_luid: bool,
+    ) {
         let mut buf_size = 0u32;
         let mut item_count = 0u32;
         // SAFETY: 首次调用传空缓冲获取所需字节数
@@ -774,12 +829,14 @@ mod imp {
             )
         };
         if st != PDH_MORE_DATA || buf_size == 0 {
-            return None;
+            return;
         }
         let item_size = std::mem::size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>().max(1);
         let len_items = (buf_size as usize).div_ceil(item_size);
-        let mut buf = vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); len_items];
-        let mut actual_buf = (buf.len() * item_size) as u32;
+        if pdh_buf.len() < len_items {
+            pdh_buf.resize(len_items, PDH_FMT_COUNTERVALUE_ITEM_W::default());
+        }
+        let mut actual_buf = (pdh_buf.len() * item_size) as u32;
         let mut actual_count = 0u32;
         let st2 = unsafe {
             PdhGetFormattedCounterArrayW(
@@ -787,15 +844,16 @@ mod imp {
                 PDH_FMT_DOUBLE,
                 &mut actual_buf,
                 &mut actual_count,
-                Some(buf.as_mut_ptr()),
+                Some(pdh_buf.as_mut_ptr()),
             )
         };
         if st2 != 0 {
-            return None;
+            return;
         }
-        let n = (actual_count as usize).min(buf.len());
-        let mut items: Vec<(String, f64)> = Vec::with_capacity(n);
-        for item in &buf[..n] {
+        let n = (actual_count as usize).min(pdh_buf.len());
+        // 每个物理 LUID 仅保留 1 条 `0.0` 哨兵实例即可维持 `Some(0.0)` 读数，跳过其余 98% 空闲引擎的 UTF-16→String 分配。
+        let mut seen_zero_luids: Vec<&[u16]> = Vec::new();
+        for item in &pdh_buf[..n] {
             if !pdh_cstatus_is_valid(item.FmtValue.CStatus) {
                 continue;
             }
@@ -803,14 +861,25 @@ mod imp {
             if !v.is_finite() || v < 0.0 {
                 continue;
             }
-            let name = if !item.szName.is_null() {
-                unsafe { item.szName.to_string().unwrap_or_default() }
-            } else {
-                String::new()
-            };
-            items.push((name, v));
+            if item.szName.is_null() {
+                continue;
+            }
+            // SAFETY: PdhGetFormattedCounterArrayW 填充的以 NUL 结尾的 UTF-16 字符串，位于 pdh_buf 内部直至下次覆写。
+            let wide = unsafe { item.szName.as_wide() };
+            if dedupe_zero_by_luid && v == 0.0 {
+                let Some(luid_slice) = extract_utf16_luid_slice(wide) else {
+                    continue;
+                };
+                if seen_zero_luids
+                    .iter()
+                    .any(|prev| eq_utf16_ascii_ci(prev, luid_slice))
+                {
+                    continue;
+                }
+                seen_zero_luids.push(luid_slice);
+            }
+            out.push((String::from_utf16_lossy(wide), v));
         }
-        Some(items)
     }
 
     pub struct NativeSensorReader {
@@ -1314,5 +1383,19 @@ mod tests {
         assert_eq!(gpu_streak, 1);
         assert!(!track_single_domain_missing(false, false, &mut gpu_streak, PDH_FAIL_REOPEN_THRESHOLD));
         assert_eq!(gpu_streak, 0);
+
+        // UTF-16 LUID 零分配提取与大小写无关去重校验
+        let wide1: Vec<u16> = "pid_1234_luid_0x00000000_0x000112A8_phys_0_eng_0_engtype_3D"
+            .encode_utf16()
+            .collect();
+        let wide2: Vec<u16> = "pid_9999_LUID_0x00000000_0x000112a8_phys_0_eng_1_engtype_Copy"
+            .encode_utf16()
+            .collect();
+        let wide_bad: Vec<u16> = "weird_source_a_engtype_3D".encode_utf16().collect();
+        let s1 = extract_utf16_luid_slice(&wide1).expect("luid 1");
+        let s2 = extract_utf16_luid_slice(&wide2).expect("luid 2");
+        assert!(eq_utf16_ascii_ci(s1, s2));
+        assert_eq!(String::from_utf16_lossy(s1), "luid_0x00000000_0x000112A8");
+        assert!(extract_utf16_luid_slice(&wide_bad).is_none());
     }
 }

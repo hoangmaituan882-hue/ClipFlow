@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 
 import { stopSpeaking, toggleSpeak, useSpeech } from '@/lib/speech';
 import { IconButton } from '@/ui/controls';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 
 export function SpeakButton({ text, lang = 'auto', label, className }: { text: string; lang?: string; label?: string; className?: string }) {
   const { t } = useTranslation();

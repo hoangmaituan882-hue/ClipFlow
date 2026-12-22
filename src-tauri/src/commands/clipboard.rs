@@ -13,12 +13,12 @@ use crate::storage::clipboard::{
 
 #[tauri::command]
 pub async fn clipboard_query(app: AppHandle, query: ClipQuery) -> AppResult<ClipPage> {
-    blocking(move || state(&app).db.with(|c| repo::query(c, &query))).await
+    blocking(move || state(&app).db.with_read(|c| repo::query(c, &query))).await
 }
 
 #[tauri::command]
 pub async fn clipboard_get(app: AppHandle, id: i64) -> AppResult<ClipDetail> {
-    blocking(move || state(&app).db.with(|c| repo::get_detail(c, id))).await
+    blocking(move || state(&app).db.with_read(|c| repo::get_detail(c, id))).await
 }
 
 /// GIF 卡片的预览：返回数据目录里那份副本的相对路径，早先的记录没有就现在补一份。
@@ -103,10 +103,16 @@ pub async fn clipboard_preview_current() -> AppResult<Option<i64>> {
 /// 按住 Shift 的悬浮预览：在面板里那张卡片正上方显示（`card` 是卡片在面板页面里的位置，CSS 像素）
 #[tauri::command]
 pub async fn clipboard_peek_show(app: AppHandle, id: i64, card: clipboard::peek::CardRect) -> AppResult<()> {
+    // 先在后台把这条读出来，主线程上只摆窗口：主线程上碰数据库，赶上数据库被占着（后台 VACUUM、
+    // 批量清理）整个界面都会卡住
+    let item = {
+        let app = app.clone();
+        blocking(move || state(&app).db.with_read(|c| repo::get_item(c, id))).await?
+    };
     let (tx, rx) = tokio::sync::oneshot::channel();
     let ui = app.clone();
     app.run_on_main_thread(move || {
-        let _ = tx.send(clipboard::peek::show(&ui, id, card));
+        let _ = tx.send(clipboard::peek::show(&ui, id, item, card));
     })?;
     rx.await.map_err(|e| AppError::msg(e.to_string()))?
 }
@@ -233,7 +239,7 @@ pub async fn clipboard_file_icon(app: AppHandle, path: String) -> AppResult<Opti
 
 #[tauri::command]
 pub async fn clipboard_stats(app: AppHandle) -> AppResult<ClipStats> {
-    blocking(move || state(&app).db.with(|c| repo::stats(c))).await
+    blocking(move || state(&app).db.with_read(|c| repo::stats(c))).await
 }
 
 #[tauri::command]
@@ -370,12 +376,12 @@ pub async fn clipboard_set_group(
 /// 筛选面板"应用"一节：历史里出现过的来源应用
 #[tauri::command]
 pub async fn clipboard_source_apps(app: AppHandle) -> AppResult<Vec<repo::ClipSourceApp>> {
-    blocking(move || state(&app).db.with(|c| repo::source_apps(c, 24))).await
+    blocking(move || state(&app).db.with_read(|c| repo::source_apps(c, 24))).await
 }
 
 #[tauri::command]
 pub async fn clipboard_groups(app: AppHandle) -> AppResult<Vec<ClipGroup>> {
-    blocking(move || state(&app).db.with(|c| repo::list_groups(c))).await
+    blocking(move || state(&app).db.with_read(|c| repo::list_groups(c))).await
 }
 
 #[tauri::command]
@@ -440,7 +446,8 @@ pub async fn clipboard_panel_hide(app: AppHandle) -> AppResult<()> {
 /// 文件 → 在资源管理器中显示；链接 → 用浏览器打开。
 #[tauri::command]
 pub async fn clipboard_open(app: AppHandle, id: i64) -> AppResult<()> {
-    let detail = state(&app).db.with(|c| repo::get_detail(c, id))?;
+    let app_bg = app.clone();
+    let detail = blocking(move || state(&app_bg).db.with_read(|c| repo::get_detail(c, id))).await?;
     match detail.item.kind.as_str() {
         "link" => {
             let url = detail.content_text.unwrap_or_default();

@@ -207,7 +207,7 @@ pub async fn notes_sticker_import_file(
 
 fn import_from_path(app: &AppHandle, path: &Path, apply_cutout: bool) -> AppResult<CustomStickerAsset> {
     let dyn_img = image::open(path)?;
-    encode_and_store_rgba(app, dyn_img.to_rgba8(), apply_cutout)
+    encode_and_store_rgba(app, dyn_img.into_rgba8(), apply_cutout)
 }
 
 #[tauri::command]
@@ -247,7 +247,7 @@ pub async fn notes_sticker_cutout(
     tokio::task::spawn_blocking(move || {
         let abs = asset_abs_path(&app_bg, &asset_id)?;
         let dyn_img = image::open(&abs)?;
-        encode_and_store_rgba(&app_bg, dyn_img.to_rgba8(), true)
+        encode_and_store_rgba(&app_bg, dyn_img.into_rgba8(), true)
     })
     .await
     .map_err(|e| AppError::msg(e.to_string()))?

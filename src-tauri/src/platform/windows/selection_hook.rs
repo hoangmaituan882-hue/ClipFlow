@@ -24,7 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorInfo, GetMessageW, GetSystemMetrics, LoadCursorW,
     PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, CURSORINFO,
     IDC_IBEAM, MSG, MSLLHOOKSTRUCT, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WH_MOUSE_LL, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
+    WM_RBUTTONDOWN,
 };
 
 use crate::error::{AppError, AppResult};
@@ -162,10 +163,14 @@ fn send(st: &HookState, event: SelectionEvent) {
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
-        // SAFETY: WH_MOUSE_LL 的 lparam 指向 MSLLHOOKSTRUCT。
-        let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        if handle(wparam.0 as u32, info.pt) {
-            return LRESULT(1);
+        let msg = wparam.0 as u32;
+        // 1000–8000Hz 鼠标移动直接无锁短路，绝不在低级钩子上抢占全局 STATE 互斥锁
+        if msg != WM_MOUSEMOVE {
+            // SAFETY: WH_MOUSE_LL 的 lparam 指向 MSLLHOOKSTRUCT。
+            let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+            if handle(msg, info.pt) {
+                return LRESULT(1);
+            }
         }
     }
     // SAFETY: 原样交给下一个钩子。

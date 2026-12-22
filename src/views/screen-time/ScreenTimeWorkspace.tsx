@@ -5,12 +5,15 @@ import { useQueryClient } from '@tanstack/react-query';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
+import { useWindowEvent } from '@/lib/events';
 import { useFluidPresence } from '@/lib/fluidSpring';
 import { screenRecord } from '@/lib/ipc';
-import type { SrFrameItem } from '@/lib/types';
+import type { ReportPeriodKind, SrFrameItem } from '@/lib/types';
 import { consumePendingScreenTimeAction } from '@/ui/GlobalSearchModal';
 
 import { OverviewDay } from './overview/OverviewDay';
+import { MondayWeeklyReportDialog } from './report/MondayWeeklyReportDialog';
+import { lastWeekMondayKey } from './report/reportFormat';
 import { ScreenTimeToolbar } from './ScreenTimeToolbar';
 import { useScreenTime } from './useScreenTimeState';
 
@@ -51,6 +54,9 @@ const FrameLightbox = lazy(() => import('./lightbox/FrameLightbox').then((m) => 
 const ScreenTimeOnboarding = lazy(() =>
   import('./onboarding/ScreenTimeOnboarding').then((m) => ({ default: m.ScreenTimeOnboarding })),
 );
+const ScreenTimeReportModal = lazy(() =>
+  import('./report/ScreenTimeReportModal').then((m) => ({ default: m.ScreenTimeReportModal })),
+);
 
 type DocWithVT = Document & {
   startViewTransition?: (cb: () => void) => { finished: Promise<void> };
@@ -70,7 +76,11 @@ export function ScreenTimeStage({
   const [lightbox, setLightbox] = useState<{ frames: SrFrameItem[]; index: number; sessionKey: number } | null>(null);
   const lightboxPresence = useFluidPresence(Boolean(lightbox), 160);
   const lastLightboxRef = useRef<{ frames: SrFrameItem[]; index: number; sessionKey: number } | null>(null);
-  if (lightbox) lastLightboxRef.current = lightbox;
+  if (lightbox) {
+    lastLightboxRef.current = lightbox;
+  } else if (!lightboxPresence.mounted) {
+    lastLightboxRef.current = null;
+  }
   const shownLightbox = lightbox ?? lastLightboxRef.current;
   const [recall, setRecall] = useState<{ open: boolean; mode: 'search' | 'ask'; query: string; instant: boolean }>({
     open: false,
@@ -81,7 +91,24 @@ export function ScreenTimeStage({
   const [recallMounted, setRecallMounted] = useState(false);
   const [modalsMounted, setModalsMounted] = useState(false);
   const [onboardingMounted, setOnboardingMounted] = useState(() => st.onboardingOpen);
+  const [reportModal, setReportModal] = useState<{
+    open: boolean;
+    kind: ReportPeriodKind;
+    anchorDayKey: string | null;
+  }>({ open: false, kind: 'week', anchorDayKey: null });
+  const [reportMounted, setReportMounted] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+
+  const openReport = useCallback((kind: ReportPeriodKind = 'week', anchorDayKey?: string | null) => {
+    setReportMounted(true);
+    setReportModal({ open: true, kind, anchorDayKey: anchorDayKey ?? null });
+  }, []);
+
+  useWindowEvent('navigate', (target) => {
+    if (target === 'report') {
+      openReport('week', lastWeekMondayKey());
+    }
+  });
 
   useEffect(() => {
     if (st.onboardingOpen && !onboardingMounted) setOnboardingMounted(true);
@@ -197,6 +224,7 @@ export function ScreenTimeStage({
         inAppDetail={selectedAppId !== null}
         onExpandSidebar={onExpandSidebar}
         onOpenRecall={(mode, instant) => openRecall(mode, undefined, Boolean(instant))}
+        onOpenReport={() => openReport(st.period === 'month' ? 'month' : 'week', st.dayKey)}
       />
 
       {isSystemTimeline ? (
@@ -280,6 +308,7 @@ export function ScreenTimeStage({
                     st.navigate('moments');
                   }}
                   onOpenAiSettings={() => void screenRecord.openSettingsWindow('ai')}
+                  onOpenImageSearch={() => openRecall('search', '', false)}
                 />
               )}
               {st.tab === 'rules' && <RulesMemoryWorkspace />}
@@ -378,6 +407,17 @@ export function ScreenTimeStage({
           <ScreenTimeOnboarding />
         </Suspense>
       )}
+      {reportMounted && (
+        <Suspense fallback={null}>
+          <ScreenTimeReportModal
+            open={reportModal.open}
+            initialKind={reportModal.kind}
+            initialAnchorDayKey={reportModal.anchorDayKey}
+            onClose={() => setReportModal((cur) => ({ ...cur, open: false }))}
+          />
+        </Suspense>
+      )}
+      <MondayWeeklyReportDialog onOpenReport={(weekMonday) => openReport('week', weekMonday)} />
     </div>
   );
 }

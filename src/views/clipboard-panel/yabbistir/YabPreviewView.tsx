@@ -26,7 +26,7 @@ import {
   parseColor,
   yabCategoryDotColor,
 } from './yabTransforms';
-import { FLUID_SPRING_CARD, prefersReducedMotion, useSpring2D } from './yabSpring';
+import { prefersReducedMotion, useSpring2D, type SpringConfig } from './yabSpring';
 import './yabbistir.css';
 
 const PREVIEW_W = 400;
@@ -35,6 +35,13 @@ const MIN_CARD_H = 136;
 const MAX_CARD_H = 560;
 const ENTER_MS = 180;
 const MORPH_MS = 240;
+/** 临界阻尼卡片弹簧：与原生 Windows Acrylic 背板单调同频过渡，避免高度过冲回弹引起画面抽搐 */
+const PREVIEW_SPRING_CARD: SpringConfig = {
+  response: 0.24,
+  dampingFraction: 1.0,
+  precision: 0.25,
+  velocityPrecision: 1.5,
+};
 
 function formatBytes(bytes: number | null | undefined): string | null {
   if (!bytes || bytes <= 0) return null;
@@ -57,7 +64,7 @@ export function YabPreviewView({ state }: { state: YabPeekPayload }) {
   const moverRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
 
-  const [cardLayout, setCardLayout] = useState<{ top: number; height: number } | null>(null);
+  const [cardLayout, setCardLayout] = useState<{ top: number; height: number; scrollable: boolean } | null>(null);
   const [entered, setEntered] = useState(false);
   const [morphReady, setMorphReady] = useState(false);
   const [springAnimate, setSpringAnimate] = useState(false);
@@ -94,6 +101,8 @@ export function YabPreviewView({ state }: { state: YabPeekPayload }) {
   const group = groupIndex >= 0 ? groupsQ.data?.[groupIndex] : undefined;
 
   const hasContent = !!command || !!d;
+  // 切换条目且 detailQ 仍展示上一条 keepPreviousData 占位时，暂不按“旧内容高度 + 新行锚点”做中间布局，避免二次重定位抽搐
+  const dataMatched = !!command || (id !== null && d?.id === id);
   const swapKey = command ? `cmd:${command.title}:${command.output}` : d ? `item:${d.id}` : 'empty';
 
   // 卸载时清理定时器与入场动画帧；仅当指针确实停留在预览窗内时才通知主面板离开，避免误杀新打开的预览
@@ -130,26 +139,32 @@ export function YabPreviewView({ state }: { state: YabPeekPayload }) {
     const bodyH = Math.ceil(m.scrollHeight);
     const hintsH = showsHints && hintsRef.current ? Math.ceil(hintsRef.current.offsetHeight) : 0;
     const maxH = Math.max(MIN_CARD_H, Math.min(Math.floor(laneHeight), MAX_CARD_H));
-    const height = Math.round(Math.max(MIN_CARD_H, Math.min(bodyH + hintsH, maxH)));
+    const totalH = bodyH + hintsH;
+    const scrollable = totalH > maxH;
+    const height = Math.round(Math.max(MIN_CARD_H, Math.min(totalH, maxH)));
     const maxTop = Math.max(0, laneHeight - height);
     const top = side === 'above' ? Math.round(maxTop) : Math.round(Math.max(0, Math.min(anchorY, maxTop)));
-    setCardLayout((prev) => (prev && prev.top === top && prev.height === height ? prev : { top, height }));
+    setCardLayout((prev) =>
+      prev && prev.top === top && prev.height === height && prev.scrollable === scrollable
+        ? prev
+        : { top, height, scrollable },
+    );
   }, [anchorY, laneHeight, showsHints, side]);
 
   // 每次内容或锚点变更在绘制前同步重算高度与位置，杜绝跳闪
   useLayoutEffect(() => {
-    if (!hasContent) return;
+    if (!hasContent || !dataMatched) return;
     remeasure();
-  }, [hasContent, swapKey, rawText.length, decodedBase64, group?.id, showsHints, anchorY, laneHeight, side, remeasure]);
+  }, [hasContent, dataMatched, swapKey, rawText.length, decodedBase64, group?.id, showsHints, anchorY, laneHeight, side, remeasure]);
 
   // 监听内容尺寸变化（图片解码、OTP 刷新、字体加载等）
   useEffect(() => {
     const m = measureRef.current;
-    if (!m || typeof ResizeObserver === 'undefined') return;
+    if (!m || !dataMatched || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => remeasure());
     ro.observe(m);
     return () => ro.disconnect();
-  }, [remeasure, hasContent]);
+  }, [remeasure, hasContent, dataMatched]);
 
   // 切换条目或命令时把滚动条回顶
   useEffect(() => {
@@ -245,7 +260,7 @@ export function YabPreviewView({ state }: { state: YabPeekPayload }) {
   );
   useSpring2D(
     springTarget,
-    FLUID_SPRING_CARD,
+    PREVIEW_SPRING_CARD,
     springAnimate && !still && !prefersReducedMotion(),
     (top, height) => {
       if (moverRef.current) moverRef.current.style.transform = `translate3d(0, ${top.toFixed(2)}px, 0)`;
@@ -279,9 +294,11 @@ export function YabPreviewView({ state }: { state: YabPeekPayload }) {
     infoRows.push({ label: t('yab.infoSource'), value: command.extensionName });
   } else if (d) {
     if (kind === 'image' || isGifItem(d)) {
+      // border-box 扣除左右 2px 边框后精确推算高度，避免解码完成后高度重排或像素级缩放抖动
+      const innerW = CONTENT_W - 2;
       const predictedImgH =
         d.width && d.height && d.width > 0 && d.height > 0
-          ? Math.max(48, Math.min(260, Math.round((CONTENT_W * d.height) / d.width)))
+          ? Math.max(48, Math.min(260, Math.round((innerW * d.height) / d.width) + 2))
           : undefined;
       body = (
         <img
@@ -290,7 +307,7 @@ export function YabPreviewView({ state }: { state: YabPeekPayload }) {
           src={assetUrl(d.type === 'image' ? d.filePath : (d.thumbPath ?? null))}
           alt=""
           draggable={false}
-          onLoad={remeasure}
+          onLoad={predictedImgH ? undefined : remeasure}
         />
       );
     } else if (kind === 'color') {
@@ -458,7 +475,10 @@ export function YabPreviewView({ state }: { state: YabPeekPayload }) {
               void broadcast('clip-peek-hover', false).catch(() => undefined);
             }}
           >
-            <div ref={scrollRef} className="yab-preview__scroll">
+            <div
+              ref={scrollRef}
+              className={clsx('yab-preview__scroll', cardLayout?.scrollable && 'yab-preview__scroll--scrollable')}
+            >
               <div ref={measureRef} className="yab-preview__measure">
                 <div key={swapKey} className="yab-preview__fade">
                   {body}

@@ -4,7 +4,7 @@ import type { TFunction } from 'i18next';
 
 import { clipboard, notes, ocr } from '@/lib/ipc';
 import type { ClipGroup, ClipItem } from '@/lib/types';
-import { notify, promptDialog } from '@/ui/overlays';
+import { notify, promptDialog } from '@/ui/host';
 import type { NativeItem } from '@/ui/nativeMenu';
 
 export function clipMenu(

@@ -15,7 +15,7 @@ import { isMac, loadDataDir, modKey, windowLabel } from '@/lib/platform';
 import { initSettingsSync, useSettingsStore } from '@/lib/settings';
 import { initTheme } from '@/lib/theme';
 import { GlobalTooltip } from '@/ui/GlobalTooltip';
-import { DialogHost, Toaster, TooltipProvider } from '@/ui/overlays';
+import { DialogHost, Toaster } from '@/ui/host';
 
 const LazyMotionTuningPanel = lazy(() =>
   import('@/ui/MotionTuningPanel').then((m) => ({ default: m.MotionTuningPanel })),
@@ -50,13 +50,43 @@ const views: [match: (label: string) => boolean, name: string, load: () => Promi
   [() => true, 'main', () => import('@/views/main/MainView')],
 ];
 
+// 窗口大多是常驻的（截图遮罩、剪贴板面板、钉图、灵动岛……），渲染出错后不会再被重建，只能自己重新加载。
+// 一分钟内最多自动重载 3 次，再出错就停在错误信息上，免得来回刷新。
+const RELOAD_KEY = 'dato:error-reloads';
+const RELOAD_LIMIT = 3;
+const RELOAD_WINDOW_MS = 60_000;
+
+function claimReload(): boolean {
+  try {
+    const now = Date.now();
+    const saved: unknown = JSON.parse(sessionStorage.getItem(RELOAD_KEY) ?? '[]');
+    const recent = (Array.isArray(saved) ? saved : []).filter(
+      (t): t is number => typeof t === 'number' && now - t < RELOAD_WINDOW_MS,
+    );
+    if (recent.length >= RELOAD_LIMIT) return false;
+    recent.push(now);
+    sessionStorage.setItem(RELOAD_KEY, JSON.stringify(recent));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null };
+  private reloadTimer: number | undefined;
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
   componentDidCatch(error: Error, info: ErrorInfo) {
     reportError('render', `${error.message}\n${info.componentStack ?? ''}`);
+    if (this.reloadTimer === undefined && claimReload()) {
+      // 稍等一下再重载，让上面的错误报告先发出去
+      this.reloadTimer = window.setTimeout(() => window.location.reload(), 800);
+    }
+  }
+  componentWillUnmount() {
+    window.clearTimeout(this.reloadTimer);
   }
   render() {
     if (this.state.error) {
@@ -170,7 +200,31 @@ async function boot() {
 
   const View = mod.default;
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { staleTime: 5_000, refetchOnWindowFocus: false, retry: 1 } },
+    defaultOptions: {
+      queries: {
+        staleTime: 5_000,
+        // 缩短非活跃查询缓存保留时长（默认 5m → 90s），防止屏幕时间跨日翻页后在 V8 堆里长期堆积历史大对象
+        gcTime: 90_000,
+        refetchOnWindowFocus: false,
+        retry: 1,
+      },
+    },
+  });
+  // 窗口转入后台隐藏且超过 15 秒未返回时，主动清理已经无观察者的非活跃查询缓存，释放前端 V8 堆内存
+  let hiddenGcTimer: number | null = null;
+  document.addEventListener('visibilitychange', () => {
+    if (hiddenGcTimer !== null) {
+      window.clearTimeout(hiddenGcTimer);
+      hiddenGcTimer = null;
+    }
+    if (document.visibilityState === 'hidden') {
+      hiddenGcTimer = window.setTimeout(() => {
+        hiddenGcTimer = null;
+        if (document.visibilityState === 'hidden') {
+          queryClient.removeQueries({ type: 'inactive' });
+        }
+      }, 15_000);
+    }
   });
   const container = document.getElementById('root');
   if (!container) throw new Error('missing #root');
@@ -190,24 +244,22 @@ async function boot() {
   const tree = (
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          {recedable ? (
-            <div className="cn-recede-root" style={{ height: '100%' }}>
-              <View />
-            </div>
-          ) : (
+        {recedable ? (
+          <div className="cn-recede-root" style={{ height: '100%' }}>
             <View />
-          )}
-          <ReadySignal />
-          <DialogHost />
-          <Toaster />
-          <GlobalTooltip />
-          {name === 'main' && (
-            <Suspense fallback={null}>
-              <LazyMotionTuningPanel />
-            </Suspense>
-          )}
-        </TooltipProvider>
+          </div>
+        ) : (
+          <View />
+        )}
+        <ReadySignal />
+        <DialogHost />
+        <Toaster />
+        <GlobalTooltip />
+        {name === 'main' && (
+          <Suspense fallback={null}>
+            <LazyMotionTuningPanel />
+          </Suspense>
+        )}
       </QueryClientProvider>
     </ErrorBoundary>
   );

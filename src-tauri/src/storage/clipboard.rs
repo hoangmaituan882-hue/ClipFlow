@@ -369,8 +369,12 @@ fn parse_cursor(s: &str) -> Option<(i64, i64, i64)> {
 }
 
 pub fn stats(conn: &Connection) -> AppResult<ClipStats> {
+    // 3 次独立索引标量子查询（利用 idx_clip_order / idx_clip_fav），避免全表扫描含大 HTML/RTF 溢出页的行
     Ok(conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(pinned), 0), COALESCE(SUM(favorite), 0) FROM clipboard_items",
+        "SELECT
+            (SELECT COUNT(*) FROM clipboard_items),
+            (SELECT COUNT(*) FROM clipboard_items WHERE pinned = 1),
+            (SELECT COUNT(*) FROM clipboard_items WHERE favorite = 1)",
         [],
         |r| {
             Ok(ClipStats {
@@ -444,13 +448,18 @@ pub fn set_note(conn: &Connection, id: i64, note: Option<&str>) -> AppResult<()>
     Ok(())
 }
 
-pub fn set_group(conn: &Connection, ids: &[i64], group: Option<i64>) -> AppResult<()> {
-    for id in ids {
-        conn.execute(
-            "UPDATE clipboard_items SET group_id = ?1 WHERE id = ?2",
-            params![group, id],
-        )?;
+pub fn set_group(conn: &mut Connection, ids: &[i64], group: Option<i64>) -> AppResult<()> {
+    if ids.is_empty() {
+        return Ok(());
     }
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare_cached("UPDATE clipboard_items SET group_id = ?1 WHERE id = ?2")?;
+        for id in ids {
+            stmt.execute(params![group, id])?;
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 

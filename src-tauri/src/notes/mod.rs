@@ -8,6 +8,7 @@ pub mod context;
 pub mod cutout;
 pub mod desktop;
 pub mod folder_sync;
+pub mod fonts;
 pub mod stacks;
 pub mod stickers;
 pub mod triggers;
@@ -144,6 +145,7 @@ struct DeckState {
     dock_hover_active: bool,
     hidden_for_fullscreen: bool,
     hidden_for_capture: bool,
+    memory_low: bool,
     editor_cascade: u32,
 }
 
@@ -160,6 +162,7 @@ static DECK: Mutex<DeckState> = Mutex::new(DeckState {
     dock_hover_active: false,
     hidden_for_fullscreen: false,
     hidden_for_capture: false,
+    memory_low: false,
     editor_cascade: 0,
 });
 
@@ -352,6 +355,23 @@ impl Drop for CaptureHideGuard {
     }
 }
 
+/// 边缘牌组静息态进入低内存目标（触发 V8 GC / Blink 缓存收缩，仍保持可见且靠近热区前即刻唤醒）。
+fn set_deck_idle_memory(app: &AppHandle, low: bool) {
+    {
+        let mut st = DECK.lock();
+        if st.memory_low == low {
+            return;
+        }
+        st.memory_low = low;
+    }
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = ui.get_webview_window(DECK_WINDOW) {
+            platform::set_webview_memory_low(&win, low);
+        }
+    });
+}
+
 /// 启动或按最新设置同步边缘牌组窗口（应用就绪及设置变更时调用）。
 pub fn reconfigure(app: &AppHandle) {
     let cfg = state(app).settings.read().notes.clone();
@@ -359,14 +379,22 @@ pub fn reconfigure(app: &AppHandle) {
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
         if !cfg.enabled {
-            DECK.lock().pointer_inside = false;
+            {
+                let mut st = DECK.lock();
+                st.pointer_inside = false;
+                st.memory_low = false;
+            }
             if let Some(win) = ui.get_webview_window(DECK_WINDOW) {
                 platform::hide_window(&win);
-                platform::set_webview_memory_low(&win, true);
+                crate::lifecycle::forget(DECK_WINDOW);
+                crate::web_watch::clear(DECK_WINDOW);
+                let _ = win.destroy();
+                platform::trim_process_memory();
             }
             return;
         }
         ensure_deck_window(&ui, edge, cfg.dock_y_ratio);
+        DECK.lock().memory_low = false;
         if let Some(win) = ui.get_webview_window(DECK_WINDOW) {
             platform::set_webview_memory_low(&win, false);
         }
@@ -665,6 +693,9 @@ fn set_deck_dock_hover(
         prev != active
     };
     if changed {
+        if active {
+            set_deck_idle_memory(app, false);
+        }
         refresh_deck_region(app);
     }
     let _ = app.emit_to(
@@ -681,6 +712,7 @@ fn set_deck_dock_hover(
 }
 
 fn emit_deck_pulse(app: &AppHandle, color: &str) {
+    set_deck_idle_memory(app, false);
     let _ = app.emit_to(
         DECK_WINDOW,
         events::NOTES_DECK_PULSE,
@@ -710,6 +742,7 @@ fn watcher_loop(app: AppHandle) {
     let mut stuck_drag_since: Option<Instant> = None;
     let mut last_cursor: Option<(i32, i32)> = None;
     let mut idle_ticks: u32 = 0;
+    let mut resting_since: Option<Instant> = None;
 
     loop {
         let seen_wake = *WATCHER_WAKE_LOCK.lock();
@@ -751,6 +784,7 @@ fn watcher_loop(app: AppHandle) {
                     let was_inside = {
                         let mut st = DECK.lock();
                         st.hidden_for_fullscreen = should_hide;
+                        st.memory_low = should_hide;
                         if should_hide {
                             std::mem::replace(&mut st.pointer_inside, false)
                         } else {
@@ -905,6 +939,8 @@ fn watcher_loop(app: AppHandle) {
 
         if hit {
             outside_since = None;
+            resting_since = None;
+            set_deck_idle_memory(&app, false);
             if !prev_inside {
                 DECK.lock().pointer_inside = true;
                 let payload = DeckHoverPayload {
@@ -940,6 +976,8 @@ fn watcher_loop(app: AppHandle) {
         }
 
         let sleep_ms = if hit || prev_inside || dragging {
+            resting_since = None;
+            set_deck_idle_memory(&app, false);
             16
         } else {
             let dist_to_edge = match edge {
@@ -948,11 +986,16 @@ fn watcher_loop(app: AppHandle) {
                 DockEdge::Bottom => (bottom_edge - cy).abs(),
             };
             if dist_to_edge <= (180.0 * scale) as i32 {
+                resting_since = None;
+                set_deck_idle_memory(&app, false);
                 if idle_ticks < 20 { 16 } else { 40 }
-            } else if idle_ticks < 10 {
-                75
             } else {
-                110
+                // 光标远离边缘热区且持续静息 >= 8 秒，主动将牌组切入低内存目标
+                let since = *resting_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_secs(8) {
+                    set_deck_idle_memory(&app, true);
+                }
+                if idle_ticks < 10 { 75 } else { 110 }
             }
         };
         std::thread::sleep(Duration::from_millis(sleep_ms));
@@ -1178,7 +1221,7 @@ pub(super) fn build_hidden_editor(
         .skip_taskbar(true)
         .visible(false);
 
-    match builder.build() {
+    match crate::webview_env::check(builder.build()) {
         Ok(win) => {
             platform::set_rounded(&win, false);
             platform::allow_webview_microphone(&win);
@@ -2180,7 +2223,7 @@ fn create_manager(app: &AppHandle) {
         .shadow(true)
         .center();
 
-    match builder.build() {
+    match crate::webview_env::check(builder.build()) {
         Ok(window) => {
             wm::apply_window_effects(app, &window);
             platform::allow_webview_microphone(&window);

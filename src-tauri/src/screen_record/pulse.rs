@@ -29,6 +29,8 @@ use crate::storage::screen_record as repo;
 
 const KV_COLLECT_CONFIG: &str = "pulse_collect_config_v1";
 const SAMPLE_PERIOD_MS: i64 = 2_000;
+const FLUSH_BATCH_SIZE: usize = 6; // 每 6 条样本（12s）单事务批量落盘，查询/暂停/退出时即时刷盘
+const PRIVACY_CACHE_TTL: Duration = Duration::from_secs(60);
 const SLEEP_RESET_SECS: u64 = 10;
 const MEDIA_MERGE_GAP_MS: i64 = 12_000;
 const RETENTION_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
@@ -56,10 +58,27 @@ impl Default for PulseControlState {
     }
 }
 
+struct PendingPulseWrite {
+    sample: RawTelemetrySample,
+    media: Option<MediaObservation>,
+    ts_ms: i64,
+    period_ms: i64,
+    media_break_ms: i64,
+}
+
+struct NonCaptureAppsCache {
+    gen: u64,
+    refreshed_at: Instant,
+    entries: Vec<(String, String, String)>,
+}
+
 struct PulseRuntime {
     control: Mutex<PulseControlState>,
     wake: Condvar,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    pending: Mutex<Vec<PendingPulseWrite>>,
+    flush_lock: Mutex<()>,
+    privacy_cache: Mutex<Option<NonCaptureAppsCache>>,
 }
 
 static PULSE_RT: OnceLock<PulseRuntime> = OnceLock::new();
@@ -69,6 +88,9 @@ fn rt() -> &'static PulseRuntime {
         control: Mutex::new(PulseControlState::default()),
         wake: Condvar::new(),
         worker: Mutex::new(None),
+        pending: Mutex::new(Vec::with_capacity(FLUSH_BATCH_SIZE)),
+        flush_lock: Mutex::new(()),
+        privacy_cache: Mutex::new(None),
     })
 }
 
@@ -302,7 +324,7 @@ pub fn preview_retention(app: &AppHandle, retention_days: u32) -> AppResult<Puls
     let now = now_ms();
     state(app)
         .db
-        .with(|c| preview_telemetry_retention_detail(c, days, now))
+        .with_read(|c| preview_telemetry_retention_detail(c, days, now))
 }
 
 /// 预览按指定保留天数将清理的行数与受影响时间跨度（只读，不修改数据，P2-03 / D3 / Item 6）。
@@ -418,12 +440,10 @@ pub(crate) fn prune_telemetry_with_live_control(
     })
 }
 
-/// 校验媒体来源是否满足隐私策略（B1 / D1）：
-/// - 来源为空 / SMTC 来源读取失败时保守拦截（fail-closed，防止未知来源绕过隐私规则）；
-/// - 密码管理器一律拦截；
-/// - 若来源 `app_id` 匹配 `sr_apps` 中 `privacy_mode != 'capture'`（即 `ignore` 或 `track_only`），禁止落库媒体标题/艺人/专辑元数据；
-/// - DB 查询异常保守跳过（fail-closed）。
-pub(crate) fn media_source_allowed(conn: &Connection, app_id: &str) -> bool {
+fn media_source_allowed_against(
+    app_id: &str,
+    non_capture_entries: &[(String, String, String)],
+) -> bool {
     let raw = app_id.trim();
     if raw.is_empty() {
         return false;
@@ -442,39 +462,116 @@ pub(crate) fn media_source_allowed(conn: &Connection, app_id: &str) -> bool {
     if privacy_guard::is_password_manager(&lower) || privacy_guard::is_password_manager(&tail_exe) {
         return false;
     }
-    let mut stmt = match conn.prepare_cached(
-        "SELECT exe_key, display_name, privacy_mode FROM sr_apps WHERE privacy_mode <> 'capture'",
-    ) {
-        Ok(s) => s,
-        Err(_) => return false,
-    };
-    let rows = match stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-        ))
-    }) {
-        Ok(r) => r,
-        Err(_) => return false,
-    };
-    for row in rows {
-        let Ok((exe_key, display_name, _pm)) = row else {
-            return false;
-        };
-        let ek = exe_key.to_ascii_lowercase();
-        let ek_stem = ek.strip_suffix(".exe").unwrap_or(&ek);
-        let dn = display_name.to_ascii_lowercase();
-        if ek == lower
+    for (ek, ek_stem, dn) in non_capture_entries {
+        if ek == &lower
             || ek == tail
-            || ek == tail_exe
-            || (!ek_stem.is_empty() && (tail == ek_stem || lower.contains(ek_stem)))
-            || (!dn.is_empty() && (tail == dn || lower.contains(&dn)))
+            || ek == &tail_exe
+            || (!ek_stem.is_empty() && (tail == ek_stem || lower.contains(ek_stem.as_str())))
+            || (!dn.is_empty() && (tail == dn || lower.contains(dn.as_str())))
         {
             return false;
         }
     }
     true
+}
+
+fn load_non_capture_entries(conn: &Connection) -> Option<Vec<(String, String, String)>> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT exe_key, display_name FROM sr_apps WHERE privacy_mode <> 'capture'",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .ok()?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let Ok((exe_key, display_name)) = row else {
+            return None;
+        };
+        let ek = exe_key.to_ascii_lowercase();
+        let ek_stem = ek.strip_suffix(".exe").unwrap_or(&ek).to_string();
+        let dn = display_name.to_ascii_lowercase();
+        entries.push((ek, ek_stem, dn));
+    }
+    Some(entries)
+}
+
+fn media_source_allowed_cached(conn: &Connection, app_id: &str) -> bool {
+    let cur_gen = crate::screen_record::app_cache_gen();
+    let r = rt();
+    {
+        let cache = r.privacy_cache.lock();
+        if let Some(c) = cache.as_ref() {
+            if c.gen == cur_gen && c.refreshed_at.elapsed() < PRIVACY_CACHE_TTL {
+                return media_source_allowed_against(app_id, &c.entries);
+            }
+        }
+    }
+    let Some(entries) = load_non_capture_entries(conn) else {
+        return false;
+    };
+    let allowed = media_source_allowed_against(app_id, &entries);
+    *r.privacy_cache.lock() = Some(NonCaptureAppsCache {
+        gen: cur_gen,
+        refreshed_at: Instant::now(),
+        entries,
+    });
+    allowed
+}
+
+/// 校验媒体来源是否满足隐私策略（B1 / D1）：
+/// - 来源为空 / SMTC 来源读取失败时保守拦截（fail-closed，防止未知来源绕过隐私规则）；
+/// - 密码管理器一律拦截；
+/// - 若来源 `app_id` 匹配 `sr_apps` 中 `privacy_mode != 'capture'`（即 `ignore` 或 `track_only`），禁止落库媒体标题/艺人/专辑元数据；
+/// - DB 查询异常保守跳过（fail-closed）。
+#[cfg(test)]
+pub(crate) fn media_source_allowed(conn: &Connection, app_id: &str) -> bool {
+    let Some(entries) = load_non_capture_entries(conn) else {
+        return false;
+    };
+    media_source_allowed_against(app_id, &entries)
+}
+
+/// 将内存缓冲中的 2 秒遥测与媒体样本在单次 SQLite 事务中批量落盘（查询/暂停/配置变更/退出前即时刷盘，保证零延迟可见）。
+pub(crate) fn flush_pending(app: &AppHandle) {
+    let r = rt();
+    let _guard = r.flush_lock.lock();
+    let batch = {
+        let mut p = r.pending.lock();
+        if p.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *p)
+    };
+    let st = state(app);
+    if let Err(err) = st.db.with(|c| {
+        let tx = c.unchecked_transaction()?;
+        for item in &batch {
+            insert_telemetry_sample(&tx, &item.sample)?;
+            if let Some(m) = item.media.as_ref() {
+                if media_source_allowed_cached(&tx, &m.app_id) {
+                    let span_start = item
+                        .ts_ms
+                        .saturating_sub(item.period_ms)
+                        .max(item.media_break_ms);
+                    upsert_media_span_with_min_end(
+                        &tx,
+                        span_start,
+                        item.ts_ms,
+                        m,
+                        item.media_break_ms,
+                    )?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }) {
+        tracing::warn!("批量写入 Pulse 遥测样本失败（{} 条）：{err}", batch.len());
+    }
 }
 
 /// 生产周期等待与停止唤醒原语（供 `sampler_loop` 与并发退出压力测试共用，B2）。
@@ -504,17 +601,33 @@ fn sampler_loop(app: AppHandle) {
             let mut c = r.control.lock();
             loop {
                 if c.stop {
+                    drop(c);
+                    flush_pending(&app);
                     return;
                 }
                 if c.revision != seen_rev {
                     reader.reset();
                     seen_rev = c.revision;
                     last_tick = None;
+                    let has_pending = !r.pending.lock().is_empty();
+                    if has_pending {
+                        drop(c);
+                        flush_pending(&app);
+                        c = r.control.lock();
+                        continue;
+                    }
                 }
                 if c.master_enabled && c.cfg.any_hardware_enabled() {
                     break (c.cfg.clone(), c.revision, c.media_break_ms);
                 }
                 last_tick = None;
+                let has_pending = !r.pending.lock().is_empty();
+                if has_pending {
+                    drop(c);
+                    flush_pending(&app);
+                    c = r.control.lock();
+                    continue;
+                }
                 r.wake.wait(&mut c);
             }
         };
@@ -537,7 +650,7 @@ fn sampler_loop(app: AppHandle) {
         let sample = reader.sample(&cfg, ts_ms, period_ms);
         let media = if cfg.media { read_active_media() } else { None };
 
-        // 在途采样完成后、真正写库前再次持同一把 control 锁核验未停止、总开关仍开且配置代次未变（B4）
+        // 在途采样完成后、入队前再次持同一把 control 锁核验未停止、总开关仍开且配置代次未变（B4）
         let still_valid = {
             let c = r.control.lock();
             !c.stop && c.master_enabled && c.revision == snap_rev && c.cfg.any_hardware_enabled()
@@ -546,31 +659,22 @@ fn sampler_loop(app: AppHandle) {
             continue;
         }
 
-        let st = state(&app);
-        if let Err(err) = st.db.with(|c| {
-            // 持 DB 锁后再确认一次未停用，防止等锁期间关停仍落库
-            let live_ok = {
-                let ctrl = r.control.lock();
-                !ctrl.stop
-                    && ctrl.master_enabled
-                    && ctrl.revision == snap_rev
-                    && ctrl.cfg.any_hardware_enabled()
-            };
-            if !live_ok {
-                return Ok(());
-            }
-            insert_telemetry_sample(c, &sample)?;
-            if let Some(m) = media.as_ref() {
-                if media_source_allowed(c, &m.app_id) {
-                    let span_start = ts_ms.saturating_sub(period_ms).max(media_break_ms);
-                    upsert_media_span_with_min_end(c, span_start, ts_ms, m, media_break_ms)?;
-                }
-            }
-            Ok(())
-        }) {
-            tracing::warn!("写入 Pulse 遥测样本失败：{err}");
+        let should_flush = {
+            let mut p = r.pending.lock();
+            p.push(PendingPulseWrite {
+                sample,
+                media,
+                ts_ms,
+                period_ms,
+                media_break_ms,
+            });
+            p.len() >= FLUSH_BATCH_SIZE
+        };
+        if should_flush {
+            flush_pending(&app);
         }
 
+        let st = state(&app);
         if cfg.raw_retention_days > 0
             && last_prune.is_none_or(|t| t.elapsed() >= RETENTION_CHECK_INTERVAL)
         {
@@ -597,6 +701,7 @@ fn sampler_loop(app: AppHandle) {
             snap_rev,
             Duration::from_millis(SAMPLE_PERIOD_MS as u64),
         ) {
+            flush_pending(&app);
             return;
         }
     }
@@ -945,7 +1050,7 @@ pub fn query_pulse_range(
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    // 仅加载区间内涉及的应用档案（避免全表搬运）
+    // 仅加载区间内涉及的应用档案（单条 IN 批量查询替代 N+1 逐行查询）
     let mut app_ids: BTreeSet<i64> = BTreeSet::new();
     for a in &activities {
         if let Some(id) = a.app_id {
@@ -954,24 +1059,25 @@ pub fn query_pulse_range(
     }
     let mut apps = Vec::with_capacity(app_ids.len());
     if !app_ids.is_empty() {
-        let mut app_stmt = conn.prepare(
-            "SELECT id, exe_key, display_name, icon_rel_path, dominant_color
-             FROM sr_apps WHERE id = ?1",
-        )?;
-        for id in app_ids {
-            if let Some(info) = app_stmt
-                .query_row([id], |r| {
-                    Ok(PulseAppInfo {
-                        id: r.get(0)?,
-                        exe_key: r.get(1)?,
-                        display_name: r.get(2)?,
-                        icon_rel_path: r.get(3)?,
-                        dominant_color: r.get(4)?,
-                    })
+        let ids: Vec<i64> = app_ids.into_iter().collect();
+        for chunk in ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT id, exe_key, display_name, icon_rel_path, dominant_color
+                 FROM sr_apps WHERE id IN ({placeholders})"
+            );
+            let mut app_stmt = conn.prepare(&sql)?;
+            let rows = app_stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok(PulseAppInfo {
+                    id: r.get(0)?,
+                    exe_key: r.get(1)?,
+                    display_name: r.get(2)?,
+                    icon_rel_path: r.get(3)?,
+                    dominant_color: r.get(4)?,
                 })
-                .optional()?
-            {
-                apps.push(info);
+            })?;
+            for info in rows {
+                apps.push(info?);
             }
         }
     }
@@ -1221,10 +1327,11 @@ pub fn query_range(
     end_ms: i64,
     max_points: Option<usize>,
 ) -> AppResult<PulseRangeSnapshot> {
+    flush_pending(app);
     let limit = max_points.unwrap_or(640);
     state(app)
         .db
-        .with(|c| query_pulse_range(c, start_ms, end_ms, limit))
+        .with_read(|c| query_pulse_range(c, start_ms, end_ms, limit))
 }
 
 #[cfg(test)]

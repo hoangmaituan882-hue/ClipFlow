@@ -4320,6 +4320,77 @@ pub fn search_frames_fts_in_range_capture_only(
     Ok(Vec::new())
 }
 
+fn escape_like_pattern(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4);
+    out.push('%');
+    for ch in raw.chars().take(64) {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out.push('%');
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_frames_like_bounds(
+    conn: &Connection,
+    raw_query: &str,
+    app_id: Option<i64>,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+    starred_only: bool,
+    limit: i64,
+    capture_only: bool,
+) -> AppResult<Vec<SrFrameItem>> {
+    let lim = limit.clamp(1, 200);
+    let star_flag: i64 = if starred_only { 1 } else { 0 };
+    let cap_clause = if capture_only {
+        "AND a.privacy_mode = 'capture' AND COALESCE(f.ocr_status, 'legacy') IN ('done', 'legacy')"
+    } else {
+        ""
+    };
+    let pat = escape_like_pattern(raw_query);
+    let sql = format!(
+        "SELECT f.id, f.ts_ms, f.session_id, f.app_id,
+                a.exe_key, a.display_name, a.icon_rel_path, a.dominant_color,
+                COALESCE(t.subwindow_name, ''), t.domain,
+                f.rel_path, f.width, f.height, f.bytes, f.ocr_text, f.redactions_json, f.kpm,
+                COALESCE(f.starred, 0), COALESCE(f.note, ''),
+                COALESCE(f.ocr_engine, 'system'), f.ocr_confidence, COALESCE(f.ocr_degraded, 0), f.ocr_upgraded_at,
+                COALESCE(f.ocr_status, 'legacy'), f.ocr_error, COALESCE(f.file_rev, 1)
+         FROM sr_frames f
+         JOIN sr_apps a ON a.id = f.app_id
+         LEFT JOIN sr_title_dict t ON t.id = f.title_id
+         WHERE (f.ocr_text LIKE ?1 ESCAPE '\\'
+                OR COALESCE(t.subwindow_name, '') LIKE ?1 ESCAPE '\\'
+                OR COALESCE(t.domain, '') LIKE ?1 ESCAPE '\\'
+                OR a.display_name LIKE ?1 ESCAPE '\\'
+                OR COALESCE(f.note, '') LIKE ?1 ESCAPE '\\')
+           AND (?2 IS NULL OR f.app_id = ?2)
+           AND (?3 IS NULL OR f.ts_ms >= ?3)
+           AND (?4 IS NULL OR f.ts_ms < ?4)
+           AND (?5 = 0 OR COALESCE(f.starred, 0) <> 0)
+           {cap_clause}
+         ORDER BY f.ts_ms DESC
+         LIMIT ?6"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(
+        params![pat, app_id, start_ms, end_ms, star_flag, lim],
+        row_to_frame,
+    )?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
 fn search_frames_fts_inner(
     conn: &Connection,
     query: &str,
@@ -4336,16 +4407,61 @@ fn search_frames_fts_inner(
         }
         None => (None, None),
     };
-    search_frames_fts_bounds(
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return search_frames_fts_bounds(
+            conn,
+            None,
+            app_id,
+            day_lo,
+            day_hi,
+            starred_only,
+            limit,
+            capture_only,
+            false,
+        );
+    }
+    if let Some(strict_expr) = tokenize::match_query(trimmed) {
+        let strict = search_frames_fts_bounds(
+            conn,
+            Some(strict_expr),
+            app_id,
+            day_lo,
+            day_hi,
+            starred_only,
+            limit,
+            capture_only,
+            false,
+        )?;
+        if !strict.is_empty() {
+            return Ok(strict);
+        }
+        if let Some(or_expr) = tokenize::match_query_relaxed_or(trimmed) {
+            let relaxed = search_frames_fts_bounds(
+                conn,
+                Some(or_expr),
+                app_id,
+                day_lo,
+                day_hi,
+                starred_only,
+                limit,
+                capture_only,
+                true,
+            )?;
+            if !relaxed.is_empty() {
+                return Ok(relaxed);
+            }
+        }
+    }
+    search_frames_like_bounds(
         conn,
-        tokenize::match_query(query),
+        trimmed,
         app_id,
         day_lo,
         day_hi,
         starred_only,
         limit,
         capture_only,
-        false,
     )
 }
 
@@ -6756,6 +6872,83 @@ mod tests {
             assert_eq!(cached.totals.active_ms, uncached.totals.active_ms);
             assert_eq!(cached.unassigned_count, uncached.unassigned_count);
             assert_eq!(cached.projects[0].today_ms, uncached.projects[0].today_ms);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn search_frames_relaxed_or_and_symbol_like_fallback() {
+        let db = crate::storage::Db::open_in_memory().unwrap();
+        let day_key = "2026-12-20";
+        let (day_s, _) = local_day_bounds(day_key).unwrap();
+        db.with(|c| {
+            let app = upsert_app(
+                c,
+                &UpsertAppParams {
+                    exe_key: "code.exe",
+                    display_name: "VS Code",
+                    exe_path: None,
+                    icon_rel_path: None,
+                    dominant_color: None,
+                    default_stage: "flow",
+                },
+            )?;
+            let f1 = insert_frame(
+                c,
+                &InsertFrameParams {
+                    ts_ms: day_s + 60_000,
+                    session_id: None,
+                    app_id: app.id,
+                    title_id: None,
+                    rel_path: "a.jpg",
+                    width: 100,
+                    height: 100,
+                    bytes: 100,
+                    dhash_hex: "01",
+                    ocr_text: "灵动岛样式调整 #ff6b00",
+                    fts_extra: "",
+                    ocr_blocks_json: None,
+                    redactions_json: Some("[]"),
+                    kpm: 0,
+                },
+            )?;
+            let _f2 = insert_frame(
+                c,
+                &InsertFrameParams {
+                    ts_ms: day_s + 120_000,
+                    session_id: None,
+                    app_id: app.id,
+                    title_id: None,
+                    rel_path: "b.jpg",
+                    width: 100,
+                    height: 100,
+                    bytes: 100,
+                    dhash_hex: "02",
+                    ocr_text: "普通终端输出",
+                    fts_extra: "",
+                    ocr_blocks_json: None,
+                    redactions_json: Some("[]"),
+                    kpm: 0,
+                },
+            )?;
+
+            // 1. 多词口语查询（严格 AND 零命中 → 宽松 OR 命中 f1）
+            let or_hits = search_frames_fts(c, "灵动岛 火星词", None, Some(day_key), false, 20)?;
+            assert_eq!(or_hits.len(), 1);
+            assert_eq!(or_hits[0].id, f1);
+
+            // 2. 纯符号查询（match_query 为 None → LIKE 精确过滤，绝不误返回全部无关帧）
+            let sym_hits = search_frames_fts(c, "#", None, Some(day_key), false, 20)?;
+            assert_eq!(sym_hits.len(), 1);
+            assert_eq!(sym_hits[0].id, f1);
+
+            let miss_sym = search_frames_fts(c, "@@@", None, Some(day_key), false, 20)?;
+            assert!(miss_sym.is_empty());
+
+            // 3. 空查询仍按最新倒序返回两帧
+            let all_hits = search_frames_fts(c, "   ", None, Some(day_key), false, 20)?;
+            assert_eq!(all_hits.len(), 2);
             Ok(())
         })
         .unwrap();

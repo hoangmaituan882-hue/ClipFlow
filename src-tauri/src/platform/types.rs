@@ -113,6 +113,18 @@ pub struct AppInfo {
     pub exe_path: Option<PathBuf>,
 }
 
+/// 系统免打扰探测快照（参考 Mystic-Stars/echo `dnd.rs`，使用 `SHQueryUserNotificationState`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemDndState {
+    /// 前台全屏（视频、D3D 全屏游戏、全屏商店应用）
+    pub fullscreen: bool,
+    /// 演示模式（`QUNS_PRESENTATION_MODE`，如 PPT 全屏放映）
+    pub presentation: bool,
+    /// 系统安静时间 / 专注状态（`QUNS_QUIET_TIME`）
+    pub focus_assist: bool,
+}
+
 /// 剪贴板一次变化时读到的全部格式。
 #[derive(Clone, Debug, Default)]
 pub struct ClipboardSnapshot {

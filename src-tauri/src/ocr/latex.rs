@@ -736,8 +736,9 @@ fn load(dir: &Path) -> AppResult<Model> {
     })
 }
 
-fn unload() {
-    *MODEL.lock() = None;
+pub(crate) fn unload() -> bool {
+    // try_lock 避免阻塞正在运行的公式识别推理；无活跃推理时立刻卸载 3 套 ONNX 会话（~200MB）
+    MODEL.try_lock().and_then(|mut guard| guard.take()).is_some()
 }
 
 /// 闲置一段时间后卸掉模型（只起一个看门的线程）

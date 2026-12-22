@@ -1,4 +1,4 @@
-/* 离线内置便签字体：
+/* 离线内置便签字体（外置至 resources/fonts，经 appfont: 自定义协议按需读盘，避免 53MB 嵌入可执行映像）：
    - 悠哉手写体（Yozai）：源自日本 Y.OzFont，覆盖 CJK 基本区 + 8105 规范汉字 + 原生日语假名
    - 品如手写体（Pinru Hand）：温润自然手写风
    - cjkFonts 全濑体（Allseto）：清爽圆润手写体，覆盖超大 CJK 字符集
@@ -8,7 +8,10 @@
 
 @font-face {
   font-family: 'Yozai';
-  src: url('/fonts/Yozai-Regular.woff2') format('woff2');
+  src:
+    url('http://appfont.localhost/Yozai-Regular.woff2') format('woff2'),
+    url('appfont://localhost/Yozai-Regular.woff2') format('woff2'),
+    url('/fonts/Yozai-Regular.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: swap;
@@ -16,7 +19,10 @@
 
 @font-face {
   font-family: 'LXGW WenKai Screen';
-  src: url('/fonts/LXGWWenKaiGBScreen.woff2') format('woff2');
+  src:
+    url('http://appfont.localhost/LXGWWenKaiGBScreen.woff2') format('woff2'),
+    url('appfont://localhost/LXGWWenKaiGBScreen.woff2') format('woff2'),
+    url('/fonts/LXGWWenKaiGBScreen.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: swap;
@@ -24,7 +30,10 @@
 
 @font-face {
   font-family: 'Clawd Mono';
-  src: url('/fonts/ClawdMono-VF.woff2') format('woff2');
+  src:
+    url('http://appfont.localhost/ClawdMono-VF.woff2') format('woff2'),
+    url('appfont://localhost/ClawdMono-VF.woff2') format('woff2'),
+    url('/fonts/ClawdMono-VF.woff2') format('woff2');
   font-weight: 100 800;
   font-style: normal;
   font-display: swap;
@@ -32,7 +41,10 @@
 
 @font-face {
   font-family: 'Pinru Hand';
-  src: url('/fonts/PinruHand.woff2') format('woff2');
+  src:
+    url('http://appfont.localhost/PinruHand.woff2') format('woff2'),
+    url('appfont://localhost/PinruHand.woff2') format('woff2'),
+    url('/fonts/PinruHand.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: swap;
@@ -40,7 +52,10 @@
 
 @font-face {
   font-family: 'cjkFonts Allseto';
-  src: url('/fonts/Allseto.woff2') format('woff2');
+  src:
+    url('http://appfont.localhost/Allseto.woff2') format('woff2'),
+    url('appfont://localhost/Allseto.woff2') format('woff2'),
+    url('/fonts/Allseto.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: swap;
@@ -48,7 +63,10 @@
 
 @font-face {
   font-family: 'YangRenDongZhuShi';
-  src: url('/fonts/YangRenDongZhuShi-Extralight.woff2') format('woff2');
+  src:
+    url('http://appfont.localhost/YangRenDongZhuShi-Extralight.woff2') format('woff2'),
+    url('appfont://localhost/YangRenDongZhuShi-Extralight.woff2') format('woff2'),
+    url('/fonts/YangRenDongZhuShi-Extralight.woff2') format('woff2');
   font-weight: 200;
   font-style: normal;
   font-display: swap;
@@ -56,7 +74,10 @@
 
 @font-face {
   font-family: 'YangRenDongZhuShi';
-  src: url('/fonts/YangRenDongZhuShi-Light.woff2') format('woff2');
+  src:
+    url('http://appfont.localhost/YangRenDongZhuShi-Light.woff2') format('woff2'),
+    url('appfont://localhost/YangRenDongZhuShi-Light.woff2') format('woff2'),
+    url('/fonts/YangRenDongZhuShi-Light.woff2') format('woff2');
   font-weight: 300;
   font-style: normal;
   font-display: swap;
@@ -64,7 +85,10 @@
 
 @font-face {
   font-family: 'YangRenDongZhuShi';
-  src: url('/fonts/YangRenDongZhuShi-Regular.woff2') format('woff2');
+  src:
+    url('http://appfont.localhost/YangRenDongZhuShi-Regular.woff2') format('woff2'),
+    url('appfont://localhost/YangRenDongZhuShi-Regular.woff2') format('woff2'),
+    url('/fonts/YangRenDongZhuShi-Regular.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: swap;
@@ -72,7 +96,10 @@
 
 @font-face {
   font-family: 'YangRenDongZhuShi';
-  src: url('/fonts/YangRenDongZhuShi-Medium.woff2') format('woff2');
+  src:
+    url('http://appfont.localhost/YangRenDongZhuShi-Medium.woff2') format('woff2'),
+    url('appfont://localhost/YangRenDongZhuShi-Medium.woff2') format('woff2'),
+    url('/fonts/YangRenDongZhuShi-Medium.woff2') format('woff2');
   font-weight: 500;
   font-style: normal;
   font-display: swap;
@@ -80,7 +107,10 @@
 
 @font-face {
   font-family: 'YangRenDongZhuShi';
-  src: url('/fonts/YangRenDongZhuShi-Semibold.woff2') format('woff2');
+  src:
+    url('http://appfont.localhost/YangRenDongZhuShi-Semibold.woff2') format('woff2'),
+    url('appfont://localhost/YangRenDongZhuShi-Semibold.woff2') format('woff2'),
+    url('/fonts/YangRenDongZhuShi-Semibold.woff2') format('woff2');
   font-weight: 600;
   font-style: normal;
   font-display: swap;
@@ -88,7 +118,10 @@
 
 @font-face {
   font-family: 'YangRenDongZhuShi';
-  src: url('/fonts/YangRenDongZhuShi-Bold.woff2') format('woff2');
+  src:
+    url('http://appfont.localhost/YangRenDongZhuShi-Bold.woff2') format('woff2'),
+    url('appfont://localhost/YangRenDongZhuShi-Bold.woff2') format('woff2'),
+    url('/fonts/YangRenDongZhuShi-Bold.woff2') format('woff2');
   font-weight: 700;
   font-style: normal;
   font-display: swap;
@@ -96,7 +129,10 @@
 
 @font-face {
   font-family: 'YangRenDongZhuShi';
-  src: url('/fonts/YangRenDongZhuShi-Heavy.woff2') format('woff2');
+  src:
+    url('http://appfont.localhost/YangRenDongZhuShi-Heavy.woff2') format('woff2'),
+    url('appfont://localhost/YangRenDongZhuShi-Heavy.woff2') format('woff2'),
+    url('/fonts/YangRenDongZhuShi-Heavy.woff2') format('woff2');
   font-weight: 800;
   font-style: normal;
   font-display: swap;

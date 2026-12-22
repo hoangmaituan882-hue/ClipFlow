@@ -37,7 +37,7 @@ import {
 import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { Tooltip } from '@/ui/overlays';
+import { Tooltip } from '@/ui/host';
 
 import {
   BRUSH_SIZES,
@@ -709,12 +709,62 @@ function DashChoices({ value, onChange }: { value: Dash; onChange: (d: Dash) => 
   );
 }
 
+/** 线宽波浪线示意（参考 Paco 细 / 中 / 粗 3 档波浪图标） */
+export function WaveWidthIcon({ weight }: { weight: 'thin' | 'medium' | 'thick' }) {
+  const sw = weight === 'thin' ? 1.5 : weight === 'medium' ? 2.4 : 3.4;
+  return (
+    <svg width="18" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2.5 9.5C4.5 3.5 7 3.5 9 7s4.5 3.5 6.5-2.5" />
+    </svg>
+  );
+}
+
+/** 环形（Loop）箭头图标（对应视频左上角环形箭头） */
+export function LoopArrowIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2.5 5.5C4.5 9 9.5 10.2 10.4 7.2c.6-2-1.8-3.3-3.1-1.6-1.5 2-.1 6.1 4.2 7.5l3.5 1" />
+      <path d="M12.2 11.2 15.2 14.1l-4 .9" />
+    </svg>
+  );
+}
+
 /** 箭头样式示意 */
-function ArrowStyleIcon({ style }: { style: ArrowStyle }) {
+export function ArrowStyleIcon({ style }: { style: ArrowStyle }) {
+  if (style === 'open') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M3 13 13 3M7.2 3H13v5.8" />
+      </svg>
+    );
+  }
+  if (style === 'hollow') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2.5 13.5 9.2 6.8" />
+        <path d="M13.5 2.5 7.2 4.8l4 4 2.3-6.3Z" />
+      </svg>
+    );
+  }
+  if (style === 'sticker') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        {/* 镂空外轮廓贴纸感粗箭头：深浅背景下对比度均清晰 */}
+        <path
+          d="M2.6 12.1 8.4 6.3 6.9 4.8a.6.6 0 0 1 .26-1l5.6-1.4a.6.6 0 0 1 .73.73l-1.4 5.6a.6.6 0 0 1-1 .26L9.6 7.5 3.8 13.3a.85.85 0 0 1-1.2-1.2Z"
+          fill="currentColor"
+          fillOpacity="0.28"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
   if (style === 'thin') return <ArrowUpRight size={14} strokeWidth={1.5} />;
   if (style === 'thick') return <ArrowUpRight size={14} strokeWidth={3} />;
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M3 13 13 3" />
       {style === 'double' && <path d="M8 3h5v5M3 8v5h5" />}
     </svg>
@@ -772,12 +822,34 @@ export const SubToolbar = forwardRef<
     }
     case 'arrow': {
       const o = options.arrow;
+      const styles: ArrowStyle[] = ['open', 'hollow', 'sticker', 'thin', 'thick', 'double', 'line'];
       body = (
         <>
           <SizeDots label={t('tools.lineWidth')} sizes={LINE_WIDTHS} value={o.lineWidth} onChange={(v) => set('arrow', { lineWidth: v })} />
           <Sep />
           <div className="an-group">
-            {(['thin', 'thick', 'line', 'double'] as ArrowStyle[]).map((st) => (
+            <Choice
+              label={t('tools.arrowLoop')}
+              active={o.lineShape === 'loop'}
+              onClick={() => set('arrow', { lineShape: o.lineShape === 'loop' ? 'straight' : 'loop' })}
+            >
+              <LoopArrowIcon size={16} />
+            </Choice>
+            {o.style !== 'sticker' && (
+              <Choice
+                label={t('tools.arrowOutline')}
+                active={o.outline}
+                onClick={() => set('arrow', { outline: !o.outline })}
+              >
+                <span className="an-textstyle an-textstyle--outline">
+                  <i>↗</i>
+                </span>
+              </Choice>
+            )}
+          </div>
+          <Sep />
+          <div className="an-group">
+            {styles.map((st) => (
               <Choice
                 key={st}
                 label={t(`tools.arrow${st[0]!.toUpperCase()}${st.slice(1)}`)}
@@ -788,8 +860,8 @@ export const SubToolbar = forwardRef<
               </Choice>
             ))}
           </div>
-          {/* 粗箭头是一整块实心形状，没有虚线 */}
-          {o.style !== 'thick' && (
+          {/* 实心渐宽/贴纸箭头不配虚线 */}
+          {o.style !== 'thick' && o.style !== 'sticker' && (
             <>
               <Sep />
               <DashChoices value={o.dash} onChange={(d) => set('arrow', { dash: d })} />
@@ -957,7 +1029,7 @@ export const SubToolbar = forwardRef<
           <div className="an-group">
             {FONT_SIZES.map((s, i) => (
               <Choice key={s} label={t('tools.fontSize')} active={o.fontSize === s} onClick={() => set('text', { fontSize: s })}>
-                <span className="an-choice__text" style={{ fontSize: 11 + i * 2 }}>
+                <span className="an-choice__text" style={{ fontSize: 10 + i * 2 }}>
                   A
                 </span>
               </Choice>
@@ -968,7 +1040,7 @@ export const SubToolbar = forwardRef<
           </div>
           <Sep />
           <div className="an-group">
-            {(['plain', 'fill', 'outline'] as TextStyle[]).map((st) => (
+            {(['plain', 'outline', 'fill'] as TextStyle[]).map((st) => (
               <Choice key={st} label={t(`tools.text${st[0]!.toUpperCase()}${st.slice(1)}`)} active={o.style === st} onClick={() => set('text', { style: st })}>
                 <span className={`an-textstyle an-textstyle--${st}`}>
                   <i>A</i>
@@ -976,6 +1048,28 @@ export const SubToolbar = forwardRef<
               </Choice>
             ))}
           </div>
+          {o.style === 'outline' && (
+            <>
+              <Sep />
+              <div className="an-group" role="group" aria-label={t('tools.textOutlineColor')}>
+                {[
+                  { id: 'auto', bg: 'linear-gradient(135deg, #fff 50%, #1c1c1e 50%)', label: t('tools.outlineAuto') },
+                  { id: '#FFFFFF', bg: '#FFFFFF', label: t('tools.outlineWhite') },
+                  { id: '#1C1C1E', bg: '#1C1C1E', label: t('tools.outlineBlack') },
+                ].map((oc) => (
+                  <button
+                    key={oc.id}
+                    type="button"
+                    className={clsx('an-color', (o.outlineColor || 'auto') === oc.id && 'an-color--active')}
+                    style={{ background: oc.bg }}
+                    aria-label={oc.label}
+                    title={oc.label}
+                    onClick={() => set('text', { outlineColor: oc.id })}
+                  />
+                ))}
+              </div>
+            </>
+          )}
           <Sep />
           <Colors value={o.color} onChange={(c) => set('text', { color: c })} />
         </>
@@ -984,7 +1078,16 @@ export const SubToolbar = forwardRef<
     }
   }
   return (
-    <div ref={ref} className={clsx('an-subtoolbar cn-glass', className)} style={style} onPointerDown={(e) => e.stopPropagation()}>
+    <div
+      ref={ref}
+      data-keep-text-edit
+      className={clsx('an-subtoolbar cn-glass', className)}
+      style={style}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        if ((e.target as HTMLElement).tagName !== 'INPUT') e.preventDefault();
+      }}
+    >
       {body}
     </div>
   );

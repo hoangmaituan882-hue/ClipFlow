@@ -1,17 +1,9 @@
-import {
-  Archive,
-  ArrowDownToLine,
-  ClipboardCheck,
-  Grip,
-  Layers,
-  Move,
-  Palette,
-  Pencil,
-  Pin,
-  Plus,
-  Trash2,
-} from 'lucide-react';
-import { useTranslation } from 'react-i18next';
+// 桌面便签纸卡 / 待办清单卡的独立浮层菜单构造器：
+// 走独立 `popmenu` 浮窗在卡片窗口外部弹出，彻底杜绝 220×220 / 360×180 小方贴裁切底部「收回 / 归档 / 删除」。
+
+import type { TFunction } from 'i18next';
+
+import type { NativeItem } from '@/ui/nativeMenu';
 
 import type { CardContentMode, CardDoneOrder } from '../notes/noteTodoBatch';
 import type {
@@ -20,8 +12,8 @@ import type {
   CardStackControls,
 } from './NoteCardModeView';
 
-export interface NoteCardContextMenuProps {
-  pos: { x: number; y: number };
+export interface CardMenuContext {
+  t: TFunction;
   pinned: boolean;
   hasSticker: boolean;
   todoTotal: number;
@@ -32,7 +24,6 @@ export interface NoteCardContextMenuProps {
   stackControls?: CardStackControls;
   collectorControls?: CardCollectorControls;
   onOpenAsStack?: () => void;
-  onClose: () => void;
   onEnterEdit: () => void;
   onOpenAppearance: () => void;
   onStartStickerEdit: () => void;
@@ -47,186 +38,181 @@ export interface NoteCardContextMenuProps {
   onDelete: () => void;
 }
 
-export function NoteCardContextMenu({
-  pos,
-  pinned,
-  hasSticker,
-  todoTotal,
-  todoDone,
-  canUndo,
-  contentMode,
-  doneOrder,
-  stackControls,
-  collectorControls,
-  onOpenAsStack,
-  onClose,
-  onEnterEdit,
-  onOpenAppearance,
-  onStartStickerEdit,
-  onChangeContentMode,
-  onChangeDoneOrder,
-  onBatchAction,
-  onResizePreset,
-  onTogglePin,
-  onOpenManager,
-  onDockBack,
-  onArchive,
-  onDelete,
-}: NoteCardContextMenuProps) {
-  const { t } = useTranslation();
+/** 纸卡尺寸快捷菜单（点击顶栏尺寸图标时只弹精简 3 项，直达不干扰） */
+export function buildCardSizeMenuItems(
+  t: TFunction,
+  onResizePreset: (preset: CardSizePreset) => void,
+): NativeItem[] {
+  return [
+    {
+      label: t('notes.cardMode.sizeSquare'),
+      shortcut: '220×220',
+      popIcon: 'originalSize',
+      onSelect: () => onResizePreset('square'),
+    },
+    {
+      label: t('notes.cardMode.sizeWide'),
+      shortcut: '360×180',
+      popIcon: 'originalSize',
+      onSelect: () => onResizePreset('wide'),
+    },
+    {
+      label: t('notes.cardMode.sizeTall'),
+      shortcut: '300×390',
+      popIcon: 'originalSize',
+      onSelect: () => onResizePreset('tall'),
+    },
+  ];
+}
 
-  const run = (fn: () => void) => () => {
-    onClose();
-    fn();
-  };
+/** 纸卡完整右键 / 更多操作菜单（低频分组收纳为可就地展开的子菜单，根菜单保持紧凑利落、绝不遮挡） */
+export function buildCardMoreMenuItems(ctx: CardMenuContext): NativeItem[] {
+  const { t } = ctx;
+  const items: NativeItem[] = [
+    {
+      label: t('notes.cardMode.edit'),
+      popIcon: 'edit',
+      onSelect: ctx.onEnterEdit,
+    },
+    {
+      label: t('notes.appearance.title'),
+      popIcon: 'palette',
+      onSelect: ctx.onOpenAppearance,
+    },
+  ];
 
-  return (
-    <div
-      className="hmn-card-mode__menu"
-      style={{ left: pos.x, top: pos.y }}
-      role="menu"
-      onPointerDown={(e) => e.stopPropagation()}
-    >
-      <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(onEnterEdit)}>
-        <span>{t('notes.cardMode.edit')}</span>
-        <Pencil size={12} />
-      </button>
-      <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(onOpenAppearance)}>
-        <span>{t('notes.appearance.title')}</span>
-        <Palette size={12} />
-      </button>
-      {hasSticker && (
-        <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(onStartStickerEdit)}>
-          <span>{t('notes.sticker.dragAdjust')}</span>
-          <Move size={12} />
-        </button>
-      )}
-      {todoTotal > 0 && (
-        <>
-          <div className="hmn-card-mode__menu-sep" />
-          <button
-            type="button"
-            className="hmn-card-mode__menu-item"
-            role="menuitem"
-            onClick={run(() => {
-              const order: CardContentMode[] = ['full', 'todos', 'next'];
-              onChangeContentMode(order[(order.indexOf(contentMode) + 1) % order.length] ?? 'full');
-            })}
-          >
-            <span>{t('notes.cardMode.viewMode')}</span>
-            <span>{t(`notes.cardMode.views.${contentMode}`)}</span>
-          </button>
-          <button
-            type="button"
-            className="hmn-card-mode__menu-item"
-            role="menuitem"
-            onClick={run(() => {
-              const order: CardDoneOrder[] = ['keep', 'bottom', 'collapse'];
-              onChangeDoneOrder(order[(order.indexOf(doneOrder) + 1) % order.length] ?? 'keep');
-            })}
-          >
-            <span>{t('notes.cardMode.doneOrder')}</span>
-            <span>{t(`notes.cardMode.orders.${doneOrder}`)}</span>
-          </button>
-          <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(() => onBatchAction('completeAll'))}>
-            <span>{t('notes.cardMode.completeAll')}</span>
-          </button>
-          <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(() => onBatchAction('resetAll'))}>
-            <span>{t('notes.cardMode.resetAll')}</span>
-          </button>
-          {todoDone > 0 && (
-            <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(() => onBatchAction('clearDone'))}>
-              <span>{t('notes.cardMode.clearDone')}</span>
-            </button>
-          )}
-          {canUndo && (
-            <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(() => onBatchAction('undo'))}>
-              <span>{t('notes.cardMode.undo')}</span>
-            </button>
-          )}
-        </>
-      )}
-      <div className="hmn-card-mode__menu-sep" />
-      <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(() => onResizePreset('square'))}>
-        <span>{t('notes.cardMode.sizeSquare')}</span>
-        <span>220×220</span>
-      </button>
-      <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(() => onResizePreset('wide'))}>
-        <span>{t('notes.cardMode.sizeWide')}</span>
-        <span>360×180</span>
-      </button>
-      <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(() => onResizePreset('tall'))}>
-        <span>{t('notes.cardMode.sizeTall')}</span>
-        <span>300×390</span>
-      </button>
-      <div className="hmn-card-mode__menu-sep" />
-      {collectorControls && (
-        <>
-          {collectorControls.isCurrent ? (
-            <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(collectorControls.onStop)}>
-              <span>{t('notes.collector.stop')}</span>
-              <ClipboardCheck size={12} />
-            </button>
-          ) : (
-            <>
-              <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(() => collectorControls.onStart('todo'))}>
-                <span>{t('notes.collector.startTodo')}</span>
-                <ClipboardCheck size={12} />
-              </button>
-              <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(() => collectorControls.onStart('quote'))}>
-                <span>{t('notes.collector.startQuote')}</span>
-              </button>
-              <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(() => collectorControls.onStart('paragraph'))}>
-                <span>{t('notes.collector.startParagraph')}</span>
-              </button>
-            </>
-          )}
-          <div className="hmn-card-mode__menu-sep" />
-        </>
-      )}
-      {stackControls ? (
-        <>
-          <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(stackControls.onAddNote)}>
-            <span>{t('notes.stack.addNote')}</span>
-            <Plus size={12} />
-          </button>
-          <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(stackControls.onCloseStack)}>
-            <span>{t('notes.stack.closeStack')}</span>
-            <Layers size={12} />
-          </button>
-          <div className="hmn-card-mode__menu-sep" />
-        </>
-      ) : (
-        onOpenAsStack && (
-          <>
-            <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(onOpenAsStack)}>
-              <span>{t('notes.stack.createFromCard')}</span>
-              <Layers size={12} />
-            </button>
-            <div className="hmn-card-mode__menu-sep" />
-          </>
-        )
-      )}
-      <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(onTogglePin)}>
-        <span>{pinned ? t('notes.unpin') : t('notes.pin')}</span>
-        <Pin size={12} />
-      </button>
-      <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(onOpenManager)}>
-        <span>{t('notes.allNotes')}</span>
-        <Grip size={12} />
-      </button>
-      <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(onDockBack)}>
-        <span>{t('notes.cardMode.dockBack')}</span>
-        <ArrowDownToLine size={12} />
-      </button>
-      <button type="button" className="hmn-card-mode__menu-item" role="menuitem" onClick={run(onArchive)}>
-        <span>{t('notes.archive')}</span>
-        <Archive size={12} />
-      </button>
-      <button type="button" className="hmn-card-mode__menu-item is-danger" role="menuitem" onClick={run(onDelete)}>
-        <span>{t('notes.delete')}</span>
-        <Trash2 size={12} />
-      </button>
-    </div>
+  if (ctx.hasSticker) {
+    items.push({
+      label: t('notes.sticker.dragAdjust'),
+      popIcon: 'move',
+      onSelect: ctx.onStartStickerEdit,
+    });
+  }
+
+  if (ctx.todoTotal > 0) {
+    const viewOrder: CardContentMode[] = ['checklist', 'full', 'todos', 'next'];
+    const doneOrderList: CardDoneOrder[] = ['keep', 'bottom', 'collapse'];
+    const todoSub: NativeItem[] = [
+      ...viewOrder.map((mode) => ({
+        label: t(`notes.cardMode.views.${mode}`),
+        checked: ctx.contentMode === mode,
+        onSelect: () => ctx.onChangeContentMode(mode),
+      })),
+      { separator: true },
+      ...doneOrderList.map((order) => ({
+        label: `${t('notes.cardMode.doneOrder')} · ${t(`notes.cardMode.orders.${order}`)}`,
+        checked: ctx.doneOrder === order,
+        onSelect: () => ctx.onChangeDoneOrder(order),
+      })),
+      { separator: true },
+      {
+        label: t('notes.cardMode.completeAll'),
+        onSelect: () => ctx.onBatchAction('completeAll'),
+      },
+      {
+        label: t('notes.cardMode.resetAll'),
+        onSelect: () => ctx.onBatchAction('resetAll'),
+      },
+    ];
+    if (ctx.todoDone > 0) {
+      todoSub.push({
+        label: t('notes.cardMode.clearDone'),
+        onSelect: () => ctx.onBatchAction('clearDone'),
+      });
+    }
+    if (ctx.canUndo) {
+      todoSub.push({
+        label: t('notes.cardMode.undo'),
+        onSelect: () => ctx.onBatchAction('undo'),
+      });
+    }
+    items.push({
+      label: `${t('notes.cardMode.viewMode')} (${t(`notes.cardMode.views.${ctx.contentMode}`)})`,
+      popIcon: 'listChecks',
+      submenu: todoSub,
+    });
+  }
+
+  items.push({
+    label: t('notes.cardMode.size'),
+    popIcon: 'originalSize',
+    submenu: buildCardSizeMenuItems(t, ctx.onResizePreset),
+  });
+
+  if (ctx.collectorControls) {
+    const cc = ctx.collectorControls;
+    if (cc.isCurrent) {
+      items.push({
+        label: t('notes.collector.stop'),
+        popIcon: 'clipboardCheck',
+        onSelect: cc.onStop,
+      });
+    } else {
+      items.push({
+        label: t('notes.collector.startTodo'),
+        popIcon: 'clipboardCheck',
+        submenu: [
+          { label: t('notes.collector.startTodo'), onSelect: () => cc.onStart('todo') },
+          { label: t('notes.collector.startQuote'), onSelect: () => cc.onStart('quote') },
+          { label: t('notes.collector.startParagraph'), onSelect: () => cc.onStart('paragraph') },
+        ],
+      });
+    }
+  }
+
+  if (ctx.stackControls) {
+    items.push(
+      { separator: true },
+      {
+        label: t('notes.stack.addNote'),
+        popIcon: 'plus',
+        onSelect: ctx.stackControls.onAddNote,
+      },
+      {
+        label: t('notes.stack.closeStack'),
+        popIcon: 'layers',
+        onSelect: ctx.stackControls.onCloseStack,
+      },
+    );
+  } else if (ctx.onOpenAsStack) {
+    items.push({
+      label: t('notes.stack.createFromCard'),
+      popIcon: 'layers',
+      onSelect: ctx.onOpenAsStack,
+    });
+  }
+
+  items.push(
+    { separator: true },
+    {
+      label: ctx.pinned ? t('notes.unpin') : t('notes.pin'),
+      popIcon: 'pinTop',
+      checked: ctx.pinned,
+      onSelect: ctx.onTogglePin,
+    },
+    {
+      label: t('notes.allNotes'),
+      popIcon: 'grid',
+      onSelect: ctx.onOpenManager,
+    },
+    {
+      label: t('notes.cardMode.dockBack'),
+      popIcon: 'dockBack',
+      onSelect: ctx.onDockBack,
+    },
+    {
+      label: t('notes.archive'),
+      popIcon: 'archive',
+      onSelect: ctx.onArchive,
+    },
+    { separator: true },
+    {
+      label: t('notes.delete'),
+      popIcon: 'trash',
+      danger: true,
+      onSelect: ctx.onDelete,
+    },
   );
+
+  return items;
 }

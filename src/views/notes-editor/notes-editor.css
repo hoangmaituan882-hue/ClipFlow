@@ -20,7 +20,6 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  will-change: transform, opacity, border-radius;
   /* 滚动条滑块自动融入当前贴纸纸面字色 */
   --cn-scrollbar-thumb: color-mix(in srgb, currentColor 22%, transparent);
   --cn-scrollbar-thumb-hover: color-mix(in srgb, currentColor 42%, transparent);
@@ -42,6 +41,18 @@
     --cn-scrollbar-thumb-hover: color-mix(in srgb, currentColor 76%, transparent);
     --cn-scrollbar-thumb-active: color-mix(in srgb, currentColor 90%, transparent);
   }
+}
+
+/* 仅在活跃运动阶段临时提升合成层，闲置常驻桌面纸卡不占常驻 GPU 显存 */
+.hmn-editor-card.is-lifted,
+.hmn-editor-card.is-morphing,
+.hmn-editor-card.is-dock-hover,
+.hmn-editor-card.is-focus-pulse,
+.hmn-editor-card.is-paper-tap,
+.hmn-editor-card.is-to-card,
+.hmn-editor-card.is-to-edit,
+.hmn-editor-card.is-preset-morph {
+  will-change: transform, opacity;
 }
 
 /* 拖拽撕离/移动时的纸张微抬投影 */
@@ -79,6 +90,82 @@
 
 .hmn-editor-card.is-focus-pulse {
   animation: hmn-focus-pulse 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ── 编辑态 ↔ 桌面纸卡 物理贴合过渡动效（纯 transform + opacity，零回流、零常驻层） ── */
+@keyframes hmn-settle-to-card {
+  0% {
+    transform: translate3d(0, -5px, 0) scale(1.032);
+  }
+  58% {
+    transform: translate3d(0, 1.5px, 0) scale(0.986);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hmn-lift-to-edit {
+  0% {
+    opacity: 0.92;
+    transform: translate3d(0, 3px, 0) scale(0.974);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hmn-preset-settle {
+  0% {
+    transform: scale(0.962);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes hmn-card-sheen-pass {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -55%, 0) skewY(-6deg);
+  }
+  32% {
+    opacity: 0.26;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 125%, 0) skewY(-6deg);
+  }
+}
+
+.hmn-card-settle-sheen {
+  position: absolute;
+  inset: -20% -10%;
+  z-index: 38;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.65) 48%,
+    transparent 100%
+  );
+  will-change: transform, opacity;
+  animation: hmn-card-sheen-pass 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hmn-editor-card.is-to-card {
+    animation: hmn-settle-to-card 290ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .hmn-editor-card.is-to-edit {
+    animation: hmn-lift-to-edit 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .hmn-editor-card.is-preset-morph {
+    animation: hmn-preset-settle 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
 }
 
 /* 顶部栏：左侧双圆点 + 粗体标题 + 右侧 Saved · now + Pin 钉住（空白处按住可拖拽） */
@@ -1157,7 +1244,8 @@
   .hmn-drop-veil,
   .hmn-drop-veil__frame,
   .hmn-drop-veil__cards,
-  .hmn-drop-veil__sheet {
+  .hmn-drop-veil__sheet,
+  .hmn-card-settle-sheen {
     transition: none !important;
     animation: none !important;
   }

@@ -80,8 +80,13 @@ pub fn enter(app: &AppHandle, session_id: u64, monitor: MonitorId) -> AppResult<
     });
 
     let ui = app.clone();
+    let poll_stop = stop.clone();
+    let poll_info = info.clone();
     app.run_on_main_thread(move || {
-        // 冻结的画面撤掉露出真实桌面；遮罩全部穿透，鼠标移到能点的地方再打开（`poll`）
+        if poll_stop.load(Ordering::SeqCst) {
+            return;
+        }
+        // 冻结的画面撤掉露出真实桌面；遮罩先全部穿透，随后再启动轮询线程（严格保证不会与 poll 的 set_ignore_cursor_events(false) 竞态倒序）
         platform::backdrop::hide_all();
         overlay::for_each(&ui, |w| {
             let _ = w.set_ignore_cursor_events(true);
@@ -93,12 +98,14 @@ pub fn enter(app: &AppHandle, session_id: u64, monitor: MonitorId) -> AppResult<
                 monitor_id: monitor.0,
             },
         );
+        let poll_app = ui.clone();
+        if let Err(err) = std::thread::Builder::new()
+            .name("record-prep".into())
+            .spawn(move || poll(&poll_app, &poll_stop, &rx, &poll_info))
+        {
+            tracing::warn!("启动录制准备轮询线程失败：{err}");
+        }
     })?;
-
-    let poll_app = app.clone();
-    std::thread::Builder::new()
-        .name("record-prep".into())
-        .spawn(move || poll(&poll_app, &stop, &rx, &info))?;
     tracing::info!(session = session_id, %monitor, "录制准备：遮罩改成穿透");
     Ok(())
 }

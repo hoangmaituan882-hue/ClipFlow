@@ -220,17 +220,49 @@ html[data-view='editor'][data-glass='off'] #root {
 .ocr-foot {
   display: flex;
   align-items: center;
-  gap: var(--cn-space-2);
-  height: 52px;
+  justify-content: space-between;
+  gap: var(--cn-space-3);
+  height: 50px;
   padding: 0 var(--cn-space-4);
   flex: none;
+  overflow: hidden;
 }
-.ocr-toggle {
+.ocr-foot__actions {
   display: flex;
   align-items: center;
   gap: var(--cn-space-2);
-  font: var(--cn-text-body);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ocr-foot__actions::-webkit-scrollbar {
+  display: none;
+}
+.ocr-foot__actions > * {
+  flex: none;
+}
+.ocr-foot__toggles {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: none;
+  padding-left: var(--cn-space-3);
+  border-left: 1px solid var(--cn-separator);
+}
+.ocr-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  white-space: nowrap;
+  font: var(--cn-text-footnote);
   color: var(--cn-label-secondary);
+  cursor: pointer;
+  user-select: none;
+  transition: color 140ms var(--cn-ease-out);
+}
+.ocr-toggle:hover {
+  color: var(--cn-label);
 }
 
 /* ── 图片查看器 ── */
@@ -552,157 +584,4 @@ html[data-view='editor'][data-glass='off'] #root {
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-/* ==================== OCR 生成便签清单弹层 ==================== */
-
-.ocr-checklist-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  background: rgba(0, 0, 0, 0.36);
-  backdrop-filter: blur(4px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-}
-
-.ocr-checklist-modal {
-  width: min(440px, 100%);
-  max-height: min(520px, 85vh);
-  border-radius: 14px;
-  padding: 14px 16px;
-  background: var(--cn-surface, #1e1e22);
-  color: var(--cn-ink, #f5f5f7);
-  border: 1px solid var(--cn-border, rgba(255, 255, 255, 0.12));
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.ocr-checklist-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.ocr-checklist-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13.5px;
-  font-weight: 650;
-}
-
-.ocr-checklist-close {
-  border: none;
-  background: transparent;
-  color: inherit;
-  opacity: 0.7;
-  cursor: pointer;
-  padding: 4px;
-  border-radius: 6px;
-}
-
-.ocr-checklist-close:hover {
-  opacity: 1;
-  background: rgba(128, 128, 128, 0.16);
-}
-
-.ocr-checklist-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.ocr-checklist-label {
-  font-size: 11.5px;
-  opacity: 0.72;
-}
-
-.ocr-checklist-select,
-.ocr-checklist-input,
-.ocr-checklist-row-input {
-  height: 30px;
-  border-radius: 8px;
-  border: 1px solid var(--cn-border, rgba(128, 128, 128, 0.28));
-  background: var(--cn-bg, rgba(128, 128, 128, 0.08));
-  color: inherit;
-  padding: 0 9px;
-  font-size: 12.5px;
-}
-
-.ocr-checklist-list {
-  flex: 1;
-  min-height: 90px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 2px 0;
-}
-
-.ocr-checklist-empty {
-  margin: 12px 0;
-  text-align: center;
-  font-size: 12px;
-  opacity: 0.65;
-}
-
-.ocr-checklist-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.ocr-checklist-cb {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  border: 1.5px solid currentColor;
-  background: transparent;
-  color: inherit;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-  padding: 0;
-}
-
-.ocr-checklist-cb.is-on {
-  background: var(--cn-accent, #3b82f6);
-  border-color: var(--cn-accent, #3b82f6);
-  color: #ffffff;
-}
-
-.ocr-checklist-row-input {
-  flex: 1;
-  min-width: 0;
-  height: 28px;
-}
-
-.ocr-checklist-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--cn-border, rgba(128, 128, 128, 0.18));
-}
-
-.ocr-checklist-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.ocr-checklist-btns {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }

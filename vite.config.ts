@@ -1,13 +1,37 @@
+import { createReadStream, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
 const root = dirname(fileURLToPath(import.meta.url));
+const externalFontsDir = resolve(root, 'src-tauri/resources/fonts');
 
 // 所有窗口共用一个 index.html，按窗口标签选视图（src/main.tsx），每个视图按需懒加载。
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'serve-external-notes-fonts',
+      configureServer(server) {
+        server.middlewares.use('/fonts', (req, res, next) => {
+          const name = (req.url ?? '').split('?')[0]?.replace(/^\/+/, '') ?? '';
+          if (!/^[A-Za-z0-9._-]+\.woff2$/.test(name)) {
+            next();
+            return;
+          }
+          const file = resolve(externalFontsDir, name);
+          if (!existsSync(file)) {
+            next();
+            return;
+          }
+          res.setHeader('Content-Type', 'font/woff2');
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          createReadStream(file).pipe(res);
+        });
+      },
+    },
+  ],
   resolve: {
     alias: {
       '@': resolve(root, 'src'),
@@ -32,6 +56,19 @@ export default defineConfig({
     minify: 'esbuild',
     sourcemap: false,
     chunkSizeWarningLimit: 800,
+    rollupOptions: {
+      output: {
+        // 合并碎片微块，并将分散在 130+ 个 <1KB 共享文件里的 lucide-react 图标合为单一缓存块，
+        // 把窗口冷启动的 40–60 路 tauri:// 协议瀑布请求压缩至个位数
+        experimentalMinChunkSize: 8_000,
+        manualChunks(id) {
+          if (id.includes('node_modules/lucide-react/') || id.includes('node_modules\\lucide-react\\')) {
+            return 'lucide-icons';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   test: {
     environment: 'node',

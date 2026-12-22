@@ -5,8 +5,10 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { readableOn } from '@/lib/format';
+
 import type { AnnotationEngine } from './engine';
-import { TEXT_FONT, TEXT_LINE_HEIGHT } from './model';
+import { resolveOutlineColor, TEXT_FONT, TEXT_LINE_HEIGHT } from './model';
 
 export function useEngineVersion(engine: AnnotationEngine): number {
   return useSyncExternalStore(
@@ -39,6 +41,14 @@ export function TextEditor({ engine, displayScale }: { engine: AnnotationEngine;
   // 还没打字时按提示文字的宽度摆框，免得只剩一条细缝
   const size = engine.textSize({ ...draft, content: draft.content || placeholder });
   const fontPx = draft.fontSize / displayScale;
+  const isFill = draft.style === 'fill';
+  const isOutline = draft.style === 'outline';
+  const outlineCol = resolveOutlineColor(draft.color, draft.outlineColor);
+  const strokePx = Math.max(1.5, fontPx * 0.24);
+  const padX = isFill ? fontPx * 0.32 : 0;
+  const padY = isFill ? fontPx * 0.1 : 0;
+  const textColor = isFill ? (readableOn(draft.color) === 'white' ? '#fff' : 'rgba(0,0,0,0.88)') : draft.color;
+
   return (
     <textarea
       ref={ref}
@@ -47,14 +57,21 @@ export function TextEditor({ engine, displayScale }: { engine: AnnotationEngine;
       placeholder={placeholder}
       spellCheck={false}
       style={{
-        left: draft.at.x / displayScale,
-        top: draft.at.y / displayScale,
-        width: size.width / displayScale + fontPx,
-        height: size.height / displayScale,
+        left: draft.at.x / displayScale - padX,
+        top: draft.at.y / displayScale - padY,
+        width: size.width / displayScale + fontPx + padX * 2,
+        height: size.height / displayScale + padY * 2,
+        padding: isFill ? `${padY}px ${padX}px` : 0,
+        borderRadius: isFill ? fontPx * 0.32 : 2,
+        background: isFill ? draft.color : 'transparent',
+        boxShadow: isFill ? '0 2px 8px rgba(0, 0, 0, 0.16)' : undefined,
         font: `${draft.bold ? 600 : 400} ${fontPx}px ${TEXT_FONT}`,
         lineHeight: TEXT_LINE_HEIGHT,
-        color: draft.color,
-        caretColor: draft.color,
+        color: textColor,
+        caretColor: textColor,
+        paintOrder: isOutline ? 'stroke fill' : undefined,
+        WebkitTextStroke: isOutline ? `${strokePx}px ${outlineCol}` : '0px transparent',
+        textShadow: isOutline ? `0 ${Math.max(1, fontPx * 0.05)}px ${Math.max(2, fontPx * 0.16)}px rgba(0,0,0,0.22)` : undefined,
       }}
       onChange={(e) => engine.updateText(e.target.value)}
       onPointerDown={(e) => e.stopPropagation()}
@@ -65,7 +82,12 @@ export function TextEditor({ engine, displayScale }: { engine: AnnotationEngine;
           engine.commitText();
         }
       }}
-      onBlur={() => engine.commitText()}
+      onBlur={(e) => {
+        // 点击工具条/浮动面板改颜色、加粗或切换轮廓时不意外提交退出输入
+        const next = e.relatedTarget as Element | null;
+        if (next?.closest?.('[data-keep-text-edit]')) return;
+        engine.commitText();
+      }}
     />
   );
 }

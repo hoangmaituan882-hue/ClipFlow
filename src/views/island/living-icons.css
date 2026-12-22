@@ -1,0 +1,291 @@
+/* 灵动岛实验特性：微动活图标（Living Micro-Icons）
+   纯 GPU 合成层 transform / opacity 动画，极克制无感律动；
+   仅在 .is-living-icons 激活且未开启系统减弱动态时运行。 */
+
+@media (prefers-reduced-motion: no-preference) {
+  .is-living-icons .isl-liv-sun-rays {
+    transform-box: view-box;
+    transform-origin: 12px 12px;
+    animation: isl-liv-spin 28s linear infinite;
+  }
+
+  .is-living-icons .isl-liv-sun-core {
+    transform-box: view-box;
+    transform-origin: 12px 12px;
+    animation: isl-liv-breathe 4.2s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-mini-sun {
+    transform-box: view-box;
+    transform-origin: 7.8px 7.6px;
+    animation: isl-liv-breathe 4.6s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-star {
+    transform-box: view-box;
+    transform-origin: 17.8px 6.1px;
+    animation: isl-liv-twinkle 3.2s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-cloud {
+    animation: isl-liv-drift 5.2s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-mist-1 {
+    animation: isl-liv-mist-a 4.8s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-mist-2 {
+    animation: isl-liv-mist-b 4.8s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-drop-1 {
+    animation: isl-liv-rain 1.55s linear infinite;
+  }
+
+  .is-living-icons .isl-liv-drop-2 {
+    animation: isl-liv-rain 1.55s linear -0.52s infinite;
+  }
+
+  .is-living-icons .isl-liv-drop-3 {
+    animation: isl-liv-rain 1.55s linear -1.04s infinite;
+  }
+
+  .is-living-icons .isl-liv-flake-1 {
+    animation: isl-liv-snow 2.6s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-flake-2 {
+    animation: isl-liv-snow 2.6s ease-in-out -0.9s infinite;
+  }
+
+  .is-living-icons .isl-liv-flake-3 {
+    animation: isl-liv-snow 2.6s ease-in-out -1.75s infinite;
+  }
+
+  .is-living-icons .isl-liv-bolt {
+    animation: isl-liv-glint 4.2s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-steam-1 {
+    animation: isl-liv-steam 2.3s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-steam-2 {
+    animation: isl-liv-steam 2.3s ease-in-out -1.15s infinite;
+  }
+
+  .is-living-icons .isl-liv-ring__arc {
+    animation: isl-liv-ring-glow 3.4s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-pulse {
+    transform-origin: center;
+    animation: isl-liv-heartbeat 2.6s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-hourglass {
+    transform-origin: center;
+    animation: isl-liv-tilt 5.4s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-timer {
+    transform-origin: center;
+    animation: isl-liv-breathe 2.4s ease-in-out infinite;
+  }
+
+  .is-living-icons .isl-liv-cal-dot {
+    transform-box: view-box;
+    transform-origin: 15.6px 12.6px;
+    animation: isl-liv-dot 4.2s ease-in-out infinite;
+  }
+}
+
+@keyframes isl-liv-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes isl-liv-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.94;
+  }
+  50% {
+    transform: scale(1.055);
+    opacity: 1;
+  }
+}
+
+@keyframes isl-liv-twinkle {
+  0%,
+  100% {
+    transform: scale(0.86);
+    opacity: 0.56;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+}
+
+@keyframes isl-liv-drift {
+  0%,
+  100% {
+    transform: translate3d(-0.75px, 0, 0);
+  }
+  50% {
+    transform: translate3d(0.75px, 0, 0);
+  }
+}
+
+@keyframes isl-liv-mist-a {
+  0%,
+  100% {
+    transform: translate3d(-1px, 0, 0);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(1px, 0, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes isl-liv-mist-b {
+  0%,
+  100% {
+    transform: translate3d(1px, 0, 0);
+    opacity: 1;
+  }
+  50% {
+    transform: translate3d(-1px, 0, 0);
+    opacity: 0.7;
+  }
+}
+
+@keyframes isl-liv-rain {
+  0% {
+    transform: translate3d(0.55px, -1.6px, 0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.95;
+  }
+  78% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(-0.75px, 2.2px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes isl-liv-snow {
+  0% {
+    transform: translate3d(-0.5px, -1.5px, 0);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.95;
+  }
+  60% {
+    transform: translate3d(0.7px, 0.5px, 0);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(-0.3px, 2.2px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes isl-liv-glint {
+  0%,
+  72%,
+  100% {
+    opacity: 0.82;
+    transform: scale(1);
+  }
+  78% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  84% {
+    opacity: 0.62;
+    transform: scale(0.98);
+  }
+  90% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes isl-liv-steam {
+  0% {
+    transform: translate3d(0, 1.4px, 0);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.88;
+  }
+  72% {
+    opacity: 0.62;
+  }
+  100% {
+    transform: translate3d(0.35px, -2.1px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes isl-liv-ring-glow {
+  0%,
+  100% {
+    opacity: 0.86;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes isl-liv-heartbeat {
+  0%,
+  52%,
+  100% {
+    transform: scale(1);
+  }
+  12% {
+    transform: scale(1.09);
+  }
+  22% {
+    transform: scale(0.98);
+  }
+  32% {
+    transform: scale(1.055);
+  }
+}
+
+@keyframes isl-liv-tilt {
+  0%,
+  100% {
+    transform: rotate(-4deg);
+  }
+  50% {
+    transform: rotate(4deg);
+  }
+}
+
+@keyframes isl-liv-dot {
+  0%,
+  100% {
+    transform: scale(0.92);
+    opacity: 0.74;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}

@@ -17,7 +17,7 @@ pub mod tokenize;
 use std::path::Path;
 
 use parking_lot::Mutex;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::error::{AppError, AppResult};
 
@@ -131,6 +131,9 @@ const MIGRATIONS: &[(i64, &str)] = &[
 
 pub struct Db {
     conn: Mutex<Connection>,
+    /// WAL 模式下的独立只读连接：让周报、简洁模式画布/检索、时脉降采样、灵动岛仪表盘等重查询
+    /// 与后台实时采集/剪贴板写入并发执行，互不争抢写锁；内存测试库自动回退到主连接。
+    read_conn: Option<Mutex<Connection>>,
 }
 
 impl Db {
@@ -162,8 +165,27 @@ impl Db {
         let conn = Connection::open(path)?;
         apply_pragmas(&conn)?;
         migrate(&conn, existed.then_some(path))?;
+
+        let read_conn = match Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            Ok(rc) => match apply_read_pragmas(&rc) {
+                Ok(()) => Some(Mutex::new(rc)),
+                Err(err) => {
+                    tracing::warn!("初始化只读 SQLite 连接失败，回退单连接模式：{err}");
+                    None
+                }
+            },
+            Err(err) => {
+                tracing::warn!("打开只读 SQLite 连接失败，回退单连接模式：{err}");
+                None
+            }
+        };
+
         Ok(Self {
             conn: Mutex::new(conn),
+            read_conn,
         })
     }
 
@@ -174,6 +196,7 @@ impl Db {
         migrate(&conn, None)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            read_conn: None,
         })
     }
 
@@ -182,8 +205,19 @@ impl Db {
         f(&mut conn)
     }
 
+    /// 走 WAL 独立只读连接执行查询（仅限纯读 SQL；内存测试库自动透明回退主连接）。
+    pub fn with_read<T>(&self, f: impl FnOnce(&mut Connection) -> AppResult<T>) -> AppResult<T> {
+        if let Some(ref rc) = self.read_conn {
+            let mut conn = rc.lock();
+            f(&mut conn)
+        } else {
+            let mut conn = self.conn.lock();
+            f(&mut conn)
+        }
+    }
+
     pub fn kv_get(&self, key: &str) -> AppResult<Option<String>> {
-        self.with(|c| {
+        self.with_read(|c| {
             Ok(
                 c.query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
                     .optional()?,
@@ -201,6 +235,20 @@ impl Db {
             Ok(())
         })
     }
+
+    /// 主动收缩 SQLite 空闲页缓存并做一次非阻塞被动 WAL 检查点，防止长时间运行后页缓存与 WAL 文件膨胀。
+    pub fn trim_memory(&self) {
+        let _ = self.with(|c| {
+            let _ = c.execute_batch(
+                "PRAGMA wal_checkpoint(PASSIVE);
+                 PRAGMA shrink_memory;",
+            );
+            Ok(())
+        });
+        if let Some(ref rc) = self.read_conn {
+            let _ = rc.lock().execute_batch("PRAGMA shrink_memory;");
+        }
+    }
 }
 
 fn apply_pragmas(conn: &Connection) -> AppResult<()> {
@@ -209,7 +257,17 @@ fn apply_pragmas(conn: &Connection) -> AppResult<()> {
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
-         PRAGMA cache_size = -20000;
+         PRAGMA cache_size = -6000;
+         PRAGMA temp_store = MEMORY;",
+    )?;
+    Ok(())
+}
+
+fn apply_read_pragmas(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch(
+        "PRAGMA query_only = ON;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA cache_size = -4000;
          PRAGMA temp_store = MEMORY;",
     )?;
     Ok(())
@@ -617,6 +675,34 @@ mod tests {
                     42000
                 )
             );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wal_read_write_split_serves_reads_and_blocks_writes() {
+        let dir = std::env::temp_dir().join(format!("clipflow-wal-rw-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+
+        {
+            let db = Db::open(&db_path).unwrap();
+            assert!(db.read_conn.is_some(), "file-backed WAL db should open read_conn");
+            db.kv_set("wal_split_probe", "ok").unwrap();
+            assert_eq!(db.kv_get("wal_split_probe").unwrap().as_deref(), Some("ok"));
+
+            // 只读连接应拒绝写语句（PRAGMA query_only = ON）
+            let write_attempt = db.with_read(|c| {
+                c.execute(
+                    "INSERT INTO kv(key, value) VALUES ('forbidden', '1')",
+                    [],
+                )?;
+                Ok(())
+            });
+            assert!(write_attempt.is_err());
+
+            db.trim_memory();
         }
 
         let _ = std::fs::remove_dir_all(&dir);

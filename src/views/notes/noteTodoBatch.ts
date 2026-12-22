@@ -1,7 +1,7 @@
 import { parseInlineTodoSegments } from './noteMarkdown';
 import { indexedNoteLines } from './notePreviewModel';
 
-export type CardContentMode = 'full' | 'todos' | 'next';
+export type CardContentMode = 'checklist' | 'full' | 'todos' | 'next';
 export type CardDoneOrder = 'keep' | 'collapse' | 'bottom';
 
 const BLOCK_TODO_RE = /^(\s*[-*+]\s+\[)([ xX])(\]\s*.*)$/;

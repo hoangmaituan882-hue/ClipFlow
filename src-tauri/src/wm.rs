@@ -20,7 +20,7 @@ pub fn builder<'a>(
     app: &'a AppHandle,
     label: &'a str,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    portable_webview(
+    configure_webview(
         WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
             .title("DATO OCR")
             .decorations(false)
@@ -28,15 +28,31 @@ pub fn builder<'a>(
     )
 }
 
-/// 绿色版：网页的缓存（WebView2 的 EBWebView）也放进程序旁边的 data 里。
-/// 不设的话 Tauri 放到 %LOCALAPPDATA%\<包标识>，换电脑会落下，还和安装版共用一份
-fn portable_webview<'a>(
+/// WebView2 轻量启动参数：关闭桌面工具不需要的 Edge 后台服务并限制磁盘/内存缓存上限。
+/// 注意：同一 UserDataFolder 下的所有窗口必须传入完全一致的参数字符串，故统一由本函数注入。
+#[cfg(target_os = "windows")]
+const WEBVIEW2_BROWSER_ARGS: &str = concat!(
+    "--disable-background-networking ",
+    "--disable-component-update ",
+    "--disable-domain-reliability ",
+    "--disable-sync ",
+    "--disable-features=msEdgeSidebarV2,msSmartScreenProtection,Translate,AutofillServerCommunication,OptimizationHints,MediaRouter ",
+    "--disk-cache-size=16777216"
+);
+
+/// 统一配置 WebView2 便携缓存目录与轻量启动参数：
+/// 绿色版将 EBWebView 放进程序旁边的 data 里，不污染 %LOCALAPPDATA% 且不与安装版冲突。
+fn configure_webview<'a>(
     b: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    match crate::paths::portable_dir() {
+    let b = crate::webview_env::attach(b);
+    let b = match crate::paths::portable_dir() {
         Some(dir) => b.data_directory(dir.join(crate::paths::PORTABLE_DATA).join("webview")),
         None => b,
-    }
+    };
+    #[cfg(target_os = "windows")]
+    let b = b.additional_browser_args(WEBVIEW2_BROWSER_ARGS);
+    b
 }
 
 /// 带标题栏的"正经窗口"（识字、编辑、AI）的构建器：外框按平台的习惯来
@@ -77,7 +93,10 @@ fn create_main(app: &AppHandle) {
         tracing::error!("配置里没有主窗口");
         return;
     };
-    match WebviewWindowBuilder::from_config(app, &config).and_then(|b| portable_webview(b).build()) {
+    let built =
+        WebviewWindowBuilder::from_config(app, &config).and_then(|b| configure_webview(b).build());
+    crate::webview_env::built(&built);
+    match built {
         Ok(window) => apply_window_effects(app, &window),
         Err(err) => tracing::error!("创建主窗口失败：{err}"),
     }

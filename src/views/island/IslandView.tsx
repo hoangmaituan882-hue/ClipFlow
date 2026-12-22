@@ -6,6 +6,7 @@ import { appendNoteTodo, setNoteTodo } from '@/views/notes/noteTodoActions';
 // 三槽语境化文件工作台、Liquid Glass 材质、脱离式 AI 问答/速算/翻译与一键语音速记全面融合。
 
 import './island.css';
+import './living-icons.css';
 
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion, type Variants } from 'framer-motion';
@@ -28,7 +29,7 @@ import {
   Sparkles,
   Timer,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
@@ -40,9 +41,11 @@ import type {
   ClipItem,
   InputReport,
   InputStatsTick,
+  IslandCollapsedMode,
   IslandControlsSnapshot,
   IslandScreenTimePayload,
   IslandSystemSnapshot,
+  IslandTickerTimersPriority,
   LyricsData,
   MediaSnapshot,
   NoteItem,
@@ -55,12 +58,33 @@ import { playNoteReminderChime } from '@/views/notes/noteSound';
 
 import { extractAlbumAccent } from './albumColor';
 import { resetAudioLevel } from './audioLevelStore';
-import { IslandAskPanel, type AskAttachedFile, type AskOverlayMode } from './IslandAskPanel';
-import { IslandCollectorBanner } from './IslandCollectorBanner';
-import { BentoPanel } from './IslandBentoPanel';
-import { IslandControlsPanel, preloadControlsSnapshot, type ControlsSubView } from './IslandControlsPanel';
+import type { AskAttachedFile, AskOverlayMode } from './IslandAskPanel';
 import {
-  activeFocus,
+  bannerDurationMs,
+  bannerShape,
+  COLLAPSED_SHAPE as COLLAPSED,
+  enqueueBannerItem,
+  filterValidDeferredBanners,
+  FOCUS_MULTI_SHAPE,
+  loadCompletedToday,
+  loadCustomSizes,
+  loadQuickTimers,
+  PANEL_SHAPES as PANEL,
+  PEEK_SHAPE as PEEK,
+  pushDeferredBanner,
+  saveCompletedToday,
+  saveCustomSizes,
+  saveQuickTimers,
+  VOICE_SHAPE,
+  WEATHER_SHAPES,
+  type DeferredBanner,
+  type IslandShape as Shape,
+  type QueuedBanner,
+} from './islandBannerState';
+import { IslandCollectorBanner } from './IslandCollectorBanner';
+import type { ControlsSubView } from './IslandControlsPanel';
+import {
+  activeFocusList,
   activeLyricIndex,
   adaptiveLyricPillWidth,
   clampPanelSize,
@@ -69,7 +93,11 @@ import {
   extrapolatePositionMs,
   formatClock,
   ISLAND_WIDGETS,
+  loadPomodoroPrefs,
+  MAX_CONCURRENT_TIMERS,
   nextEvent,
+  pickNextTimerColor,
+  savePomodoroPrefs,
   selectActivities,
   shouldYieldWheel,
   toggleNoteTodoLine,
@@ -83,13 +111,14 @@ import {
   type IslandSizeDelta,
   type IslandTodoItem,
   type IslandWidgetId,
+  type PomodoroPrefs,
   type QuickFocusTimer,
   type RecordingState,
+  type StartQuickTimerOptions,
 } from './islandData';
-import { ShelfPanel, type DropZoneKind, type ShelfFileItem } from './IslandExtraWidgets';
-import { IslandFocusPanel, loadPomodoroPrefs, savePomodoroPrefs, type PomodoroPrefs } from './IslandFocusPanel';
+import type { DropZoneKind, ShelfFileItem } from './IslandExtraWidgets';
 import { IslandHeroMorph } from './IslandHeroMorph';
-import { CLOSE_SPRING, OPEN_SPRING, peekDelay } from './islandMotion';
+import { ASK_DETACH_SPRING, CLOSE_SPRING, OPEN_SPRING, peekDelay } from './islandMotion';
 import {
   BannerContent,
   MediaPanel,
@@ -101,12 +130,14 @@ import {
   type OrbitMotionCtx,
 } from './IslandLive';
 import { IslandSurface } from './IslandSurface';
-import { IslandScreenTimePanel } from './IslandScreenTimePanel';
-import { SystemPanel } from './IslandSystemPanel';
-import { IslandToolbar } from './IslandToolbar';
-import { TodoCalendarPanel } from './IslandTodoCalendar';
-import { IslandVoiceBar } from './IslandVoiceBar';
-import { IslandWeatherPanel, type WeatherCardSize } from './IslandWeatherPanel';
+import {
+  buildTickerSlots,
+  normalizeTickerItems,
+  resolveTickerSlot,
+  stepTickerKey,
+  type NotchTickerSlot,
+} from './islandTickerModel';
+import type { WeatherCardSize } from './IslandWeatherPanel';
 import {
   CompactRow,
   InputPanel,
@@ -117,138 +148,31 @@ import { createRegionSender, islandBubbleBoxes, islandPillBox, type RegionRect }
 import { appendCpuSample, type CpuSample } from './systemMonitor';
 import { toolbarClock, toolbarDate, toolbarTop, type ToolbarPanel } from './toolbarLayout';
 
+// 24h 常驻灵动岛内存瘦身：折叠态 / 微卡 / 临时横幅保持同步首帧渲染，所有展开态重型面板按需懒加载，
+// 用户未点开时不解析 JS / CSS 也不占 V8 常驻堆内存。
+const IslandAskPanel = lazy(() => import('./IslandAskPanel').then((m) => ({ default: m.IslandAskPanel })));
+const BentoPanel = lazy(() => import('./IslandBentoPanel').then((m) => ({ default: m.BentoPanel })));
+const IslandControlsPanel = lazy(() =>
+  import('./IslandControlsPanel').then((m) => ({ default: m.IslandControlsPanel })),
+);
+const ShelfPanel = lazy(() => import('./IslandExtraWidgets').then((m) => ({ default: m.ShelfPanel })));
+const IslandFocusPanel = lazy(() => import('./IslandFocusPanel').then((m) => ({ default: m.IslandFocusPanel })));
+const IslandScreenTimePanel = lazy(() =>
+  import('./IslandScreenTimePanel').then((m) => ({ default: m.IslandScreenTimePanel })),
+);
+const SystemPanel = lazy(() => import('./IslandSystemPanel').then((m) => ({ default: m.SystemPanel })));
+const IslandToolbar = lazy(() => import('./IslandToolbar').then((m) => ({ default: m.IslandToolbar })));
+const TodoCalendarPanel = lazy(() =>
+  import('./IslandTodoCalendar').then((m) => ({ default: m.TodoCalendarPanel })),
+);
+const IslandVoiceBar = lazy(() => import('./IslandVoiceBar').then((m) => ({ default: m.IslandVoiceBar })));
+const IslandWeatherPanel = lazy(() =>
+  import('./IslandWeatherPanel').then((m) => ({ default: m.IslandWeatherPanel })),
+);
+
 type Mode = 'collapsed' | 'peek' | 'expanded';
 
-interface Shape {
-  w: number;
-  h: number;
-  r: number;
-}
-
-const COLLAPSED: Shape = { w: 228, h: 34, r: 12 };
-const PEEK: Shape = { w: 308, h: 64, r: 24 };
-const VOICE_SHAPE: Shape = { w: 396, h: 56, r: 28 };
-const PANEL: Record<IslandPanelId, Shape> = {
-  media: { w: 422, h: 204, r: 30 },
-  calendar: { w: 424, h: 206, r: 30 },
-  weather: { w: 458, h: 198, r: 30 },
-  controls: { w: 440, h: 244, r: 30 },
-  screentime: { w: 432, h: 176, r: 30 },
-  bento: { w: 424, h: 184, r: 30 },
-  shelf: { w: 440, h: 244, r: 30 },
-  focus: { w: 436, h: 192, r: 30 },
-  system: { w: 432, h: 200, r: 30 },
-  year: { w: 420, h: 184, r: 30 },
-  input: { w: 420, h: 184, r: 30 },
-};
-
-const WEATHER_SHAPES: Record<WeatherCardSize, Shape> = {
-  compact: { w: 458, h: 198, r: 30 },
-  medium: { w: 428, h: 352, r: 30 },
-  tall: { w: 396, h: 438, r: 30 },
-};
-
 type ResizeEdge = 'w' | 'e' | 's' | 'sw' | 'se';
-
-const SIZE_STORAGE_KEY = 'clipflow-island-panel-sizes';
-const POMO_COUNT_KEY = 'clipflow-island-pomo-today';
-
-function todayKey(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-}
-
-function loadCompletedToday(): number {
-  try {
-    const raw = window.localStorage.getItem(POMO_COUNT_KEY);
-    if (!raw) return 0;
-    const p = JSON.parse(raw) as { day?: string; count?: number };
-    return p.day === todayKey() && typeof p.count === 'number' ? p.count : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function saveCompletedToday(count: number) {
-  try {
-    window.localStorage.setItem(POMO_COUNT_KEY, JSON.stringify({ day: todayKey(), count }));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function loadCustomSizes(): Record<string, IslandSizeDelta> {
-  try {
-    const raw = window.localStorage.getItem(SIZE_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object') return {};
-    const out: Record<string, IslandSizeDelta> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (
-        v &&
-        typeof v === 'object' &&
-        typeof (v as IslandSizeDelta).dw === 'number' &&
-        typeof (v as IslandSizeDelta).dh === 'number'
-      ) {
-        out[k] = { dw: (v as IslandSizeDelta).dw, dh: (v as IslandSizeDelta).dh };
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function saveCustomSizes(sizes: Record<string, IslandSizeDelta>) {
-  try {
-    window.localStorage.setItem(SIZE_STORAGE_KEY, JSON.stringify(sizes));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function bannerShape(b: IslandBanner): Shape {
-  switch (b.kind) {
-    case 'volume':
-      return { w: 288, h: 48, r: 22 };
-    case 'device':
-      return { w: 326, h: 74, r: 26 };
-    case 'power':
-      return { w: 316, h: 72, r: 26 };
-    case 'reminder':
-      return { w: 346, h: 64, r: 24 };
-    case 'weatherAlert':
-      return { w: 356, h: 64, r: 24 };
-    case 'drift':
-      return { w: 416, h: 72, r: 26 };
-    case 'copy':
-      return b.clip.type === 'otp' ? { w: 348, h: 68, r: 26 } : { w: 326, h: 58, r: 24 };
-    case 'notice':
-      return { w: b.data.message.length > 18 ? 344 : 296, h: 48, r: 22 };
-  }
-}
-
-function bannerDurationMs(b: IslandBanner): number {
-  switch (b.kind) {
-    case 'volume':
-      return 1600;
-    case 'device':
-      return 3200;
-    case 'power':
-      return 3000;
-    case 'reminder':
-      return 5200;
-    case 'weatherAlert':
-      return 5600;
-    case 'drift':
-      return 8500;
-    case 'copy':
-      return b.clip.type === 'otp' ? 4200 : 2600;
-    case 'notice':
-      return b.data.kind === 'error' ? 3600 : 2600;
-  }
-}
 
 function PanelTabIcon({ id }: { id: IslandPanelId }) {
   switch (id) {
@@ -311,6 +235,45 @@ const reducedSwap: Variants = {
   exit: { opacity: 0, transition: { duration: 0.09 } },
 };
 
+/** 问 AI / 翻译内容层两段式衔接：等壳体先完成肩部收平与初段下浮后再柔和显影 */
+const askVariants: Variants = {
+  initial: { opacity: 0, y: -4, scale: 0.985 },
+  animate: {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    transition: {
+      opacity: { duration: 0.18, delay: 0.07, ease: [0.22, 1, 0.36, 1] },
+      y: { duration: 0.22, delay: 0.055, ease: [0.22, 1, 0.36, 1] },
+      scale: { duration: 0.22, delay: 0.055, ease: [0.22, 1, 0.36, 1] },
+    },
+  },
+  exit: {
+    opacity: 0,
+    y: -3,
+    scale: 0.985,
+    transition: { duration: 0.1, ease: [0.4, 0, 1, 1] },
+  },
+};
+
+/** 常态胶囊循环滚切动效：复用原版 CompactRow，仅在切槽时做轻柔纵向微滑 */
+const compactCycleVariants: Variants = {
+  initial: (dir: number) => ({
+    opacity: 0,
+    y: dir === 0 ? 0 : dir * 6,
+  }),
+  animate: {
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
+  },
+  exit: (dir: number) => ({
+    opacity: 0,
+    y: dir === 0 ? 0 : dir * -6,
+    transition: { duration: 0.14, ease: [0.4, 0, 1, 1] },
+  }),
+};
+
 const REGION_PAD_X = 16;
 const REGION_PAD_BOTTOM = 14;
 const BUBBLE_SIZE = 34;
@@ -360,6 +323,16 @@ export default function IslandView() {
     cfg?.weatherCardSize === 'medium' || cfg?.weatherCardSize === 'tall' ? cfg.weatherCardSize : 'compact';
   const weatherCities = useMemo<WeatherCity[]>(() => cfg?.weatherCities ?? [], [cfg?.weatherCities]);
   const weatherSelected = cfg?.weatherSelected ?? -1;
+  const collapsedMode: IslandCollapsedMode = cfg?.collapsedMode === 'classic' ? 'classic' : 'ticker';
+  const tickerItems = useMemo(() => normalizeTickerItems(cfg?.tickerItems), [cfg?.tickerItems]);
+  const tickerIntervalSec =
+    typeof cfg?.tickerIntervalSec === 'number' && Number.isFinite(cfg.tickerIntervalSec)
+      ? Math.max(0, Math.min(60, Math.round(cfg.tickerIntervalSec)))
+      : 5;
+  const tickerTimersPriority: IslandTickerTimersPriority =
+    cfg?.tickerTimersPriority === 'mix' ? 'mix' : 'timers_only';
+  const livingIcons = Boolean(cfg?.livingIcons);
+  const isTickerMode = !toolbar && collapsedMode === 'ticker';
 
   const baseWidgets = useMemo<IslandWidgetId[]>(() => {
     const list = (cfg?.widgets ?? ISLAND_WIDGETS).filter(isWidget);
@@ -372,10 +345,15 @@ export default function IslandView() {
   const [pinned, setPinned] = useState(false);
   const [triggers, setTriggers] = useState<NoteTrigger[]>([]);
   const [noteItems, setNoteItems] = useState<NoteItem[]>([]);
-  const [quickFocus, setQuickFocus] = useState<QuickFocusTimer | null>(null);
+  const [quickTimers, setQuickTimers] = useState<QuickFocusTimer[]>(loadQuickTimers);
   const [pomoPrefs, setPomoPrefs] = useState<PomodoroPrefs>(loadPomodoroPrefs);
   const [completedMode, setCompletedMode] = useState<'focus' | 'break' | null>(null);
   const [completedToday, setCompletedToday] = useState<number>(loadCompletedToday);
+  const [focusTyping, setFocusTyping] = useState(false);
+  const [tickerKey, setTickerKey] = useState<string | null>(null);
+  const [tickerDir, setTickerDir] = useState(1);
+  const [tickerHoverPaused, setTickerHoverPaused] = useState(false);
+  const tickerSlotsRef = useRef<NotchTickerSlot[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [tick, setTick] = useState<InputStatsTick | null>(null);
   const [report, setReport] = useState<InputReport | null>(null);
@@ -399,6 +377,14 @@ export default function IslandView() {
   const [taskInfo, setTaskInfo] = useState<{ label: string; pct: number } | null>(null);
   const [banner, setBanner] = useState<IslandBanner | null>(null);
   const [screenTimeData, setScreenTimeData] = useState<IslandScreenTimePayload | null>(null);
+  const dndActiveRef = useRef(false);
+  const deferredBannersRef = useRef<DeferredBanner[]>([]);
+  const bannerQueueRef = useRef<QueuedBanner[]>([]);
+  const dndFlushTimerRef = useRef<number | null>(null);
+  const queueNextTimerRef = useRef<number | null>(null);
+  const srNotifCfg = settings?.screenRecord?.notifications;
+  const dndDeferTimers = srNotifCfg?.dndDeferTimers !== false;
+  const dndMaxDeferMs = Math.max(5, srNotifCfg?.dndMaxDeferMinutes ?? 30) * 60_000;
 
   // 两段式待办月历、天气状态、一键语音速记与脱离式 AI 问答 / 翻译胶囊
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -430,8 +416,19 @@ export default function IslandView() {
     baseW: number;
     baseH: number;
   } | null>(null);
+  const resizeRafRef = useRef<number | null>(null);
+  const resizeLatestPosRef = useRef<{ x: number; y: number } | null>(null);
   const customSizesRef = useRef(customSizes);
   customSizesRef.current = customSizes;
+
+  useEffect(() => {
+    return () => {
+      if (resizeRafRef.current !== null) {
+        window.cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const onResize = () => {
@@ -906,7 +903,7 @@ export default function IslandView() {
   }, [openAsk]);
 
   /* ── 键盘焦点管理 ── */
-  const typingActive = askMode !== null || todoTyping || weatherTyping || controlsTyping || unitTyping;
+  const typingActive = askMode !== null || todoTyping || weatherTyping || controlsTyping || unitTyping || focusTyping;
   typingActiveRef.current = typingActive;
   useEffect(() => {
     void island.setFocusable(typingActive).catch(() => undefined);
@@ -926,6 +923,9 @@ export default function IslandView() {
     if (dropdown !== 'controls' && (mode !== 'expanded' || active !== 'controls')) {
       setControlsSub('main');
       setControlsTyping(false);
+    }
+    if (dropdown !== 'focus' && (mode !== 'expanded' || active !== 'focus')) {
+      setFocusTyping(false);
     }
     if (mode !== 'expanded' || active !== 'media') {
       setLyricsOpen(false);
@@ -965,13 +965,114 @@ export default function IslandView() {
   });
 
   useEvent('island-weather-alert', (data) => {
-    showBanner({ kind: 'weatherAlert', data, key: Date.now() });
+    const next: IslandBanner = { kind: 'weatherAlert', data, key: Date.now() };
+    if (dndActiveRef.current && dndDeferTimers) {
+      deferredBannersRef.current = pushDeferredBanner(deferredBannersRef.current, {
+        banner: next,
+        queuedAt: Date.now(),
+      });
+      return;
+    }
+    showBanner(next);
   });
+
+  const enqueueBanner = useCallback((item: QueuedBanner) => {
+    bannerQueueRef.current = enqueueBannerItem(bannerQueueRef.current, item);
+  }, []);
+
+  useEffect(() => {
+    if (queueNextTimerRef.current !== null) {
+      window.clearTimeout(queueNextTimerRef.current);
+      queueNextTimerRef.current = null;
+    }
+    if (banner !== null || bannerQueueRef.current.length === 0) return;
+    if (dndActiveRef.current || modeRef.current === 'expanded' || askModeRef.current || voiceOpenRef.current) {
+      return;
+    }
+    queueNextTimerRef.current = window.setTimeout(() => {
+      queueNextTimerRef.current = null;
+      if (bannerRef.current !== null || dndActiveRef.current) return;
+      const next = bannerQueueRef.current.shift();
+      if (!next) return;
+      if (next.chime && pomoPrefs.soundOn && settings?.notes?.reminderSound !== false) {
+        playNoteReminderChime();
+      }
+      showBanner({ ...next.banner, key: Date.now() });
+    }, 550);
+    return () => {
+      if (queueNextTimerRef.current !== null) {
+        window.clearTimeout(queueNextTimerRef.current);
+        queueNextTimerRef.current = null;
+      }
+    };
+  }, [banner, pomoPrefs.soundOn, settings?.notes?.reminderSound, showBanner]);
+
+  useEvent('island-health-reminder', (payload) => {
+    if (modeRef.current === 'expanded' && !payload.preview) return;
+    const next: IslandBanner = { kind: 'healthReminder', data: payload, key: Date.now() };
+    const cur = bannerRef.current;
+    if (
+      !payload.preview &&
+      cur &&
+      (cur.kind === 'healthReminder' || cur.kind === 'reminder' || cur.kind === 'drift' || cur.kind === 'weatherAlert')
+    ) {
+      enqueueBanner({ banner: next });
+      return;
+    }
+    showBanner(next);
+  });
+
+  useEvent('island-dnd-changed', (status) => {
+    const wasActive = dndActiveRef.current;
+    dndActiveRef.current = status.active;
+    if (dndFlushTimerRef.current !== null) {
+      window.clearTimeout(dndFlushTimerRef.current);
+      dndFlushTimerRef.current = null;
+    }
+    if (wasActive && !status.active && deferredBannersRef.current.length > 0) {
+      dndFlushTimerRef.current = window.setTimeout(() => {
+        dndFlushTimerRef.current = null;
+        if (dndActiveRef.current) return;
+        const valid = filterValidDeferredBanners(deferredBannersRef.current, Date.now(), dndMaxDeferMs);
+        deferredBannersRef.current = [];
+        if (valid.length === 0) return;
+        if (bannerRef.current !== null) {
+          for (const item of valid) {
+            enqueueBanner(item);
+          }
+          return;
+        }
+        const [first, ...rest] = valid;
+        for (const item of rest) {
+          enqueueBanner(item);
+        }
+        if (first!.chime && pomoPrefs.soundOn && settings?.notes?.reminderSound !== false) {
+          playNoteReminderChime();
+        }
+        showBanner({ ...first!.banner, key: Date.now() });
+      }, 1500);
+    }
+  });
+
+  useEffect(() => {
+    void screenRecord
+      .dndStatus()
+      .then((st) => {
+        dndActiveRef.current = st.active;
+      })
+      .catch(() => undefined);
+    return () => {
+      if (dndFlushTimerRef.current !== null) {
+        window.clearTimeout(dndFlushTimerRef.current);
+      }
+    };
+  }, []);
 
   useEvent('screen-record-island', (payload) => {
     setScreenTimeData(payload);
     if (
       payload.triggerDriftBanner &&
+      !dndActiveRef.current &&
       modeRef.current !== 'expanded' &&
       bannerRef.current?.kind !== 'drift'
     ) {
@@ -982,12 +1083,21 @@ export default function IslandView() {
   useEvent('notes-trigger-fired', (p) => {
     loadTriggers();
     if (!replaceToasts) return;
-    showBanner({
+    const next: IslandBanner = {
       kind: 'reminder',
       title: p.trigger.linePreview.trim() || p.trigger.rawToken,
       trigger: p.trigger,
       key: Date.now(),
-    });
+    };
+    if (dndActiveRef.current && dndDeferTimers) {
+      deferredBannersRef.current = pushDeferredBanner(deferredBannersRef.current, {
+        banner: next,
+        queuedAt: Date.now(),
+        chime: true,
+      });
+      return;
+    }
+    showBanner(next);
   });
 
   useEvent('clipboard-changed', (p) => {
@@ -1033,23 +1143,65 @@ export default function IslandView() {
 
   const events = useMemo(() => triggersToEvents(triggers), [triggers]);
   const todos = useMemo(() => extractNoteTodos(noteItems), [noteItems]);
-  const focus = useMemo(() => activeFocus(triggers, now, quickFocus), [triggers, now, quickFocus]);
+  const focusList = useMemo(() => activeFocusList(triggers, now, quickTimers), [triggers, now, quickTimers]);
+  const focus = focusList[0] ?? null;
   const upcoming = useMemo(() => nextEvent(events, now), [events, now]);
   const yp = useMemo(() => yearProgress(now), [now]);
 
-  // 岛内快捷专注/休息计时器自然到期：播放轻柔木质提示音 + 累加今日番茄数 + 进入完成衔接态
   useEffect(() => {
-    if (!quickFocus || quickFocus.paused || quickFocus.mode === 'stopwatch') return;
-    if (now < quickFocus.endAtMs) return;
-    const finishedMode = quickFocus.mode === 'break' ? 'break' : 'focus';
-    setQuickFocus(null);
-    setCompletedMode(finishedMode);
-    if (finishedMode === 'focus') {
+    saveQuickTimers(quickTimers);
+  }, [quickTimers]);
+
+  // 确保即使在混排模式停留在静态槽位（未开 1Hz 刷新）时，后台倒计时仍准点到期
+  useEffect(() => {
+    let soonest = Infinity;
+    for (const q of quickTimers) {
+      if (q.paused || q.mode === 'stopwatch') continue;
+      if (q.endAtMs < soonest) soonest = q.endAtMs;
+    }
+    if (!Number.isFinite(soonest)) return;
+    const delay = Math.max(80, soonest - Date.now() + 40);
+    const tid = window.setTimeout(() => setNow(Date.now()), delay);
+    return () => window.clearTimeout(tid);
+  }, [quickTimers]);
+
+  // 岛内多计时器自然到期：播放提示音 + 累加今日番茄数；若还有其他计时器在缺口循环运行，以非侵入副条轻提示而不打断主条
+  useEffect(() => {
+    const expired = quickTimers.filter((q) => !q.paused && q.mode !== 'stopwatch' && now >= q.endAtMs);
+    if (expired.length === 0) return;
+    const remaining = quickTimers.filter((q) => !expired.includes(q));
+    const last = expired[expired.length - 1]!;
+    const finishedMode: 'focus' | 'break' = last.mode === 'break' ? 'break' : 'focus';
+    const focusDoneCount = expired.filter((q) => q.mode !== 'break').length;
+    setQuickTimers(remaining);
+    if (remaining.length === 0) {
+      setCompletedMode(finishedMode);
+    }
+    if (focusDoneCount > 0) {
       setCompletedToday((prev) => {
-        const next = prev + 1;
+        const next = prev + focusDoneCount;
         saveCompletedToday(next);
         return next;
       });
+    }
+    const doneTitle =
+      last.label.trim()
+        ? `${last.label.trim()} · ${finishedMode === 'break' ? t('island.breakDone') : t('island.focusDone')}`
+        : finishedMode === 'break'
+          ? t('island.breakDone')
+          : t('island.focusDone');
+    if (dndActiveRef.current && dndDeferTimers) {
+      deferredBannersRef.current = pushDeferredBanner(deferredBannersRef.current, {
+        banner: {
+          kind: 'reminder',
+          title: doneTitle,
+          trigger: null,
+          key: Date.now(),
+        },
+        queuedAt: Date.now(),
+        chime: true,
+      });
+      return;
     }
     if (pomoPrefs.soundOn && settings?.notes?.reminderSound !== false) {
       playNoteReminderChime();
@@ -1057,12 +1209,12 @@ export default function IslandView() {
     if (modeRef.current !== 'expanded' || active !== 'focus') {
       showBanner({
         kind: 'reminder',
-        title: finishedMode === 'break' ? t('island.breakDone') : t('island.focusDone'),
+        title: doneTitle,
         trigger: null,
         key: Date.now(),
       });
     }
-  }, [quickFocus, now, pomoPrefs.soundOn, settings?.notes?.reminderSound, showBanner, t, active]);
+  }, [quickTimers, now, pomoPrefs.soundOn, settings?.notes?.reminderSound, showBanner, t, active, dndDeferTimers]);
 
   const showWeatherOrbit = !toolbar && weatherWidgetOn && weatherCompact && weatherSnap !== null && weatherSnap.temperature !== null;
   const screenTimeWidgetOn =
@@ -1120,13 +1272,87 @@ export default function IslandView() {
     () => adaptiveLyricPillWidth(activeLyricText, adaptiveScale),
     [activeLyricText, adaptiveScale],
   );
+  // 仅在循环收起/轻触态才按 now 驱动 buildTickerSlots；经典模式或展开态冻结 tickerNow，消除 500ms/1s 歌词/秒表心跳的无意义重算
+  const tickerNow = isTickerMode && mode !== 'expanded' ? now : 0;
+  const tickerSlots = useMemo(
+    () =>
+      buildTickerSlots({
+        items: tickerItems,
+        timersPriority: tickerTimersPriority,
+        focusList,
+        now: tickerNow,
+        lang: i18n.language || 'zh-CN',
+        weather: weatherWidgetOn ? weatherSnap : null,
+        weatherUnit,
+        weatherEnabled: weatherWidgetOn,
+        screenTime: screenTimeWidgetOn ? screenTimeData : null,
+        screenTimeEnabled: screenTimeWidgetOn,
+        media,
+        showMedia,
+        artUrl,
+        albumAccent,
+        upcoming,
+        sysSnap,
+        yp,
+        tick,
+        report,
+        t,
+      }),
+    [
+      tickerItems,
+      tickerTimersPriority,
+      focusList,
+      tickerNow,
+      i18n.language,
+      weatherWidgetOn,
+      weatherSnap,
+      weatherUnit,
+      screenTimeWidgetOn,
+      screenTimeData,
+      media,
+      showMedia,
+      artUrl,
+      albumAccent,
+      upcoming,
+      sysSnap,
+      yp,
+      tick,
+      report,
+      t,
+    ],
+  );
+  tickerSlotsRef.current = tickerSlots;
+  const { slot: activeTickerSlot } = useMemo(
+    () => resolveTickerSlot(tickerSlots, tickerKey),
+    [tickerSlots, tickerKey],
+  );
+  const tickerCollapsed =
+    isTickerMode &&
+    mode === 'collapsed' &&
+    !showingAsk &&
+    !showingVoice &&
+    !showingBanner &&
+    !recording?.active &&
+    taskInfo === null;
+
+  // 自动循环轮播：仅在缺口循环收起态、槽位数 > 1 且鼠标未悬停冻结时推进
+  useEffect(() => {
+    if (!tickerCollapsed || tickerIntervalSec <= 0 || tickerSlots.length <= 1 || tickerHoverPaused) return;
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      setTickerDir(1);
+      setTickerKey((cur) => stepTickerKey(tickerSlotsRef.current, cur, 1));
+    }, tickerIntervalSec * 1000);
+    return () => window.clearInterval(id);
+  }, [tickerCollapsed, tickerIntervalSec, tickerSlots.length, tickerHoverPaused]);
+
   const showLyricPill =
     !showingAsk &&
     !showingVoice &&
     !showingBanner &&
     mode === 'collapsed' &&
     lyricPillOn &&
-    activities.primary === 'media' &&
+    (isTickerMode ? activeTickerSlot.kind === 'media' : activities.primary === 'media') &&
     Boolean(media?.playing) &&
     Boolean(activeLyricText);
   const toolbarIdle = toolbar && activities.primary === 'clock';
@@ -1146,25 +1372,29 @@ export default function IslandView() {
     ((activities.primary === 'calendar' && upcomingRemMs < 3_600_000) ||
       ((activities.leftBubble === 'calendar' || activities.rightBubble === 'calendar') && upcomingRemMs <= 120_000) ||
       (mode === 'expanded' && active === 'calendar' && upcomingRemMs < 3_600_000));
-  // 仅在屏幕上存在秒级动态数字（录屏、番茄钟、近场日程倒计时、媒体播放进度条）时才 1Hz 刷新；
-  // 其余收起态与静态面板（命令中心 / 天气 / 托盘 / 年度 / 输入统计）精确对齐整分钟边界，每分钟仅刷新 1 次
+  const hasRunningTimer = focusList.some((f) => !f.paused);
+  // 仅在屏幕上存在秒级动态数字时才 1Hz 刷新；循环缺口模式下若当前槽为静态时间/天气/屏幕时间，跳过 1Hz 轮询
   const fastTick =
     Boolean(recording?.active) ||
-    (focus !== null && !focus.paused) ||
-    calendarFastTick ||
+    (tickerCollapsed
+      ? activeTickerSlot.needsSecondTick
+      : hasRunningTimer || calendarFastTick) ||
+    (mode === 'expanded' && active === 'focus' && hasRunningTimer) ||
     (mediaActive && Boolean(media?.playing) && mode === 'expanded' && active === 'media');
 
   useEffect(() => {
     setNow(Date.now());
     if (lyricsLive || fastTick) {
-      const id = window.setInterval(() => setNow(Date.now()), lyricsLive ? 500 : 1000);
+      const id = window.setInterval(() => {
+        if (!document.hidden) setNow(Date.now());
+      }, lyricsLive ? 500 : 1000);
       return () => window.clearInterval(id);
     }
     let tid: number | null = null;
     const scheduleMinute = () => {
       const msToNextMin = Math.max(250, 60_000 - (Date.now() % 60_000) + 50);
       tid = window.setTimeout(() => {
-        setNow(Date.now());
+        if (!document.hidden) setNow(Date.now());
         scheduleMinute();
       }, msToNextMin);
     };
@@ -1203,8 +1433,10 @@ export default function IslandView() {
     !showingAsk &&
     !showingVoice &&
     (mode === 'expanded' ||
-      activities.primary === 'media' ||
-      (mode === 'collapsed' && !artUrl && (activities.leftBubble === 'media' || activities.rightBubble === 'media')));
+      (tickerCollapsed
+        ? activeTickerSlot.kind === 'media'
+        : activities.primary === 'media' ||
+          (mode === 'collapsed' && !artUrl && (activities.leftBubble === 'media' || activities.rightBubble === 'media'))));
 
   useEffect(() => {
     void island.watchAudioLevels(eqVisible).catch(() => undefined);
@@ -1214,10 +1446,32 @@ export default function IslandView() {
     };
   }, [eqVisible]);
 
-  // 展开「系统状态」或「双卡轻组件」时订阅 1Hz 系统遥测，平时 0 轮询开销
+  // 展开「系统状态」或「双卡轻组件」时订阅 1Hz 系统遥测；循环模式勾选 system 槽时仅低频 10s 拉取快照
   const sysVisible = dropdown === 'system' || (
     !showingAsk && !showingVoice && !showingBanner && mode === 'expanded' && (active === 'system' || active === 'bento')
   );
+  const tickerNeedsSystem = isTickerMode && tickerItems.includes('system');
+  const tickerNeedsInput = isTickerMode && tickerItems.includes('input');
+  useEffect(() => {
+    if (!tickerNeedsSystem || sysVisible) return;
+    const pull = () => {
+      if (document.hidden) return;
+      void island.systemGet().then(setSysSnap).catch(() => undefined);
+    };
+    pull();
+    const id = window.setInterval(pull, 10_000);
+    return () => window.clearInterval(id);
+  }, [tickerNeedsSystem, sysVisible]);
+  useEffect(() => {
+    if (!tickerNeedsInput || tick) return;
+    void inputStats
+      .today()
+      .then((snap) => {
+        latestTickRef.current = snap;
+        setTick(snap);
+      })
+      .catch(() => undefined);
+  }, [tickerNeedsInput, tick]);
   useEffect(() => {
     if (!sysVisible) {
       setCpuHistory(null);
@@ -1243,7 +1497,9 @@ export default function IslandView() {
   useEffect(() => {
     if (mode !== 'expanded') return;
     const tid = window.setTimeout(() => {
-      if (panels.includes('controls')) void preloadControlsSnapshot();
+      if (panels.includes('controls')) {
+        void import('./IslandControlsPanel').then((m) => m.preloadControlsSnapshot());
+      }
       if (panels.includes('shelf') && clipsDirtyRef.current) loadRecentClips();
     }, 260);
     return () => window.clearTimeout(tid);
@@ -1274,11 +1530,13 @@ export default function IslandView() {
         })
         .catch(() => undefined);
     }
-    const load = () =>
+    const load = () => {
+      if (document.hidden) return;
       void inputStats
         .report({ range: 'day' })
         .then(setReport)
         .catch(() => undefined);
+    };
     load();
     const id = window.setInterval(load, 60_000);
     return () => window.clearInterval(id);
@@ -1321,6 +1579,7 @@ export default function IslandView() {
 
   useEvent('island-hover', (p) => {
     pointerInsideRef.current = p.inside;
+    setTickerHoverPaused(p.inside);
     clearHoverTimer();
     if (p.inside) {
       pendingCollapseRef.current = false;
@@ -1357,6 +1616,93 @@ export default function IslandView() {
     }
   });
 
+  useEvent('island-dev-action', (action) => {
+    if (action.kind === 'step-slot') {
+      clearHoverTimer();
+      setAskMode(null);
+      setVoiceOpen(false);
+      setBanner(null);
+      setMode('collapsed');
+      setTickerDir(action.step);
+      setTickerKey((cur) => stepTickerKey(tickerSlotsRef.current, cur, action.step));
+    } else if (action.kind === 'toggle-demo-timers') {
+      const nowMs = Date.now();
+      setQuickTimers((prev) => {
+        if (prev.some((q) => q.id?.startsWith('dev-demo-'))) {
+          return prev.filter((q) => !q.id?.startsWith('dev-demo-'));
+        }
+        const demo1: QuickFocusTimer = {
+          id: 'dev-demo-1',
+          mode: 'focus',
+          totalMs: 25 * 60_000,
+          endAtMs: nowMs + 18 * 60_000 + 42_000,
+          paused: false,
+          remainingMs: 18 * 60_000 + 42_000,
+          label: 'Deep Work',
+          color: '#7c84ff',
+        };
+        const demo2: QuickFocusTimer = {
+          id: 'dev-demo-2',
+          mode: 'stopwatch',
+          totalMs: 60_000,
+          endAtMs: nowMs,
+          startedAtMs: nowMs - 4 * 60_000 - 15_000,
+          elapsedMs: 0,
+          paused: false,
+          remainingMs: 0,
+          label: 'Stopwatch',
+          color: '#4dc28a',
+        };
+        return [...prev.slice(0, Math.max(0, MAX_CONCURRENT_TIMERS - 2)), demo1, demo2];
+      });
+    } else if (action.kind === 'trigger-banner') {
+      setAskMode(null);
+      setVoiceOpen(false);
+      if (action.variant === 'notice') {
+        showBanner({ kind: 'notice', data: { kind: 'info', message: t('islandStudio.dev.title') }, key: Date.now() });
+      } else if (action.variant === 'reminder') {
+        showBanner({ kind: 'reminder', title: t('island.focusDone'), trigger: null, key: Date.now() });
+      } else {
+        showBanner({
+          kind: 'healthReminder',
+          data: {
+            id: Date.now(),
+            kind: 'sedentary',
+            title: t('island.screenRest'),
+            body: t('islandStudio.dev.playgroundDesc'),
+            button: t('common.close'),
+            canSnooze: true,
+            snoozeMinutes: 5,
+            deferred: false,
+            preview: true,
+            exeKey: null,
+            minutes: 45,
+          },
+          key: Date.now(),
+        });
+      }
+    } else if (action.kind === 'trigger-ask') {
+      if (askModeRef.current) closeAsk();
+      else openAsk('ask');
+    } else if (action.kind === 'force-mode') {
+      clearHoverTimer();
+      clearBannerTimer();
+      setBanner(null);
+      setAskMode(null);
+      setVoiceOpen(false);
+      if (action.mode === 'collapsed') {
+        setPinned(false);
+        setMode('collapsed');
+      } else if (action.mode === 'peek') {
+        setPinned(true);
+        setMode('peek');
+      } else {
+        setPinned(true);
+        expandTo(undefined, 0);
+      }
+    }
+  });
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -1388,6 +1734,11 @@ export default function IslandView() {
   }, [closeAsk]);
 
   const defaultPanel = (): IslandPanelId => {
+    if (isTickerMode && !recording?.active && taskInfo === null) {
+      if (panels.includes(activeTickerSlot.panelTarget)) {
+        return activeTickerSlot.panelTarget;
+      }
+    }
     if (
       activities.primary === 'media' ||
       activities.primary === 'focus' ||
@@ -1455,6 +1806,8 @@ export default function IslandView() {
         expandTo('weather', 0);
       } else if (curBanner.kind === 'drift' && panels.includes('screentime')) {
         expandTo('screentime', 0);
+      } else if (curBanner.kind === 'healthReminder' && panels.includes('screentime')) {
+        expandTo('screentime', 0);
       }
       return;
     }
@@ -1491,10 +1844,10 @@ export default function IslandView() {
         return;
       }
 
-      // 4. 纵向列表（日历待办 / 暂存文件 / 天气预报 / 城市列表 / 命令中心二级列表）：
+      // 4. 纵向列表（日历待办 / 暂存文件 / 天气预报 / 城市列表 / 命令中心二级列表 / 屏幕时间 / 多计时器列表）：
       //    内容不多无需滚动时自动放行给灵动岛切页；真正溢出时纵向滚轮留给列表，横向手势仍可切页
       const vertEl = target.closest(
-        '.isl-todo__items, .isl-shelf__files, .isl-wb__days, .isl-wb__drawer-body, .isl-w__picker-list, .isl-cc__sub-body',
+        '.isl-todo__items, .isl-shelf__files, .isl-wb__days, .isl-wb__drawer-body, .isl-w__picker-list, .isl-cc__sub-body, .isl-st__list, .isl-mt__list',
       ) as HTMLElement | null;
       if (
         vertEl &&
@@ -1508,8 +1861,16 @@ export default function IslandView() {
       }
     }
     const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-    if (Math.abs(delta) < 4 || performance.now() - lastWheelRef.current < 280) return;
+    if (Math.abs(delta) < 4 || performance.now() - lastWheelRef.current < 220) return;
     lastWheelRef.current = performance.now();
+    // 循环缺口收起态下滚动滚轮：直接按方向切换上一槽 / 下一槽，同时抑制悬停 Peek 误弹出
+    if (tickerCollapsed && tickerSlots.length > 1) {
+      clearHoverTimer();
+      const step: 1 | -1 = delta > 0 ? 1 : -1;
+      setTickerDir(step);
+      setTickerKey((cur) => stepTickerKey(tickerSlots, cur, step));
+      return;
+    }
     if (bannerRef.current || modeRef.current !== 'expanded') {
       if (delta > 0) expandTo(undefined, 0);
       return;
@@ -1594,50 +1955,71 @@ export default function IslandView() {
     });
   }, []);
 
-  const startQuickFocus = (minutes: number, focusMode: FocusTimerMode = 'focus') => {
+  const startQuickFocus = (
+    minutes: number,
+    focusMode: FocusTimerMode = 'focus',
+    opts?: StartQuickTimerOptions,
+  ) => {
     const t0 = Date.now();
     setCompletedMode(null);
-    if (focusMode === 'stopwatch') {
-      setQuickFocus({
-        mode: 'stopwatch',
-        totalMs: 60_000,
-        endAtMs: t0,
-        startedAtMs: t0,
-        elapsedMs: 0,
-        paused: false,
-        remainingMs: 0,
-        label: t('island.stopwatchMode'),
-      });
-      return;
-    }
-    const totalMs = Math.max(1, Math.round(minutes)) * 60_000;
-    setQuickFocus({
-      mode: focusMode,
-      totalMs,
-      endAtMs: t0 + totalMs,
-      paused: false,
-      remainingMs: totalMs,
-      label: focusMode === 'break' ? t('island.breakMode') : t('island.focusQuickLabel', { minutes }),
+    const id = `qt-${t0}-${Math.random().toString(36).slice(2, 6)}`;
+    setQuickTimers((prev) => {
+      if (prev.length >= MAX_CONCURRENT_TIMERS) return prev;
+      const color = opts?.color ?? pickNextTimerColor(prev, focusMode);
+      const next: QuickFocusTimer =
+        focusMode === 'stopwatch'
+          ? {
+              id,
+              mode: 'stopwatch',
+              totalMs: 60_000,
+              endAtMs: t0,
+              startedAtMs: t0,
+              elapsedMs: 0,
+              paused: false,
+              remainingMs: 0,
+              label: opts?.label?.trim() || t('island.stopwatchMode'),
+              color,
+              icon: opts?.icon ?? 'stopwatch',
+            }
+          : {
+              id,
+              mode: focusMode,
+              totalMs: Math.max(1, Math.round(minutes)) * 60_000,
+              endAtMs: t0 + Math.max(1, Math.round(minutes)) * 60_000,
+              paused: false,
+              remainingMs: Math.max(1, Math.round(minutes)) * 60_000,
+              label:
+                opts?.label?.trim() ||
+                (focusMode === 'break' ? t('island.breakMode') : t('island.focusQuickLabel', { minutes })),
+              color,
+              icon: opts?.icon ?? (focusMode === 'break' ? 'coffee' : 'timer'),
+            };
+      return [...prev, next];
     });
+    setTickerDir(1);
+    setTickerKey(`timer:${id}`);
   };
 
   const toggleFocus = (f: FocusState) => {
     if (f.source === 'quick') {
-      setQuickFocus((prev) => {
-        if (!prev) return null;
-        const t0 = Date.now();
-        if (prev.mode === 'stopwatch') {
-          if (prev.paused) {
-            return { ...prev, paused: false, startedAtMs: t0 };
+      setQuickTimers((prev) =>
+        prev.map((item, idx) => {
+          const itemId = item.id || `quick-${item.mode ?? 'focus'}-${idx}`;
+          if (itemId !== f.id) return item;
+          const t0 = Date.now();
+          if (item.mode === 'stopwatch') {
+            if (item.paused) {
+              return { ...item, paused: false, startedAtMs: t0 };
+            }
+            const elapsed = (item.elapsedMs ?? 0) + Math.max(0, t0 - (item.startedAtMs ?? t0));
+            return { ...item, paused: true, elapsedMs: elapsed };
           }
-          const elapsed = (prev.elapsedMs ?? 0) + Math.max(0, t0 - (prev.startedAtMs ?? t0));
-          return { ...prev, paused: true, elapsedMs: elapsed };
-        }
-        if (prev.paused) {
-          return { ...prev, paused: false, endAtMs: t0 + prev.remainingMs };
-        }
-        return { ...prev, paused: true, remainingMs: Math.max(0, prev.endAtMs - t0) };
-      });
+          if (item.paused) {
+            return { ...item, paused: false, endAtMs: t0 + item.remainingMs };
+          }
+          return { ...item, paused: true, remainingMs: Math.max(0, item.endAtMs - t0) };
+        }),
+      );
       return;
     }
     if (!f.trigger) return;
@@ -1647,18 +2029,21 @@ export default function IslandView() {
       .catch(() => undefined);
   };
 
-  const extendFocus = (f: FocusState) => {
-    const extra = 5 * 60_000;
+  const extendFocus = (f: FocusState, extraMs = 5 * 60_000) => {
+    const extra = Math.max(60_000, extraMs);
     if (f.source === 'quick') {
-      setQuickFocus((prev) => {
-        if (!prev || prev.mode === 'stopwatch') return prev;
-        return {
-          ...prev,
-          totalMs: prev.totalMs + extra,
-          endAtMs: prev.endAtMs + extra,
-          remainingMs: prev.remainingMs + extra,
-        };
-      });
+      setQuickTimers((prev) =>
+        prev.map((item, idx) => {
+          const itemId = item.id || `quick-${item.mode ?? 'focus'}-${idx}`;
+          if (itemId !== f.id || item.mode === 'stopwatch') return item;
+          return {
+            ...item,
+            totalMs: item.totalMs + extra,
+            endAtMs: item.endAtMs + extra,
+            remainingMs: item.remainingMs + extra,
+          };
+        }),
+      );
       return;
     }
     if (!f.trigger) return;
@@ -1672,20 +2057,28 @@ export default function IslandView() {
     if (f.source !== 'quick') return;
     const clamped = Math.max(60_000, nextRemainingMs);
     const t0 = Date.now();
-    setQuickFocus((prev) => {
-      if (!prev || prev.mode === 'stopwatch') return prev;
-      return {
-        ...prev,
-        totalMs: Math.max(prev.totalMs, clamped),
-        remainingMs: clamped,
-        endAtMs: prev.paused ? prev.endAtMs : t0 + clamped,
-      };
-    });
+    setQuickTimers((prev) =>
+      prev.map((item, idx) => {
+        const itemId = item.id || `quick-${item.mode ?? 'focus'}-${idx}`;
+        if (itemId !== f.id || item.mode === 'stopwatch') return item;
+        return {
+          ...item,
+          totalMs: Math.max(item.totalMs, clamped),
+          remainingMs: clamped,
+          endAtMs: item.paused ? item.endAtMs : t0 + clamped,
+        };
+      }),
+    );
   };
 
   const stopFocus = (f: FocusState) => {
     if (f.source === 'quick') {
-      setQuickFocus(null);
+      setQuickTimers((prev) =>
+        prev.filter((item, idx) => {
+          const itemId = item.id || `quick-${item.mode ?? 'focus'}-${idx}`;
+          return itemId !== f.id;
+        }),
+      );
       setCompletedMode(null);
       return;
     }
@@ -1861,6 +2254,26 @@ export default function IslandView() {
     void system.showMain('island').catch(() => undefined);
   }, []);
 
+  const screenTimeBackRef = useRef<() => void>(() => undefined);
+  screenTimeBackRef.current = () => {
+    const target = panels.includes('bento')
+      ? 'bento'
+      : panels.find((p) => p !== 'screentime') ?? 'calendar';
+    switchPanel(target);
+  };
+  const handleScreenTimeBack = useCallback(() => {
+    screenTimeBackRef.current();
+  }, []);
+  const handleScreenTimeActionDone = useCallback(() => {
+    clearBannerTimer();
+    setBanner(null);
+    void screenRecord.islandState().then(setScreenTimeData).catch(() => undefined);
+  }, [clearBannerTimer]);
+  const screenTimeRestRemainMin =
+    screenTimeData?.restUntilMs && screenTimeData.restUntilMs > now
+      ? Math.max(0, Math.floor((screenTimeData.restUntilMs - now) / 60_000))
+      : 0;
+
   const handleReminderAction = (trigger: NoteTrigger | null, action: 'done' | 'snooze') => {
     clearBannerTimer();
     setBanner(null);
@@ -1880,9 +2293,13 @@ export default function IslandView() {
         ? 'media:lyrics'
         : active === 'calendar' && calendarOpen
           ? 'calendar:wide'
-          : active === 'controls' && controlsSub !== 'main'
-            ? 'controls:sub'
-            : active
+          : active === 'weather'
+            ? `weather:${weatherSize}`
+            : active === 'focus' && focusList.length > 0
+              ? 'focus:multi'
+              : active === 'controls' && controlsSub !== 'main'
+                ? 'controls:sub'
+                : active
       : null;
 
   const baseExpandedShape = (): Shape => {
@@ -1899,11 +2316,13 @@ export default function IslandView() {
           ? { w: 660, h: 236, r: 30 }
           : active === 'weather'
             ? WEATHER_SHAPES[weatherSize]
-            : active === 'controls' && controlsSub === 'mixer'
-              ? { w: 440, h: 288, r: 30 }
-              : active === 'controls' && controlsSub !== 'main'
-                ? { w: 440, h: 274, r: 30 }
-                : PANEL[active];
+            : active === 'focus' && focusList.length > 0
+              ? FOCUS_MULTI_SHAPE
+              : active === 'controls' && controlsSub === 'mixer'
+                ? { w: 440, h: 288, r: 30 }
+                : active === 'controls' && controlsSub !== 'main'
+                  ? { w: 440, h: 274, r: 30 }
+                  : PANEL[active];
     return {
       w: Math.round(raw.w * adaptiveScale),
       h: Math.round(raw.h * adaptiveScale),
@@ -1970,37 +2389,51 @@ export default function IslandView() {
   };
 
   const handleResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = resizeDragRef.current;
-    if (!drag) return;
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
-    let nextW = drag.startW;
-    let nextH = drag.startH;
-    if (drag.edge === 'e' || drag.edge === 'se') nextW = drag.startW + dx * 2;
-    if (drag.edge === 'w' || drag.edge === 'sw') nextW = drag.startW - dx * 2;
-    if (drag.edge === 's' || drag.edge === 'se' || drag.edge === 'sw') nextH = drag.startH + dy;
+    if (!resizeDragRef.current) return;
+    resizeLatestPosRef.current = { x: e.clientX, y: e.clientY };
+    if (resizeRafRef.current !== null) return;
+    resizeRafRef.current = window.requestAnimationFrame(() => {
+      resizeRafRef.current = null;
+      const drag = resizeDragRef.current;
+      const pos = resizeLatestPosRef.current;
+      if (!drag || !pos) return;
+      const dx = pos.x - drag.startX;
+      const dy = pos.y - drag.startY;
+      let nextW = drag.startW;
+      let nextH = drag.startH;
+      if (drag.edge === 'e' || drag.edge === 'se') nextW = drag.startW + dx * 2;
+      if (drag.edge === 'w' || drag.edge === 'sw') nextW = drag.startW - dx * 2;
+      if (drag.edge === 's' || drag.edge === 'se' || drag.edge === 'sw') nextH = drag.startH + dy;
 
-    const clamped = clampPanelSize(
-      drag.baseW,
-      drag.baseH,
-      { dw: nextW - drag.baseW, dh: nextH - drag.baseH },
-      maxCanvasW,
-      440,
-    );
-    setCustomSizes((prev) => {
-      if (!clamped.isCustom) {
-        if (!(drag.key in prev)) return prev;
-        const next = { ...prev };
-        delete next[drag.key];
-        return next;
-      }
-      return { ...prev, [drag.key]: { dw: clamped.dw, dh: clamped.dh } };
+      const clamped = clampPanelSize(
+        drag.baseW,
+        drag.baseH,
+        { dw: nextW - drag.baseW, dh: nextH - drag.baseH },
+        maxCanvasW,
+        440,
+      );
+      setCustomSizes((prev) => {
+        if (!clamped.isCustom) {
+          if (!(drag.key in prev)) return prev;
+          const next = { ...prev };
+          delete next[drag.key];
+          return next;
+        }
+        const cur = prev[drag.key];
+        if (cur && cur.dw === clamped.dw && cur.dh === clamped.dh) return prev;
+        return { ...prev, [drag.key]: { dw: clamped.dw, dh: clamped.dh } };
+      });
     });
   };
 
   const finishResize = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!resizeDragRef.current) return;
     e.stopPropagation();
+    if (resizeRafRef.current !== null) {
+      window.cancelAnimationFrame(resizeRafRef.current);
+      resizeRafRef.current = null;
+    }
+    resizeLatestPosRef.current = null;
     resizeDragRef.current = null;
     saveCustomSizes(customSizesRef.current);
     setResizing(false);
@@ -2042,8 +2475,9 @@ export default function IslandView() {
     [orbitExitMode, orbitEnterDelay],
   );
 
-  const showLeftBubble = inCollapsed && activities.leftBubble !== null;
-  const showRightBubble = inCollapsed && activities.rightBubble !== null;
+  // 循环模式下彻底关闭所有左右伴随小球；经典模式下仅保留非计时器伴随圆泡（focus 已在 selectActivities 中排除）
+  const showLeftBubble = !isTickerMode && inCollapsed && activities.leftBubble !== null;
+  const showRightBubble = !isTickerMode && inCollapsed && activities.rightBubble !== null;
   const showToolbarClock = toolbarIdle && inCollapsed;
 
   const sendRegion = useMemo(
@@ -2094,6 +2528,7 @@ export default function IslandView() {
     detached ? 'is-floating' : 'is-attached',
     showToolbarClock ? 'is-toolbar-clock' : '',
     glass ? 'is-glass' : '',
+    livingIcons ? 'is-living-icons' : '',
     resizing ? 'is-resizing' : '',
     isCustomSize ? 'is-custom-size' : '',
     pinned ? 'is-pinned' : '',
@@ -2101,7 +2536,19 @@ export default function IslandView() {
     .filter(Boolean)
     .join(' ');
 
+  const pillTransition =
+    reduce || resizing
+      ? { duration: 0 }
+      : isClosing
+        ? CLOSE_SPRING
+        : (showingAsk || showingVoice) && !floating && !toolbar
+          ? ASK_DETACH_SPRING
+          : OPEN_SPRING;
+
   const activeVariants = reduce ? reducedSwap : panelVariants;
+  const askContentVariants = reduce ? reducedSwap : askVariants;
+  const compactSwapVariants = reduce ? reducedSwap : compactCycleVariants;
+  const compactWeatherFallback = !toolbar && !isTickerMode && weatherWidgetOn && weatherCompact;
 
   const renderWidget = (panel: IslandPanelId) => {
     switch (panel) {
@@ -2137,20 +2584,22 @@ export default function IslandView() {
       );
       case 'screentime': return (
         <IslandScreenTimePanel
-          data={screenTimeData} now={now}
-          onActionDone={() => {
-            clearBannerTimer();
-            setBanner(null);
-            void screenRecord.islandState().then(setScreenTimeData).catch(() => undefined);
-          }}
+          data={screenTimeData}
+          restRemainMin={screenTimeRestRemainMin}
+          mondayFirst={mondayFirst}
+          toolbar={dropdown === 'screentime'}
+          onBack={panels.length > 1 ? handleScreenTimeBack : undefined}
+          onActionDone={handleScreenTimeActionDone}
         />
       );
       case 'focus': return (
         <IslandFocusPanel
-          focus={focus} prefs={pomoPrefs} completedMode={completedMode} completedToday={completedToday}
+          focus={focus} focusList={focusList} now={now} prefs={pomoPrefs}
+          completedMode={completedMode} completedToday={completedToday}
           onUpdatePrefs={updatePomoPrefs} onStart={startQuickFocus} onToggle={toggleFocus}
           onExtend={extendFocus} onAdjustMs={adjustFocusMs} onStop={stopFocus}
           onDismissCompleted={() => setCompletedMode(null)} onInteractingChange={handleInteractingChange}
+          onTypingChange={setFocusTyping}
         />
       );
       case 'shelf': return (
@@ -2175,9 +2624,18 @@ export default function IslandView() {
   };
   const dropdownShape = dropdown === 'weather' ? WEATHER_SHAPES[weatherSize]
     : dropdown === 'calendar' && calendarOpen ? { w: 660, h: 252 }
+    : dropdown === 'screentime' ? { w: 644, h: 360 }
+    : dropdown === 'focus' && focusList.length > 0 ? FOCUS_MULTI_SHAPE
     : dropdown === 'controls' ? (controlsSub === 'main' ? { w: 360, h: sysSnap?.batteryPct != null ? 434 : 390 } : { w: 440, h: 340 })
     : dropdown === 'units' ? { w: 324, h: 244 }
     : dropdown ? PANEL[dropdown] : null;
+
+  const effectivePrimary =
+    isTickerMode && !recording?.active && taskInfo === null ? activeTickerSlot.peekKind : activities.primary;
+  const effectiveFocus =
+    (isTickerMode && activeTickerSlot.focusId
+      ? focusList.find((f) => f.id === activeTickerSlot.focusId)
+      : null) ?? focus;
 
   return (
     <div
@@ -2190,7 +2648,8 @@ export default function IslandView() {
       }}
     >
       {toolbar && (
-        <IslandToolbar
+        <Suspense fallback={null}>
+          <IslandToolbar
           width={winW}
           centerWidth={shape.w + (showLeftBubble || showRightBubble ? 2 * (BUBBLE_SIZE + bubbleGap) : 0)}
           centerIsClock={toolbarIdle}
@@ -2228,8 +2687,9 @@ export default function IslandView() {
             }
           }}
         >
-          {dropdown && dropdown !== 'units' && renderWidget(dropdown)}
+          {dropdown && dropdown !== 'units' && <Suspense fallback={null}>{renderWidget(dropdown)}</Suspense>}
         </IslandToolbar>
+        </Suspense>
       )}
       {/* 液体融球滤镜定义：仅作用于纯色剪影层 .isl-goo，不影响文字、进度环与毛玻璃锐度 */}
       <svg className="isl-goo-defs" width="0" height="0" aria-hidden="true">
@@ -2349,7 +2809,7 @@ export default function IslandView() {
               ? { scale: 0.975 }
               : undefined
           }
-          transition={reduce || resizing ? { duration: 0 } : isClosing ? CLOSE_SPRING : OPEN_SPRING}
+          transition={pillTransition}
           onClick={handlePillClick}
           onWheel={handleWheel}
         >
@@ -2357,7 +2817,14 @@ export default function IslandView() {
           {!showToolbarClock && <span className="isl-shadow" aria-hidden="true" />}
           {detached && !showToolbarClock && <span className="isl-rim" aria-hidden="true" />}
 
-          <div className="isl-clip" onMouseEnter={startPeekTimer}>
+          <div
+            className="isl-clip"
+            onMouseEnter={() => {
+              setTickerHoverPaused(true);
+              startPeekTimer();
+            }}
+            onMouseLeave={() => setTickerHoverPaused(false)}
+          >
             <IslandHeroMorph
               mode={mode}
               active={active}
@@ -2365,18 +2832,20 @@ export default function IslandView() {
               reduce={reduce}
               resizing={resizing}
               showingOverlay={showingAsk || showingVoice || showingBanner || showToolbarClock}
-              primary={activities.primary}
+              primary={effectivePrimary}
               showLyricPill={showLyricPill}
               lyricsOpen={lyricsOpen}
               media={media}
               mediaActive={mediaActive}
               artUrl={artUrl}
               accentColor={albumAccent}
-              focus={focus}
+              focus={effectiveFocus}
               screenTime={screenTimeWidgetOn ? screenTimeData : null}
               upcoming={upcoming}
               weather={weatherWidgetOn ? weatherSnap : null}
-              weatherCompact={!toolbar && weatherWidgetOn && weatherCompact}
+              weatherCompact={compactWeatherFallback}
+              sysSnap={sysSnap}
+              yp={yp}
               taskProgress={taskInfo}
               micMuted={micMuted === true}
               keepAwake={keepAwake}
@@ -2389,12 +2858,13 @@ export default function IslandView() {
                   className="isl-content isl-content--ask"
                   style={{ width: shape.w, height: shape.h }}
                   custom={0}
-                  variants={activeVariants}
+                  variants={askContentVariants}
                   initial="initial"
                   animate="animate"
                   exit="exit"
                 >
-                  <IslandAskPanel
+                  <Suspense fallback={null}>
+                    <IslandAskPanel
                     mode={askMode}
                     attachedFile={askAttachment}
                     onClearAttachment={() => setAskAttachment(null)}
@@ -2406,6 +2876,7 @@ export default function IslandView() {
                     onHeightChange={setAskHeight}
                     onClose={closeAsk}
                   />
+                  </Suspense>
                 </motion.div>
               ) : showingVoice ? (
                 <motion.div
@@ -2418,7 +2889,8 @@ export default function IslandView() {
                   animate="animate"
                   exit="exit"
                 >
-                  <IslandVoiceBar
+                  <Suspense fallback={null}>
+                    <IslandVoiceBar
                     autoTranscribe={settings?.notes?.voiceAutoTranscribe !== false}
                     onSaved={(msg) => {
                       setVoiceOpen(false);
@@ -2433,6 +2905,7 @@ export default function IslandView() {
                       }
                     }}
                   />
+                  </Suspense>
                 </motion.div>
               ) : showingBanner ? (
                 <motion.div
@@ -2447,6 +2920,7 @@ export default function IslandView() {
                 >
                   <BannerContent
                     banner={banner}
+                    screenTimeUiMode={settings?.screenRecord?.uiMode ?? 'full'}
                     onPinClip={handlePinClip}
                     onOpenClip={handleOpenClip}
                     onReminderAction={handleReminderAction}
@@ -2584,25 +3058,27 @@ export default function IslandView() {
                             onInteractingChange={handleInteractingChange}
                           />
                         )}
-                        {renderWidget(active)}
-                        {active === 'bento' && (
-                          <BentoPanel
-                            events={events}
-                            focus={focus}
-                            tick={tick}
-                            report={report}
-                            sysSnap={sysSnap}
-                            cpuHistory={cpuHistory ?? []}
-                            weather={weatherSnap}
-                            weatherUnit={weatherUnit}
-                            yp={yp}
-                            now={now}
-                            mondayFirst={mondayFirst}
-                            lang={lang}
-                            onStartQuickFocus={startQuickFocus}
-                            onJumpPanel={(p) => switchPanel(p)}
-                          />
-                        )}
+                        <Suspense fallback={null}>
+                          {renderWidget(active)}
+                          {active === 'bento' && (
+                            <BentoPanel
+                              events={events}
+                              focus={focus}
+                              tick={tick}
+                              report={report}
+                              sysSnap={sysSnap}
+                              cpuHistory={cpuHistory ?? []}
+                              weather={weatherSnap}
+                              weatherUnit={weatherUnit}
+                              yp={yp}
+                              now={now}
+                              mondayFirst={mondayFirst}
+                              lang={lang}
+                              onStartQuickFocus={startQuickFocus}
+                              onJumpPanel={(p) => switchPanel(p)}
+                            />
+                          )}
+                        </Suspense>
                         {active === 'input' && <InputPanel tick={tick} report={report} now={now} />}
                       </motion.div>
                     </AnimatePresence>
@@ -2638,7 +3114,7 @@ export default function IslandView() {
               ) : mode === 'peek' ? (
                 /* 包 A-1：重构统一 2 行微卡 PeekCard，消除原本第 1 行 240px 空白断层 */
                 <motion.div
-                  key={`peek-${activities.primary}`}
+                  key={`peek-${effectivePrimary}-${effectiveFocus?.id ?? ''}`}
                   className="isl-content isl-content--peek"
                   custom={0}
                   variants={activeVariants}
@@ -2647,12 +3123,12 @@ export default function IslandView() {
                   exit="exit"
                 >
                   <PeekCard
-                    kind={activities.primary}
+                    kind={effectivePrimary}
                     recording={recording}
                     media={media}
                     artUrl={artUrl}
                     accentColor={albumAccent}
-                    focus={focus}
+                    focus={effectiveFocus}
                     screenTime={screenTimeWidgetOn ? screenTimeData : null}
                     upcoming={upcoming}
                     keepAwake={keepAwake}
@@ -2660,7 +3136,11 @@ export default function IslandView() {
                     taskProgress={taskInfo}
                     weather={weatherWidgetOn ? weatherSnap : null}
                     weatherUnit={weatherUnit}
-                    weatherCompact={!toolbar && weatherWidgetOn && weatherCompact}
+                    weatherCompact={compactWeatherFallback}
+                    sysSnap={sysSnap}
+                    yp={yp}
+                    inputTick={tick}
+                    inputReport={report}
                     heroManaged
                     now={now}
                     lang={lang}
@@ -2685,22 +3165,26 @@ export default function IslandView() {
                 </motion.div>
               ) : (
                 <motion.div
-                  key={`compact-${activities.primary}`}
+                  key={
+                    tickerCollapsed
+                      ? `compact-ticker-${activeTickerSlot.key}`
+                      : `compact-${activities.primary}`
+                  }
                   className="isl-content isl-content--compact"
-                  custom={0}
-                  variants={activeVariants}
+                  custom={tickerCollapsed ? tickerDir : 0}
+                  variants={tickerCollapsed ? compactSwapVariants : activeVariants}
                   initial="initial"
                   animate="animate"
                   exit="exit"
                 >
                   <CompactRow
-                    kind={activities.primary}
+                    kind={effectivePrimary}
                     recording={recording}
                     media={media}
                     artUrl={artUrl}
                     accentColor={albumAccent}
                     lyricLine={showLyricPill ? activeLyricText : null}
-                    focus={focus}
+                    focus={effectiveFocus}
                     screenTime={screenTimeWidgetOn ? screenTimeData : null}
                     upcoming={upcoming}
                     keepAwake={keepAwake}
@@ -2708,7 +3192,11 @@ export default function IslandView() {
                     taskProgress={taskInfo}
                     weather={weatherWidgetOn ? weatherSnap : null}
                     weatherUnit={weatherUnit}
-                    weatherCompact={weatherWidgetOn && weatherCompact}
+                    weatherCompact={compactWeatherFallback}
+                    sysSnap={sysSnap}
+                    yp={yp}
+                    inputTick={tick}
+                    inputReport={report}
                     heroManaged
                     now={now}
                   />

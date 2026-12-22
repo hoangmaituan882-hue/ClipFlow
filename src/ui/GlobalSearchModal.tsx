@@ -36,7 +36,7 @@ import {
   splitHighlightParts,
   stripMarkdownPreview,
 } from '@/ui/globalSearchModel';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 
 export type { GlobalSearchScope };
 

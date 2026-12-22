@@ -10,12 +10,21 @@ import { useEngineVersion } from './TextEditor';
 /** 虚线框离图形的距离（和 .an-sel 的 outline-offset 3px + 1px 线宽的一半对应），CSS 像素 */
 const OUTLINE_GAP = 3.5;
 
-export function SelectionOverlay({ engine, displayScale }: { engine: AnnotationEngine; displayScale: number }) {
+export function SelectionOverlay({
+  engine,
+  displayScale,
+  hoveredHandle,
+}: {
+  engine: AnnotationEngine;
+  displayScale: number;
+  hoveredHandle?: AnnotationHandle | null;
+}) {
   useEngineVersion(engine);
   const info = engine.selectionInfo();
   if (!info || engine.text || engine.drawing) return null;
   const s = displayScale;
   const o = info.outline;
+  const active = engine.activeHandle;
   return (
     <>
       {o && <div className="an-sel" style={{ left: o.x / s, top: o.y / s, width: o.width / s, height: o.height / s }} />}
@@ -25,15 +34,32 @@ export function SelectionOverlay({ engine, displayScale }: { engine: AnnotationE
         const compass = o && /^[nsew]{1,2}$/.test(id);
         const dx = compass ? (id.includes('w') ? -OUTLINE_GAP : id.includes('e') ? OUTLINE_GAP : 0) : 0;
         const dy = compass ? (id.includes('n') ? -OUTLINE_GAP : id.includes('s') ? OUTLINE_GAP : 0) : 0;
-        const kind = !compass || id.length === 2 ? '' : id === 'n' || id === 's' ? ' an-sel-handle--h' : ' an-sel-handle--v';
-        return <span key={id} className={`an-sel-handle${kind}`} style={{ left: h.at.x / s + dx, top: h.at.y / s + dy }} />;
+        const kind =
+          id === 'mid'
+            ? ' an-sel-handle--mid'
+            : id === 'from' || id === 'to' || id === 'vertex'
+              ? ' an-sel-handle--endpoint'
+              : !compass || id.length === 2
+                ? ''
+                : id === 'n' || id === 's'
+                  ? ' an-sel-handle--h'
+                  : ' an-sel-handle--v';
+        const isActive = active === h.id;
+        const isHover = !isActive && hoveredHandle === h.id;
+        return (
+          <span
+            key={id}
+            className={`an-sel-handle${kind}${isHover ? ' an-sel-handle--hover' : ''}${isActive ? ' an-sel-handle--active' : ''}`}
+            style={{ left: h.at.x / s + dx, top: h.at.y / s + dy }}
+          />
+        );
       })}
     </>
   );
 }
 
 export function handleCursor(h: AnnotationHandle): string {
-  return h === 'from' || h === 'to' || h === 'vertex' ? 'move' : HANDLE_CURSORS[h];
+  return h === 'mid' ? 'grab' : h === 'from' || h === 'to' || h === 'vertex' ? 'move' : HANDLE_CURSORS[h];
 }
 
 const ringCache = new Map<string, string>();

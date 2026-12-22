@@ -36,8 +36,45 @@ pub struct Settings {
     pub input_stats: InputStatsSettings,
     pub island: IslandSettings,
     pub screen_record: ScreenRecordSettings,
+    pub plugins: PluginsSettings,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// 伴侣功能插件配置（每个插件一条偏好，持久化在 `settings.json`）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PluginsSettings {
+    pub items: std::collections::BTreeMap<String, PluginPref>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PluginPref {
+    /// 是否在 ClipFlow 主窗口左侧边栏展示快捷入口（默认 true）
+    pub show_in_sidebar: bool,
+    /// 是否随 ClipFlow 启动自动拉起（默认 false）
+    pub auto_start: bool,
+    /// 退出 ClipFlow 时是否一并关闭该伴侣插件（默认 false：允许独立常驻）
+    pub stop_on_exit: bool,
+    /// 「关联本机已有程序」时指向的外部可执行文件绝对路径（托管安装时为 None）
+    pub linked_path: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for PluginPref {
+    fn default() -> Self {
+        Self {
+            show_in_sidebar: true,
+            auto_start: false,
+            stop_on_exit: false,
+            linked_path: None,
+            extra: Map::new(),
+        }
+    }
 }
 
 /// 上一次屏幕记忆存储维护的真实执行记录（供存储页头条与刻度卡底栏展示）。
@@ -166,6 +203,9 @@ pub struct ScreenRecordSettings {
     pub allow_ai_assistant: bool,
     /// 显式授权：允许 Life 日常手记调用 AI 模型润色当日活动（默认关闭，关闭时纯本地生成）
     pub allow_ai_life: bool,
+    /// 健康提醒、周一报告弹窗与免打扰推迟配置（移植自 Echo 通知系统并适配灵动岛）
+    #[serde(default)]
+    pub notifications: ScreenTimeNotificationSettings,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -227,7 +267,90 @@ impl Default for ScreenRecordSettings {
             allow_ai_moments: false,
             allow_ai_assistant: false,
             allow_ai_life: false,
+            notifications: ScreenTimeNotificationSettings::default(),
             extra: Map::new(),
+        }
+    }
+}
+
+/// 单个应用的每日使用额度提醒（移植自 Mystic-Stars/echo `AppLimitConfig`）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppUsageLimit {
+    pub exe_key: String,
+    pub display_name: String,
+    pub minutes_per_day: u32,
+    pub enabled: bool,
+}
+
+impl Default for AppUsageLimit {
+    fn default() -> Self {
+        Self {
+            exe_key: String::new(),
+            display_name: String::new(),
+            minutes_per_day: 60,
+            enabled: true,
+        }
+    }
+}
+
+/// 屏幕时间 × 灵动岛健康提醒、周一报告提醒与免打扰配置（移植自 Mystic-Stars/echo 通知系统）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ScreenTimeNotificationSettings {
+    /// 久坐提醒开关
+    pub sedentary_enabled: bool,
+    /// 连续活跃多少分钟触发久坐提醒（15..=240，默认 50）
+    pub sedentary_minutes: u32,
+    /// 离开多少分钟以上视为已休息并重置久坐/护眼计时（1..=60，默认 5）
+    pub sedentary_break_minutes: u32,
+    /// 护眼 20-20-20 提醒开关（默认关闭）
+    pub eye_enabled: bool,
+    /// 护眼提醒间隔（分钟，10..=120，默认 20）
+    pub eye_interval_minutes: u32,
+    /// 深夜提醒开关（默认开启）
+    pub late_night_enabled: bool,
+    /// 过了此时刻仍在使用时每晚提醒一次（`HH:MM`，默认 `"00:30"`）
+    pub late_night_after: String,
+    /// 按应用的每日使用额度（80% / 100% 各轻提一次）
+    pub app_limits: Vec<AppUsageLimit>,
+    /// 每周一打开屏幕时间时自动弹窗提示查看上周周报（默认开启）
+    pub weekly_report_prompt: bool,
+    /// 全屏游戏/视频或 PPT 演示时自动推迟提醒（默认开启）
+    pub dnd_when_fullscreen: bool,
+    /// 跟随系统安静时间 / 专注模式（默认开启）
+    pub dnd_follow_focus_assist: bool,
+    /// 免打扰期间被推迟的提醒最长保留分钟数，超时作废防轰炸（5..=240，默认 30）
+    pub dnd_max_defer_minutes: u32,
+    /// 自定义安静时段免打扰（默认关闭）
+    pub dnd_quiet_hours: bool,
+    /// 安静时段起点（`HH:MM`，默认 `"23:00"`）
+    pub dnd_quiet_start: String,
+    /// 安静时段终点（`HH:MM`，默认 `"07:00"`）
+    pub dnd_quiet_end: String,
+    /// 全屏/免打扰期间对灵动岛计时器与便签提醒也静音延后至退出全屏后补弹（默认开启）
+    pub dnd_defer_timers: bool,
+}
+
+impl Default for ScreenTimeNotificationSettings {
+    fn default() -> Self {
+        Self {
+            sedentary_enabled: true,
+            sedentary_minutes: 50,
+            sedentary_break_minutes: 5,
+            eye_enabled: false,
+            eye_interval_minutes: 20,
+            late_night_enabled: true,
+            late_night_after: "00:30".into(),
+            app_limits: Vec::new(),
+            weekly_report_prompt: true,
+            dnd_when_fullscreen: true,
+            dnd_follow_focus_assist: true,
+            dnd_max_defer_minutes: 30,
+            dnd_quiet_hours: false,
+            dnd_quiet_start: "23:00".into(),
+            dnd_quiet_end: "07:00".into(),
+            dnd_defer_timers: true,
         }
     }
 }
@@ -293,6 +416,20 @@ pub struct IslandSettings {
     pub weather_cities: Vec<WeatherCity>,
     /// 当前选中城市索引：-1 = 自动定位，0..N = `weather_cities` 对应项
     pub weather_selected: i32,
+    /// 收起态模式：`ticker`（常态循环缺口条，默认，彻底取消左右小球）| `classic`（经典单槽，仅保留非计时器伴随圆泡）
+    pub collapsed_mode: String,
+    /// 常态循环缺口条启用的槽位及顺序：timers | clock | weather | screentime | media | calendar | system | year | input
+    pub ticker_items: Vec<String>,
+    /// 循环缺口条自动切换间隔（秒，0 表示仅手动滚轮切换，默认 5）
+    pub ticker_interval_sec: u32,
+    /// 有计时器运行时的循环策略：`timers_only`（专注优先，仅轮播运行中的计时器，默认）| `mix`（与常态槽混排轮播）
+    pub ticker_timers_priority: String,
+    /// 循环缺口条多槽位时在左侧方徽右上角显示计数圆章（历史兼容保留）
+    pub ticker_show_count_badge: bool,
+    /// 开启灵动岛开发者实验室（在主窗口灵动岛页显示「开发者」调试页）
+    pub developer_mode: bool,
+    /// 实验特性：微动活图标（天气/咖啡/系统/专注等图标的柔和无感微律动）
+    pub living_icons: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -332,6 +469,20 @@ impl Default for IslandSettings {
             weather_card_size: "compact".into(),
             weather_cities: Vec::new(),
             weather_selected: -1,
+            collapsed_mode: "ticker".into(),
+            ticker_items: vec![
+                "timers".into(),
+                "clock".into(),
+                "weather".into(),
+                "screentime".into(),
+                "media".into(),
+                "calendar".into(),
+            ],
+            ticker_interval_sec: 5,
+            ticker_timers_priority: "timers_only".into(),
+            ticker_show_count_badge: true,
+            developer_mode: false,
+            living_icons: false,
             extra: Map::new(),
         }
     }
@@ -757,6 +908,7 @@ impl Default for Settings {
             input_stats: Default::default(),
             island: Default::default(),
             screen_record: Default::default(),
+            plugins: Default::default(),
             extra: Map::new(),
         }
     }
@@ -1527,11 +1679,18 @@ pub struct ProviderEntry {
     pub enabled: bool,
 }
 
+/// 目标语言胶囊固定提供的三门快捷语言（顺序可拖拽调整，首位即默认目标语言）。
+pub const QUICK_TARGET_LANGS: [&str; 3] = ["zh", "en", "ja"];
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TranslateSettings {
     /// auto = 中文 ↔ 英文自动；否则为目标语言代码
     pub target_language: String,
+    /// 目标语言选择器形态：dropdown = 经典下拉列表（默认）| capsule = 中/英/日拖拽胶囊
+    pub target_mode: String,
+    /// 胶囊模式下的目标语言顺序（始终为 zh / en / ja 的排列，首位为默认翻译目标）
+    pub quick_targets: Vec<String>,
     /// 全部翻译源及顺序。排在最前面的可用源就是默认源，失败时依次往后降级
     pub providers: Vec<ProviderEntry>,
     /// 翻译面板同时显示所有已启用源的结果；关掉只显示默认源
@@ -1618,10 +1777,23 @@ impl Default for PopupStyle {
     }
 }
 
+impl TranslateSettings {
+    /// 当前生效的默认目标语言：胶囊模式取首位语言，下拉模式取 `target_language`（可能为 `"auto"`）。
+    pub fn effective_default_target(&self) -> &str {
+        if self.target_mode == "capsule" {
+            self.quick_targets.first().map(String::as_str).unwrap_or("zh")
+        } else {
+            self.target_language.as_str()
+        }
+    }
+}
+
 impl Default for TranslateSettings {
     fn default() -> Self {
         Self {
             target_language: "auto".into(),
+            target_mode: "dropdown".into(),
+            quick_targets: QUICK_TARGET_LANGS.iter().map(|s| (*s).into()).collect(),
             // 新安装默认打开并首选 B站 Index-Translate（免密钥、国内直连、35B 大模型质量出色），
             // 其余免费/自填密钥源按常用度排在后面，用户可按需一键启用
             providers: [
@@ -2216,6 +2388,10 @@ impl Settings {
         l.scroll_debounce_ms = l.scroll_debounce_ms.clamp(80, 600);
         l.max_height = l.max_height.clamp(2_000, 32_000);
         migrate_translate_providers(&mut self.translate);
+        if !matches!(self.translate.target_mode.as_str(), "dropdown" | "capsule") {
+            self.translate.target_mode = "dropdown".into();
+        }
+        sanitize_quick_targets(&mut self.translate.quick_targets);
         let sel = &mut self.translate.selection;
         if !matches!(
             sel.button_position.as_str(),
@@ -2487,8 +2663,55 @@ impl Settings {
         } else {
             sr.capture_ocr_mode = "deferred".into();
         }
+        sanitize_sr_notifications(&mut sr.notifications);
         self
     }
+}
+
+fn sanitize_hhmm(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((h, m)) = trimmed.split_once(':') {
+        if let (Ok(hh), Ok(mm)) = (h.parse::<u32>(), m.parse::<u32>()) {
+            if hh < 24 && mm < 60 {
+                return format!("{hh:02}:{mm:02}");
+            }
+        }
+    }
+    fallback.to_string()
+}
+
+fn sanitize_sr_notifications(n: &mut ScreenTimeNotificationSettings) {
+    n.sedentary_minutes = n.sedentary_minutes.clamp(15, 240);
+    n.sedentary_break_minutes = n.sedentary_break_minutes.clamp(1, 60);
+    n.eye_interval_minutes = n.eye_interval_minutes.clamp(10, 120);
+    n.dnd_max_defer_minutes = n.dnd_max_defer_minutes.clamp(5, 240);
+    n.late_night_after = sanitize_hhmm(&n.late_night_after, "00:30");
+    n.dnd_quiet_start = sanitize_hhmm(&n.dnd_quiet_start, "23:00");
+    n.dnd_quiet_end = sanitize_hhmm(&n.dnd_quiet_end, "07:00");
+    n.app_limits.retain(|l| !l.exe_key.trim().is_empty());
+    for l in &mut n.app_limits {
+        l.exe_key = l.exe_key.trim().to_ascii_lowercase();
+        l.display_name = l.display_name.trim().to_string();
+        l.minutes_per_day = l.minutes_per_day.clamp(5, 720);
+    }
+    n.app_limits.truncate(32);
+}
+
+/// 规范化胶囊目标语言列表：仅保留 zh / en / ja，去重并补齐缺失项，确保始终是三者的排列。
+fn sanitize_quick_targets(raw: &mut Vec<String>) {
+    let mut out = Vec::with_capacity(QUICK_TARGET_LANGS.len());
+    for item in raw.iter() {
+        let code = item.trim();
+        if QUICK_TARGET_LANGS.contains(&code) && !out.iter().any(|x: &String| x == code) {
+            out.push(code.to_string());
+        }
+    }
+    for &lang in &QUICK_TARGET_LANGS {
+        if !out.iter().any(|x| x == lang) {
+            out.push(lang.to_string());
+        }
+    }
+    *raw = out;
 }
 
 /// 旧版用 `freeProviders`（启用的免费源）+ `customKind`（一个自填源）两个字段，
@@ -2946,5 +3169,28 @@ mod tests {
         assert_eq!(parsed_legacy.screen_record.merge_max_span_secs, 600);
         assert_eq!(parsed_legacy.screen_record.merge_max_gap_secs, 60);
         assert_eq!(parsed_legacy.screen_record.merge_max_events, 1);
+    }
+
+    #[test]
+    fn translate_target_mode_and_quick_targets_sanitize_correctly() {
+        let def = Settings::default().sanitized();
+        assert_eq!(def.translate.target_mode, "dropdown");
+        assert_eq!(def.translate.quick_targets, vec!["zh", "en", "ja"]);
+        assert_eq!(def.translate.effective_default_target(), "auto");
+
+        let capsule = r#"{"translate":{"targetLanguage":"ko","targetMode":"capsule","quickTargets":["ja","zh","en"]}}"#;
+        let s = parse_settings_str(capsule).unwrap().sanitized();
+        assert_eq!(s.translate.target_mode, "capsule");
+        assert_eq!(s.translate.quick_targets, vec!["ja", "zh", "en"]);
+        assert_eq!(s.translate.effective_default_target(), "ja");
+
+        let mut back = s.clone();
+        back.translate.target_mode = "dropdown".into();
+        assert_eq!(back.translate.effective_default_target(), "ko");
+
+        let malformed = r#"{"translate":{"targetMode":"pill","quickTargets":["en","fr","en"," "]}}"#;
+        let fixed = parse_settings_str(malformed).unwrap().sanitized();
+        assert_eq!(fixed.translate.target_mode, "dropdown");
+        assert_eq!(fixed.translate.quick_targets, vec!["en", "zh", "ja"]);
     }
 }

@@ -2,7 +2,7 @@
 // 版式与配色逐帧对照参考视频：纯黑岛体、红色星期与月份、绿色日程条、今天红圈、悬停日期白圈。
 
 import { AnimatePresence, motion } from 'framer-motion';
-import { Clock3, Coffee, Crop, Keyboard, MicOff, Pause, Play, SkipForward, Sparkles, Timer } from 'lucide-react';
+import { Activity, CalendarDays, Clock3, Crop, Keyboard, MicOff, Pause, Play, SkipForward, Sparkles, Timer } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -10,12 +10,14 @@ import type {
   InputReport,
   InputStatsTick,
   IslandScreenTimePayload,
+  IslandSystemSnapshot,
   MediaSnapshot,
   WeatherSnapshot,
   WeatherUnit,
 } from '@/lib/types';
 
 import {
+  compactCount,
   eventCountdown,
   focusAccentColor,
   formatClock,
@@ -33,6 +35,7 @@ import {
   type YearProgress,
 } from './islandData';
 import { EqualizerBars, MediaArt, type MediaAction } from './IslandLive';
+import { formatStDuration } from './islandScreenTimeModel';
 import { WeatherGlyph } from './WeatherGlyph';
 import { findTodayIndex, formatTemp, formatTempRange, weatherConditionLabel } from './weatherUtils';
 
@@ -47,7 +50,19 @@ export function CalendarGlyph({ color = ISLAND_COLORS.green }: { color?: string 
       {[4.6, 7.6, 10.6].map((x) =>
         [8.2, 11.2].map((y) => <circle key={`${x}-${y}`} cx={x} cy={y} r="0.95" fill={color} />),
       )}
-      <circle cx="15.6" cy="12.6" r="3.9" fill={color} stroke="#000" strokeWidth="1.4" />
+      <circle className="isl-liv-cal-dot" cx="15.6" cy="12.6" r="3.9" fill={color} stroke="#000" strokeWidth="1.4" />
+    </svg>
+  );
+}
+
+/** 带微动上升蒸汽的咖啡杯图标（开启「微动活图标」时蒸汽轻柔升腾，静态模式保持清爽几何线条） */
+export function LivingCoffeeGlyph({ size = 16, color = 'currentColor' }: { size?: number; color?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path className="isl-liv-steam-1" d="M8.5 7.2c0-1.1.9-1.7.9-2.8" />
+      <path className="isl-liv-steam-2" d="M13 7.2c0-1.1.9-1.7.9-2.8" />
+      <path d="M5 10h11v5.2a4.8 4.8 0 0 1-4.8 4.8H9.8A4.8 4.8 0 0 1 5 15.2V10Z" />
+      <path d="M16 11h1.7a2.8 2.8 0 0 1 0 5.6H16" />
     </svg>
   );
 }
@@ -56,9 +71,10 @@ function ProgressRing({ progress, color, size = 17, stroke = 2.2 }: { progress: 
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true" style={{ transform: 'rotate(-90deg)' }}>
+    <svg className="isl-liv-ring" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true" style={{ transform: 'rotate(-90deg)' }}>
       <circle cx={size / 2} cy={size / 2} r={r} stroke="rgba(255,255,255,0.16)" strokeWidth={stroke} fill="none" />
       <circle
+        className="isl-liv-ring__arc"
         cx={size / 2}
         cy={size / 2}
         r={r}
@@ -76,7 +92,7 @@ function ProgressRing({ progress, color, size = 17, stroke = 2.2 }: { progress: 
 
 /* ───────────────────────── 收起态 / 悬停预览 ───────────────────────── */
 
-export type CompactKind = ActivityKind | 'clock';
+export type CompactKind = ActivityKind | 'clock' | 'system' | 'year' | 'input';
 
 export const CompactRow = memo(function CompactRow({
   kind,
@@ -94,6 +110,10 @@ export const CompactRow = memo(function CompactRow({
   weather,
   weatherUnit = 'c',
   weatherCompact = false,
+  sysSnap,
+  yp,
+  inputTick,
+  inputReport,
   heroManaged = false,
   now,
 }: {
@@ -112,6 +132,10 @@ export const CompactRow = memo(function CompactRow({
   weather?: WeatherSnapshot | null;
   weatherUnit?: WeatherUnit;
   weatherCompact?: boolean;
+  sysSnap?: IslandSystemSnapshot | null;
+  yp?: YearProgress;
+  inputTick?: InputStatsTick | null;
+  inputReport?: InputReport | null;
   heroManaged?: boolean;
   now: number;
 }) {
@@ -181,21 +205,41 @@ export const CompactRow = memo(function CompactRow({
     const stVis = resolveScreenTimeVisual(screenTime, now);
     color = stVis?.color ?? ISLAND_COLORS.orange;
     icon = <ProgressRing progress={stVis?.progress ?? 0.5} color={color} />;
-    label = stVis?.compactLabel ?? `${Math.round(screenTime.todayFocusPct)}%`;
+    label =
+      stVis?.compactLabel ??
+      (screenTime.todayActiveMs > 0
+        ? formatStDuration(screenTime.todayActiveMs)
+        : `${Math.round(screenTime.todayFocusPct)}%`);
   } else if (kind === 'mic' && micMuted) {
     color = '#ff453a';
     icon = <MicOff size={15} strokeWidth={2.2} style={{ color }} />;
     label = t('island.micMutedShort');
   } else if (kind === 'awake' && keepAwake) {
     color = ISLAND_COLORS.orange;
-    icon = <Coffee size={15} strokeWidth={2.2} style={{ color }} />;
+    icon = <LivingCoffeeGlyph size={16} color={color} />;
     label = t('island.awakeShort');
   } else if (kind === 'calendar' && upcoming) {
     const cd = eventCountdown(upcoming, now);
     color = cd.color;
     icon = <ProgressRing progress={cd.progress} color={cd.color} />;
     label = cd.clockLabel;
-  } else if (weatherCompact && weather && weather.temperature !== null) {
+  } else if (kind === 'system' && sysSnap) {
+    const cpuPct = Math.max(0, Math.min(100, Math.round(sysSnap.cpuPct)));
+    const memPct = Math.max(0, Math.min(100, Math.round(sysSnap.memPct)));
+    const peak = Math.max(cpuPct, memPct);
+    color = peak >= 85 ? '#ff453a' : peak >= 65 ? ISLAND_COLORS.orange : '#38bdf8';
+    icon = <ProgressRing progress={Math.max(0.06, memPct / 100)} color={color} />;
+    label = `CPU ${cpuPct}%`;
+  } else if (kind === 'year' && yp) {
+    color = '#af52de';
+    icon = <ProgressRing progress={Math.max(0.05, Math.min(1, yp.pct / 100))} color={color} />;
+    label = `${yp.pct.toFixed(1)}%`;
+  } else if (kind === 'input') {
+    const keys = inputTick?.todayKeystrokes ?? inputReport?.totalKeystrokes ?? 0;
+    color = '#ff375f';
+    icon = <Keyboard size={15} strokeWidth={2.2} style={{ color }} />;
+    label = compactCount(keys);
+  } else if ((kind === 'weather' || (kind === 'clock' && weatherCompact)) && weather && weather.temperature !== null) {
     color = weather.stale ? 'rgba(255,255,255,0.62)' : 'rgba(255,255,255,0.92)';
     icon = <WeatherGlyph code={weather.weatherCode} isDay={weather.isDay} size={17} dimmed={weather.stale} />;
     label = formatTemp(weather.temperature, weatherUnit);
@@ -232,6 +276,10 @@ export const PeekCard = memo(function PeekCard({
   weather,
   weatherUnit = 'c',
   weatherCompact = false,
+  sysSnap,
+  yp,
+  inputTick,
+  inputReport,
   heroManaged = false,
   now,
   lang,
@@ -254,6 +302,10 @@ export const PeekCard = memo(function PeekCard({
   weather?: WeatherSnapshot | null;
   weatherUnit?: WeatherUnit;
   weatherCompact?: boolean;
+  sysSnap?: IslandSystemSnapshot | null;
+  yp?: YearProgress;
+  inputTick?: InputStatsTick | null;
+  inputReport?: InputReport | null;
   heroManaged?: boolean;
   now: number;
   lang: string;
@@ -487,7 +539,7 @@ export const PeekCard = memo(function PeekCard({
           <span className="isl-hero-slot" style={{ width: 38, height: 38 }} aria-hidden="true" />
         ) : (
           <span className="isl-pcard__badge is-awake">
-            <Coffee size={16} strokeWidth={2.2} />
+            <LivingCoffeeGlyph size={17} color="currentColor" />
           </span>
         )}
         <div className="isl-pcard__text">
@@ -499,7 +551,90 @@ export const PeekCard = memo(function PeekCard({
     );
   }
 
-  if (weatherCompact && weather && weather.temperature !== null) {
+  if (kind === 'system' && sysSnap) {
+    const cpuPct = Math.max(0, Math.min(100, Math.round(sysSnap.cpuPct)));
+    const memPct = Math.max(0, Math.min(100, Math.round(sysSnap.memPct)));
+    const peak = Math.max(cpuPct, memPct);
+    const color = peak >= 85 ? '#ff453a' : peak >= 65 ? ISLAND_COLORS.orange : '#38bdf8';
+    return (
+      <div className="isl-pcard">
+        {heroManaged ? (
+          <span className="isl-hero-slot" style={{ width: 38, height: 38 }} aria-hidden="true" />
+        ) : (
+          <span className="isl-pcard__badge is-focus" style={{ background: `color-mix(in srgb, ${color} 18%, transparent)` }}>
+            <ProgressRing progress={Math.max(0.06, memPct / 100)} color={color} size={30} stroke={2.6} />
+            <span className="isl-pcard__ring-ico" style={{ color }}>
+              <Activity size={12} strokeWidth={2.3} />
+            </span>
+          </span>
+        )}
+        <div className="isl-pcard__text">
+          <span className="isl-pcard__title cn-numeric">
+            CPU {cpuPct}% · RAM {memPct}%
+          </span>
+          <span className="isl-pcard__sub cn-numeric">
+            {sysSnap.batteryPct != null ? `${Math.round(sysSnap.batteryPct)}% · ${t('island.system')}` : t('island.system')}
+          </span>
+        </div>
+        {askButton}
+      </div>
+    );
+  }
+
+  if (kind === 'year' && yp) {
+    const daysLeft = Math.max(0, yp.totalDays - yp.dayOfYear);
+    return (
+      <div className="isl-pcard">
+        {heroManaged ? (
+          <span className="isl-hero-slot" style={{ width: 38, height: 38 }} aria-hidden="true" />
+        ) : (
+          <span className="isl-pcard__badge is-focus" style={{ background: 'rgba(175, 82, 222, 0.18)' }}>
+            <ProgressRing progress={Math.max(0.05, Math.min(1, yp.pct / 100))} color="#af52de" size={30} stroke={2.6} />
+            <span className="isl-pcard__ring-ico" style={{ color: '#af52de' }}>
+              <CalendarDays size={12} strokeWidth={2.2} />
+            </span>
+          </span>
+        )}
+        <div className="isl-pcard__text">
+          <span className="isl-pcard__title cn-numeric">
+            {yp.year} · {yp.pct.toFixed(1)}%
+          </span>
+          <span className="isl-pcard__sub cn-numeric">
+            W{yp.isoWeek} · {t('island.daysLeft', { count: daysLeft })}
+          </span>
+        </div>
+        {askButton}
+      </div>
+    );
+  }
+
+  if (kind === 'input') {
+    const keys = inputTick?.todayKeystrokes ?? inputReport?.totalKeystrokes ?? 0;
+    const meters = inputTick?.todayMouseMeters ?? inputReport?.totalMouseMeters ?? 0;
+    const dist = meters >= 1000 ? `${(meters / 1000).toFixed(2)} km` : `${Math.round(meters)} m`;
+    return (
+      <div className="isl-pcard">
+        {heroManaged ? (
+          <span className="isl-hero-slot" style={{ width: 38, height: 38 }} aria-hidden="true" />
+        ) : (
+          <span className="isl-pcard__badge" style={{ background: 'rgba(255, 55, 95, 0.18)', color: '#ff375f' }}>
+            <Keyboard size={16} strokeWidth={2.2} />
+          </span>
+        )}
+        <div className="isl-pcard__text">
+          <span className="isl-pcard__title cn-numeric">
+            {keys.toLocaleString()} {t('island.keys')}
+          </span>
+          <span className="isl-pcard__sub cn-numeric">
+            {dist} · {t('island.mouse')}
+          </span>
+        </div>
+        {askButton}
+      </div>
+    );
+  }
+
+  if ((kind === 'weather' || (kind === 'clock' && weatherCompact)) && weather && weather.temperature !== null) {
     const todayIdx = findTodayIndex(weather.days, now, weather.utcOffsetSecs);
     const todayDay = todayIdx >= 0 ? weather.days[todayIdx] : null;
     const range = todayDay ? formatTempRange(todayDay.lowC, todayDay.highC, weatherUnit) : '';
@@ -555,7 +690,7 @@ export const PeekCard = memo(function PeekCard({
       <div className="isl-pcard__text">
         <span className="isl-pcard__title cn-numeric">{formatClock(now)}</span>
         <span className="isl-pcard__sub">
-          {dateStr} · {t('island.todayFree')}
+          {dateStr} · {upcoming ? upcoming.title : t('island.todayFree')}
         </span>
       </div>
       <span className="isl-peek__actions">

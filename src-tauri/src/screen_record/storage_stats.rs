@@ -272,6 +272,9 @@ pub fn start_auto_maintenance_worker(app: &AppHandle) {
                 }
                 // 合并待删冲刷与每日自动维护至单次可中断持锁路径，避免重复冲刷及退出时无限期阻塞（R7）
                 maybe_run_auto_maintenance(&app_clone);
+                // 顺手收缩 SQLite 空闲页缓存并裁剪宿主工作集，零新增后台线程
+                crate::state::state(&app_clone).db.trim_memory();
+                crate::platform::trim_process_memory();
                 wait_secs = 600;
             }
         }) {
@@ -307,7 +310,10 @@ pub fn join_maintenance_worker() {
 
 /// 枚举存量绝对路径截图所在的根目录（供启动时向 Tauri `asset:` 协议授权，确保不迁移旧图跨重启后仍可预览，P2-02）。
 pub fn list_historical_frame_dirs(conn: &mut Connection) -> AppResult<Vec<PathBuf>> {
-    let mut stmt = conn.prepare("SELECT DISTINCT rel_path FROM sr_frames")?;
+    // 直接在 SQLite 过滤掉 99.9%+ 的默认相对路径 `screen_record/...`，避免启动期为数十万帧分配 String
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT rel_path FROM sr_frames WHERE rel_path NOT LIKE 'screen_record/%'",
+    )?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     let mut dirs: HashSet<PathBuf> = HashSet::new();
     for r in rows {

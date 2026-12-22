@@ -5,14 +5,23 @@
 import clsx from 'clsx';
 import {
   AppWindow,
+  Archive,
+  ArrowDownToLine,
   Bot,
   Camera,
   Check,
+  ClipboardCheck,
   ClipboardList,
   Copy,
   Crop,
+  Grip,
   History,
   ImageUp,
+  Layers,
+  ListChecks,
+  Move,
+  Palette,
+  Plus,
   ChevronDown,
   ClipboardPaste,
   ExternalLink,
@@ -104,6 +113,16 @@ const ICONS: Record<string, LucideIcon> = {
   reveal: FolderOpen,
   link: ExternalLink,
   trash: Trash2,
+  // 便签纸卡浮层菜单（见 notes-editor/NoteCardContextMenu.tsx）
+  palette: Palette,
+  move: Move,
+  layers: Layers,
+  plus: Plus,
+  dockBack: ArrowDownToLine,
+  archive: Archive,
+  clipboardCheck: ClipboardCheck,
+  listChecks: ListChecks,
+  grid: Grip,
 };
 
 /**

@@ -191,6 +191,21 @@ export interface EventMap {
   'screen-record-changed': string | null;
   /** 屏幕时间 → 灵动岛 8 场景实时联动事件 */
   'screen-record-island': import('./types').IslandScreenTimePayload;
+  /** 屏幕时间健康提醒 → 灵动岛弹窗横幅（久坐 / 护眼 / 深夜 / 应用额度 / 周报） */
+  'island-health-reminder': import('./types').IslandHealthReminderPayload;
+  /** 灵动岛免打扰状态变更（全屏 / 演示 / 安静时段） */
+  'island-dnd-changed': import('./types').IslandDndStatus;
+  /** 伴侣功能插件的安装、关联或运行状态变更 */
+  'plugins-changed': null;
+  /** 伴侣功能插件从 GitHub 下载、校验与解压安装的实时进度 */
+  'plugins-download-progress': import('./types').PluginDownloadProgress;
+  /** 灵动岛开发者实验室 → 真机灵动岛快捷调试指令 */
+  'island-dev-action':
+    | { kind: 'step-slot'; step: 1 | -1 }
+    | { kind: 'toggle-demo-timers' }
+    | { kind: 'trigger-banner'; variant: 'notice' | 'reminder' | 'health' }
+    | { kind: 'trigger-ask' }
+    | { kind: 'force-mode'; mode: 'collapsed' | 'peek' | 'expanded' };
   /** 屏幕时间动态 AI 归纳实时流式进度 */
   'screen-record-dynamics-progress': import('./types').DynamicsBatchStatus;
   /** 屏幕时间延迟按需本地 OCR 补识进度 */

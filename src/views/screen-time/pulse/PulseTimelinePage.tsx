@@ -134,6 +134,7 @@ export function PulseTimelinePage() {
   useEffect(() => {
     if (!liveFollow) return;
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       const now = Date.now();
       const { viewStartMs: curStart, viewEndMs: curEnd } = viewBoundsRef.current;
       const spanMs = Math.max(MIN_SPAN_MS, curEnd - curStart);

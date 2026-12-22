@@ -191,7 +191,12 @@ fn grab_selection(app: &AppHandle) -> AppResult<Option<String>> {
     let backup = platform::clipboard_backup();
     let before = platform::clipboard_sequence();
     clipboard::begin_ignore(app);
-    platform::send_copy()?;
+    // 模拟复制失败（Windows 上目标是管理员窗口、macOS 没给辅助功能权限）也要把这段收尾，
+    // 不然留下一段没有终点的忽略区间，之后每次复制入库线程都要白等 1 秒
+    if let Err(err) = platform::send_copy() {
+        clipboard::end_ignore(app);
+        return Err(err);
+    }
 
     let deadline = Instant::now() + Duration::from_millis(500);
     let mut changed = false;
@@ -501,12 +506,10 @@ pub fn reconfigure(app: &AppHandle) {
     }
     drop(watch);
     let ui = app.clone();
-    if sel.show_button {
-        // 小圆点常驻：选中文字后它得马上出来，等现建窗口、加载页面要两三百毫秒
-        let _ = app.run_on_main_thread(move || prewarm_button(&ui));
-    } else {
+    if !sel.show_button {
         hide_button(app);
-        // 关掉了就不用留着它占内存
+        // 关掉了就不用留着它占内存；开启时改为首次选字按需创建（show_button 已通过 when_ready 等待就绪），
+        // 避免冷启动预建一个闲置 120 秒后仍要销毁的 WebView2 进程
         let _ = app.run_on_main_thread(move || {
             if let Some(window) = ui.get_webview_window(BUTTON_WINDOW) {
                 let _ = window.destroy();

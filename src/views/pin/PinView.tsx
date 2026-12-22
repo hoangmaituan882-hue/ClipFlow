@@ -12,7 +12,7 @@ import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import clsx from 'clsx';
 import { Copy, FileSpreadsheet, MousePointerClick, PenLine, Sigma, Table2, X } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
@@ -22,12 +22,25 @@ import { isMac, modKey, shotUrl, windowLabel } from '@/lib/platform';
 import type { CaptureTables, LaidCell, PinInfo, PinText, PopItem } from '@/lib/types';
 import type { PlacedFormula } from '@/views/capture/store';
 import { Spinner } from '@/ui/controls';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 import '@/views/capture/capture.css';
-import { latexToMathml } from '@/views/capture/formulaRender';
-import { TableSheet } from '@/views/capture/TableSheet';
-import { splitFormula } from '@/views/ocr/StructuredResult';
+import { splitFormula } from '@/views/ocr/formulaParse';
 import { tableGrid, toExcelText, toHtmlTable, type Cell } from '@/views/ocr/structured';
+
+type FormulaRenderFn = (latex: string) => string | null;
+let cachedLatexToMathml: FormulaRenderFn | null = null;
+let formulaRenderPromise: Promise<FormulaRenderFn> | null = null;
+function loadFormulaRender(): Promise<FormulaRenderFn> {
+  if (cachedLatexToMathml) return Promise.resolve(cachedLatexToMathml);
+  formulaRenderPromise ??= import('@/views/capture/formulaRender').then((m) => {
+    cachedLatexToMathml = m.latexToMathml;
+    return m.latexToMathml;
+  });
+  return formulaRenderPromise;
+}
+const LazyTableSheet = lazy(() =>
+  import('@/views/capture/TableSheet').then((m) => ({ default: m.TableSheet })),
+);
 
 const LABEL = windowLabel();
 const DOT = 24;
@@ -111,7 +124,7 @@ function PinFormula({
   editing: boolean;
   onPick: () => void;
 }) {
-  const fresh = useMemo(() => latexToMathml(latex), [latex]);
+  const fresh = useMemo(() => (cachedLatexToMathml ? cachedLatexToMathml(latex) : null), [latex]);
   const lastGood = useRef('');
   if (fresh) lastGood.current = fresh;
   const mathml = fresh ?? (lastGood.current || initial);
@@ -362,6 +375,45 @@ export default function PinView() {
     [info, dpr, showZoomHud],
   );
 
+  /**
+   * 滚轮缩放。窗口改大小、挪位置都要等后台回话，滚得快时几次缩放叠在一起，后一次读到的是前一次挪动之前的
+   * 窗口位置，图片就会从鼠标底下漂走。这里一次只做一个：做的过程中又滚了，只记下最新的目标和锚点，
+   * 做完这次接着做最新的那个（中间的不用一步步补）。
+   */
+  const wheelZoom = useRef<{ target: number | null; anchor: { x: number; y: number }; busy: boolean }>({
+    target: null,
+    anchor: { x: 0, y: 0 },
+    busy: false,
+  });
+  const zoomByWheel = useCallback(
+    (step: number, anchor: { x: number; y: number }) => {
+      const w = wheelZoom.current;
+      const base = w.target ?? zoomRef.current;
+      const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round((base + step) * 10) / 10));
+      if (next === base) return;
+      w.target = next;
+      w.anchor = anchor;
+      if (w.busy) return;
+      w.busy = true;
+      void (async () => {
+        try {
+          while (w.target !== null && w.target !== zoomRef.current) {
+            const target = w.target;
+            await applyZoom(target, w.anchor);
+            // 没缩成（贴图信息还没到）：别原地打转
+            if (zoomRef.current !== target) break;
+          }
+        } catch {
+          // 和原来一样：缩放失败不提示
+        } finally {
+          w.target = null;
+          w.busy = false;
+        }
+      })();
+    },
+    [applyZoom],
+  );
+
   /** 拖四个角等比缩放：对角那个角钉住不动。按下时记下窗口位置、大小和缩放 */
   const resizing = useRef<{
     corner: Corner;
@@ -508,6 +560,7 @@ export default function PinView() {
   // ── 表格 / 公式 ──
   const openTable = useCallback(async () => {
     setBusy(true);
+    void import('@/views/capture/TableSheet');
     try {
       const data = await pin.table(LABEL);
       setCellTexts(data.tables.map((x) => x.table.cells.map((c) => c.text)));
@@ -521,9 +574,11 @@ export default function PinView() {
   /** 公式：先找出像公式的几块（表格不算），每块分别交给 AI */
   const openFormula = useCallback(async () => {
     setBusy(true);
+    const renderLoader = loadFormulaRender();
     try {
       const found = await pin.formulaRegions(LABEL);
       const results = await Promise.allSettled(found.regions.map((r) => pin.structure(LABEL, 'formula', r.rect)));
+      await renderLoader;
       const items = found.regions.flatMap((r, i) => {
         const res = results[i]!;
         return res.status === 'fulfilled' && res.value.trim() ? [{ ...r, text: res.value }] : [];
@@ -565,7 +620,10 @@ export default function PinView() {
   const copyFormula = useCallback(
     (what: 'latex' | 'mathml') => {
       if (mode?.kind !== 'formula') return;
-      const parts = what === 'latex' ? latexes : latexes.map((l, i) => latexToMathml(l) ?? splitFormula(mode.items[i]?.text ?? '').mathml);
+      const parts =
+        what === 'latex'
+          ? latexes
+          : latexes.map((l, i) => (cachedLatexToMathml ? cachedLatexToMathml(l) : null) ?? splitFormula(mode.items[i]?.text ?? '').mathml);
       const value = parts.map((x) => x.trim()).filter(Boolean).join('\n\n');
       if (!value) return;
       void capture
@@ -696,8 +754,7 @@ export default function PinView() {
         if (modKey(e)) {
           setOpacity((o) => Math.min(1, Math.max(0.2, Math.round((o + (e.deltaY < 0 ? 0.1 : -0.1)) * 10) / 10)));
         } else {
-          const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round((zoomRef.current + (e.deltaY < 0 ? 0.1 : -0.1)) * 10) / 10));
-          if (next !== zoomRef.current) void applyZoom(next, { x: e.clientX, y: e.clientY });
+          zoomByWheel(e.deltaY < 0 ? 0.1 : -0.1, { x: e.clientX, y: e.clientY });
         }
       }}
       onMouseDown={(e) => {
@@ -764,24 +821,27 @@ export default function PinView() {
               })}
             </div>
           )}
-          {mode?.kind === 'table' &&
-            mode.data.tables.map((table, i) => {
-              const k = zoom / dpr;
-              return (
-                <TableSheet
-                  key={i}
-                  data={table}
-                  s={dpr / zoom}
-                  texts={cellTexts[i] ?? []}
-                  onTexts={(next) => setCellTexts((prev) => prev.map((v, j) => (j === i ? next : v)))}
-                  style={{ left: table.rect.x * k, top: table.rect.y * k, width: table.rect.width * k, height: table.rect.height * k }}
-                  menuHost={(items, run) => {
-                    sheetRun.current = run;
-                    void popmenu.open(LABEL, items);
-                  }}
-                />
-              );
-            })}
+          {mode?.kind === 'table' && (
+            <Suspense fallback={null}>
+              {mode.data.tables.map((table, i) => {
+                const k = zoom / dpr;
+                return (
+                  <LazyTableSheet
+                    key={i}
+                    data={table}
+                    s={dpr / zoom}
+                    texts={cellTexts[i] ?? []}
+                    onTexts={(next) => setCellTexts((prev) => prev.map((v, j) => (j === i ? next : v)))}
+                    style={{ left: table.rect.x * k, top: table.rect.y * k, width: table.rect.width * k, height: table.rect.height * k }}
+                    menuHost={(items, run) => {
+                      sheetRun.current = run;
+                      void popmenu.open(LABEL, items);
+                    }}
+                  />
+                );
+              })}
+            </Suspense>
+          )}
           {mode?.kind === 'formula' &&
             mode.items.map((f, i) => {
               const k = zoom / dpr;
@@ -805,7 +865,7 @@ export default function PinView() {
               value={latexes[editingLatex] ?? ''}
               spellCheck={false}
               autoFocus
-              data-invalid={(!latexToMathml(latexes[editingLatex] ?? '') && !!latexes[editingLatex]?.trim()) || undefined}
+              data-invalid={(!(cachedLatexToMathml ? cachedLatexToMathml(latexes[editingLatex] ?? '') : null) && !!latexes[editingLatex]?.trim()) || undefined}
               onChange={(e) => {
                 const v = e.currentTarget.value;
                 setLatexes((prev) => prev.map((x, j) => (j === editingLatex ? v : x)));

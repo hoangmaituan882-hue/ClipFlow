@@ -1,7 +1,7 @@
 //! 设置、外观、热键、密钥、应用信息。
 
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -177,6 +177,9 @@ pub async fn settings_set(
     if before.mcp != next.mcp {
         let ui = app.clone();
         std::thread::spawn(move || crate::mcp::reconfigure(&ui));
+    }
+    if before.plugins != next.plugins {
+        let _ = app.emit(crate::events::PLUGINS_CHANGED, ());
     }
     if before.sync != next.sync {
         // 开关局域网、换端口、改设备名、网盘间隔…：按新设置重开（起服务、mDNS 都可能慢一点，别卡住保存）
@@ -687,6 +690,12 @@ pub async fn mcp_status(app: AppHandle) -> AppResult<crate::mcp::McpStatus> {
 pub async fn mcp_regenerate_token(app: AppHandle) -> AppResult<crate::mcp::McpStatus> {
     crate::mcp::regenerate_token(&app);
     Ok(crate::mcp::status(&app))
+}
+
+/// 真实本地 HTTP 回路验证 MCP 协议握手与能力清单，返回协议版本、工具数与延迟。
+#[tauri::command]
+pub async fn mcp_self_test(app: AppHandle) -> AppResult<crate::mcp::McpSelfTestResult> {
+    Ok(crate::mcp::self_test(&app).await)
 }
 
 /// 采集当前应用的实时内存与 WebView / OCR 进程归因快照（只读）。

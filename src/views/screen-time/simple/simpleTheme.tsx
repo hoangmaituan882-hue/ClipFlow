@@ -359,19 +359,35 @@ export const SimpleShot = memo(function SimpleShot({
   className?: string;
   placeholderText?: string;
 }) {
-  const thumbUrl: string | null = frame
-    ? (srThumbUrl(frame.id, frame.fileRev, frame.relPath, scrubMode ? 420 : thumbWidth) ?? null)
-    : null;
-  const origUrl: string | null = frame ? (assetUrl(frame.relPath) ?? null) : null;
-  // 窗口裁剪放大系数较大（窗口面积偏小时）直接取本地高清 WebP，避免把缩略图硬拉伸变糊
-  const cropHiResThreshold = thumbWidth === 760 ? 0.62 : 0.72;
-  const needsHiResForCrop = Boolean(
+  // 窗口裁剪面积偏小时先升档到 760px 高清缩略图（~1.5MB RGBA），仅在 fullRes 或极小浮窗（<32% 宽高）时取 4K 原图，
+  // 避免未虚拟化网格一口气解码几十张 15–33MB 原图撑爆 GPU/Skia 内存
+  const cropNeedsHdThumb = Boolean(
     useWindowCrop &&
       !scrubMode &&
       frame?.windowCrop &&
-      (frame.windowCrop[2] < cropHiResThreshold || frame.windowCrop[3] < cropHiResThreshold),
+      (frame.windowCrop[2] < 0.72 || frame.windowCrop[3] < 0.72),
   );
-  const primarySrc = frame ? (fullRes || needsHiResForCrop ? (origUrl ?? thumbUrl) : (thumbUrl ?? origUrl)) : null;
+  const effectiveThumbWidth: 420 | 760 = scrubMode
+    ? 420
+    : cropNeedsHdThumb
+      ? 760
+      : thumbWidth;
+  const thumbUrl: string | null = frame
+    ? (srThumbUrl(frame.id, frame.fileRev, frame.relPath, effectiveThumbWidth) ?? null)
+    : null;
+  const origUrl: string | null = frame ? (assetUrl(frame.relPath) ?? null) : null;
+  const needsOrigForTinyCrop = Boolean(
+    useWindowCrop &&
+      !scrubMode &&
+      frame?.windowCrop &&
+      frame.windowCrop[2] < 0.32 &&
+      frame.windowCrop[3] < 0.32,
+  );
+  const primarySrc = frame
+    ? fullRes || needsOrigForTinyCrop
+      ? (origUrl ?? thumbUrl)
+      : (thumbUrl ?? origUrl)
+    : null;
   const backupSrc =
     frame && primarySrc
       ? primarySrc === thumbUrl

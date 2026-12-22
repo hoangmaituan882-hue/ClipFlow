@@ -1250,6 +1250,10 @@ pub fn wait_local_ocr_backfill() {
     local_ocr_rt().wait_worker();
 }
 
+pub fn notify_upgrade_worker() {
+    upgrade_rt().wake.notify_one();
+}
+
 /// 启动后台低优先级单并发大模型 OCR 补全任务（在 `screen_record::start` 调用一次）。
 /// 若上代任务仍处于 `Stopping` 未确认结束则严格拒绝启动（R6）。
 pub fn start_upgrade_worker(app: &AppHandle) {
@@ -1288,7 +1292,7 @@ pub fn maybe_enqueue_after_capture(
     if !is_cloud_ocr_allowed(app) {
         return;
     }
-    let cfg = state(app).settings().screen_record;
+    let cfg = state(app).screen_record_settings();
     let mode = cfg.ocr_upgrade_mode.trim().to_ascii_lowercase();
     if mode == "manual" || mode == "local_only" {
         return;
@@ -1330,6 +1334,8 @@ pub fn maybe_enqueue_after_capture(
         }
     }
     q.jobs.push_back(UpgradeJob { frame_id, priority });
+    drop(q);
+    upgrade_rt().wake.notify_one();
 }
 
 /// 校验单帧是否满足外发云端 OCR / 视觉模型的前置隐私与脱敏证明（B4 / I3）：
@@ -1353,7 +1359,7 @@ pub fn enqueue_day_low_conf_frames(app: &AppHandle, day_key: Option<&str>) -> Ap
     if !is_cloud_or_vlm_engine(&primary) {
         return Err(AppError::msg("请先将首选 OCR 引擎设为「硅基流动大模型」或「自定义视觉模型」"));
     }
-    let cfg = state(app).settings().screen_record;
+    let cfg = state(app).screen_record_settings();
     if cfg.ocr_upgrade_mode.trim().eq_ignore_ascii_case("manual") {
         return Err(AppError::msg(
             "当前云端 OCR 为「仅手动重新识别」模式，不会执行后台批量补扫（如需后台补扫请先切换为限速/低可信补全模式）",
@@ -1367,7 +1373,7 @@ pub fn enqueue_day_low_conf_frames(app: &AppHandle, day_key: Option<&str>) -> Ap
     let (day_start, day_end) = repo::local_day_bounds(&dk)?;
     let threshold = f64::from(cfg.ocr_confidence_threshold.clamp(0.30, 0.95));
 
-    let candidates: Vec<(i64, u8)> = state(app).db.with(|c| {
+    let candidates: Vec<(i64, u8)> = state(app).db.with_read(|c| {
         let mut stmt = c.prepare(
             "SELECT f.id, f.ocr_confidence, COALESCE(f.starred, 0), COALESCE(f.ocr_degraded, 0)
              FROM sr_frames f
@@ -1417,6 +1423,10 @@ pub fn enqueue_day_low_conf_frames(app: &AppHandle, day_key: Option<&str>) -> Ap
             added += 1;
         }
     }
+    drop(q);
+    if added > 0 {
+        upgrade_rt().wake.notify_one();
+    }
     Ok(added)
 }
 
@@ -1438,81 +1448,114 @@ fn pop_next_job(q: &mut UpgradeQueueState) -> Option<UpgradeJob> {
 
 async fn upgrade_loop(app: AppHandle, cancel: Arc<AtomicBool>) {
     let rt = upgrade_rt();
+    let mut next_wait = Duration::from_secs(60);
     while !cancel.load(Ordering::SeqCst) {
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = tokio::time::sleep(next_wait) => {}
             _ = rt.wake.notified() => {}
         }
         if cancel.load(Ordering::SeqCst) {
             break;
         }
+        // 空队列时完全休眠（最长 60s 安全兜底，新任务入队或配置变更会经 `wake.notify_one()` 立即唤醒），
+        // 避免空闲时每 2 秒克隆 Settings 与查询 SQLite。
+        if rt.state.lock().jobs.is_empty() {
+            next_wait = Duration::from_secs(60);
+            continue;
+        }
 
-        let (cfg, offline) = {
-            let s = state(&app).settings();
-            (s.screen_record, s.general.offline_mode)
-        };
+        let (allow_cloud_ocr, upgrade_mode, min_interval_secs, daily_cap, offline) =
+            state(&app).with_settings(|s| {
+                (
+                    s.screen_record.allow_cloud_ocr,
+                    s.screen_record.ocr_upgrade_mode.clone(),
+                    s.screen_record.ocr_cloud_min_interval_secs,
+                    s.screen_record.ocr_cloud_daily_cap,
+                    s.general.offline_mode,
+                )
+            });
         let primary = resolved_primary_engine(&app);
-        match decide_upgrade_worker_action(
-            cfg.allow_cloud_ocr,
-            &cfg.ocr_upgrade_mode,
-            offline,
-            &primary,
-        ) {
+        match decide_upgrade_worker_action(allow_cloud_ocr, &upgrade_mode, offline, &primary) {
             UpgradeWorkerAction::ClearAndPause => {
                 rt.state.lock().jobs.clear();
+                next_wait = Duration::from_secs(60);
                 continue;
             }
             UpgradeWorkerAction::PauseKeepQueue => {
+                next_wait = Duration::from_secs(10);
                 continue;
             }
             UpgradeWorkerAction::Run => {}
         }
         if ai_health::cloud_ocr_cooldown().is_some() {
+            next_wait = Duration::from_secs(5);
             continue;
         }
 
         let today = repo::today_day_key();
         let persisted_requests = state(&app)
             .db
-            .with(|c| Ok(get_daily_cloud_ocr_requests(c, &today)))
+            .with_read(|c| Ok(get_daily_cloud_ocr_requests(c, &today)))
             .unwrap_or(0);
 
-        let min_interval = Duration::from_secs(u64::from(cfg.ocr_cloud_min_interval_secs.clamp(3, 300)));
-        let next_job = {
+        let min_interval = Duration::from_secs(u64::from(min_interval_secs.clamp(3, 300)));
+        enum PickOutcome {
+            Run(UpgradeJob),
+            Wait(Duration),
+        }
+        let pick = {
             let mut q = rt.state.lock();
             q.day_key = today.clone();
             q.upgraded_today = persisted_requests;
-            q.daily_cap = cfg.ocr_cloud_daily_cap;
-            if cfg.ocr_cloud_daily_cap > 0 && persisted_requests >= cfg.ocr_cloud_daily_cap {
-                None
-            } else if q
-                .last_cloud_at
-                .is_some_and(|t| t.elapsed() < min_interval)
-            {
-                None
-            } else {
-                let job = pop_next_job(&mut q);
-                if let Some(ref j) = job {
+            q.daily_cap = daily_cap;
+            if daily_cap > 0 && persisted_requests >= daily_cap {
+                PickOutcome::Wait(Duration::from_secs(60))
+            } else if let Some(elapsed) = q.last_cloud_at.map(|t| t.elapsed()) {
+                if elapsed < min_interval {
+                    PickOutcome::Wait(
+                        min_interval
+                            .saturating_sub(elapsed)
+                            .max(Duration::from_millis(200)),
+                    )
+                } else if let Some(job) = pop_next_job(&mut q) {
                     q.running = true;
-                    q.active_frame_id = Some(j.frame_id);
+                    q.active_frame_id = Some(job.frame_id);
+                    PickOutcome::Run(job)
+                } else {
+                    PickOutcome::Wait(Duration::from_secs(60))
                 }
-                job
+            } else if let Some(job) = pop_next_job(&mut q) {
+                q.running = true;
+                q.active_frame_id = Some(job.frame_id);
+                PickOutcome::Run(job)
+            } else {
+                PickOutcome::Wait(Duration::from_secs(60))
             }
         };
 
-        let Some(job) = next_job else {
-            continue;
+        let job = match pick {
+            PickOutcome::Run(job) => job,
+            PickOutcome::Wait(w) => {
+                next_wait = w;
+                continue;
+            }
         };
 
         let run_res = process_background_upgrade(&app, job.frame_id, &primary, &cancel).await;
         let updated_requests = state(&app)
             .db
-            .with(|c| Ok(get_daily_cloud_ocr_requests(c, &today)))
+            .with_read(|c| Ok(get_daily_cloud_ocr_requests(c, &today)))
             .unwrap_or(persisted_requests);
-        {
+        let more_jobs = {
             let mut q = rt.state.lock();
             apply_background_ocr_outcome_to_queue(&mut q, job, &primary, run_res, updated_requests);
-        }
+            !q.jobs.is_empty()
+        };
+        next_wait = if more_jobs {
+            min_interval
+        } else {
+            Duration::from_secs(60)
+        };
     }
 }
 
@@ -2780,7 +2823,7 @@ fn process_frame_local_atomic(
     }
 
     let mut img = match image::open(&old_abs) {
-        Ok(i) => i.to_rgba8(),
+        Ok(i) => i.into_rgba8(),
         Err(e) => {
             let msg = format!("读取截图失败：{e}");
             let _ = st.db.with(|c| {

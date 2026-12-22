@@ -5,12 +5,34 @@
 //! 工作区（排除任务栏）xcap 不提供，用 `GetMonitorInfoW` 补。
 
 use image::RgbaImage;
-use windows::Win32::Foundation::POINT;
+use windows::core::{IInspectable, Interface};
+use windows::Foundation::TypedEventHandler;
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
+    GraphicsCaptureSession,
+};
+use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Graphics::SizeInt32;
+use windows::Win32::Foundation::{HMODULE, POINT};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
     GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONULL, SRCCOPY,
+    BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTONULL, SRCCOPY,
 };
+use windows::Win32::System::WinRT::Direct3D11::{
+    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
+};
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowDisplayAffinity, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
     WINDOW_DISPLAY_AFFINITY,
@@ -99,9 +121,9 @@ fn grab(rect: PhysicalRect) -> windows::core::Result<RgbaImage> {
         let image = copied.map(|()| {
             let src = std::slice::from_raw_parts(bits.cast::<u8>(), (w * h * 4) as usize);
             // BGRA → RGBA，alpha 没有语义，补成不透明
-            let mut buf = vec![0u8; src.len()];
-            crate::imaging::swap_rb_opaque(src, &mut buf);
-            buf
+            let mut dst = vec![0u8; src.len()];
+            crate::imaging::swap_rb_opaque(src, &mut dst);
+            dst
         });
         SelectObject(mem, old);
         let _ = DeleteObject(dib.into());
@@ -173,25 +195,296 @@ fn enumerate() -> AppResult<Vec<(Monitor, MonitorInfo)>> {
     Ok(monitors)
 }
 
-/// 连续录屏（GIF / APNG / MP4 用）：
+/// 连续录屏（GIF / APNG / MP4、长截图用）：
 /// - Windows HDR 显示器优先走 DXGI 1.5 16-bit 浮点桌面复制 + SDR 白电平色调映射，
 ///   既彻底解决 HDR 录制过曝发白，也避免启动 8-bit WGC 捕获路径干扰底层浏览器 MPO 动画。
-/// - 普通 SDR 显示器继续使用 xcap 的 WGC 帧池录制，drop 时自动停止。
+/// - 普通 SDR 显示器自建 WGC 抓屏会话：新帧来了只记下来，到要用的那一拍才把**录制区域那一块**
+///   通过可复用的中转贴图拷回内存并原地转 RGBA、补不透明，避免 xcap 每帧整屏 33MB 回拷导致整机发卡。
 pub struct ScreenRecorder(ScreenRecorderImpl);
 
 enum ScreenRecorderImpl {
     Hdr(super::hdr_capture::HdrDxgiRecorder),
-    Wgc {
-        recorder: xcap::VideoRecorder,
-        rx: std::sync::mpsc::Receiver<xcap::Frame>,
-        region: std::cell::Cell<PhysicalRect>,
-    },
+    Wgc(WgcRecorder),
+}
+
+struct WgcRecorder {
+    region: PhysicalRect,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    /// 帧池现在的大小（屏幕分辨率变了要跟着重建）
+    pool_size: std::cell::Cell<SizeInt32>,
+    winrt_device: IDirect3DDevice,
+    arrived: std::sync::Arc<Arrived>,
+    /// 最近用过的一帧（`latest` 取走的）：挪录制区域时直接从它拷出新位置，不用等画面变化
+    last: Option<Direct3D11CaptureFrame>,
+    /// 拷区域用的中转贴图（区域大小变了才重建）
+    staging: std::cell::RefCell<Option<(ID3D11Texture2D, u32, u32)>>,
+}
+
+/// 系统给的新帧：只留最新的一帧（旧的马上还给帧池），录制线程到点来取
+#[derive(Default)]
+struct Arrived {
+    frame: parking_lot::Mutex<Option<Direct3D11CaptureFrame>>,
+    wake: parking_lot::Condvar,
+}
+
+/// 帧池几块缓冲：一块给 `Arrived` 存着的最新帧，一块给 `last`，剩下的给系统画下一帧
+const POOL_BUFFERS: i32 = 3;
+
+impl WgcRecorder {
+    fn open(info: &MonitorInfo, region: PhysicalRect) -> windows::core::Result<Self> {
+        let probe = POINT {
+            x: info.bounds.x + info.bounds.width as i32 / 2,
+            y: info.bounds.y + info.bounds.height as i32 / 2,
+        };
+        // SAFETY: 纯查询
+        let hmon = unsafe { MonitorFromPoint(probe, MONITOR_DEFAULTTONEAREST) };
+        let mut device = None;
+        let mut context = None;
+        // SAFETY: 按文档建一个带 BGRA 支持的硬件设备，出参都给了
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+        }
+        let device: ID3D11Device = device.ok_or_else(windows::core::Error::empty)?;
+        let context: ID3D11DeviceContext = context.ok_or_else(windows::core::Error::empty)?;
+        let dxgi: IDXGIDevice = device.cast()?;
+        // SAFETY: dxgi 是刚建的设备
+        let winrt_device: IDirect3DDevice =
+            unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
+        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        // SAFETY: hmon 是系统给的显示器句柄
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(hmon)? };
+        let pool_size = item.Size()?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &winrt_device,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            POOL_BUFFERS,
+            pool_size,
+        )?;
+        let arrived = std::sync::Arc::new(Arrived::default());
+        let sink = std::sync::Arc::downgrade(&arrived);
+        pool.FrameArrived(
+            &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
+                move |pool, _| {
+                    let (Some(pool), Some(arrived)) = (pool.as_ref(), sink.upgrade()) else {
+                        return Ok(());
+                    };
+                    // 只记下来，不拷：拷贝留到录制线程真要用的那一拍
+                    if let Ok(frame) = pool.TryGetNextFrame() {
+                        if let Some(old) = arrived.frame.lock().replace(frame) {
+                            let _ = old.Close();
+                        }
+                        arrived.wake.notify_all();
+                    }
+                    Ok(())
+                },
+            ),
+        )?;
+        let session = pool.CreateCaptureSession(&item)?;
+        // 这几样老系统上没有，设不上不要紧（黄框、鼠标由我们自己画）
+        let _ = session.SetIsBorderRequired(false);
+        let _ = session.SetIsCursorCaptureEnabled(false);
+        session.StartCapture()?;
+        Ok(Self {
+            region,
+            device,
+            context,
+            pool,
+            session,
+            pool_size: std::cell::Cell::new(pool_size),
+            winrt_device,
+            arrived,
+            last: None,
+            staging: std::cell::RefCell::new(None),
+        })
+    }
+
+    fn next(&self, timeout: std::time::Duration) -> Option<RgbaImage> {
+        let frame = self.wait_frame(std::time::Instant::now() + timeout)?;
+        let image = self.copy_region(&frame);
+        let _ = frame.Close();
+        image
+    }
+
+    fn latest(&mut self, deadline: std::time::Instant) -> Option<RgbaImage> {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if !left.is_zero() {
+            std::thread::sleep(left);
+        }
+        let frame = self.arrived.frame.lock().take()?;
+        let image = self.copy_region(&frame);
+        if let Some(old) = self.last.replace(frame) {
+            let _ = old.Close();
+        }
+        image
+    }
+
+    fn set_region(&mut self, region: PhysicalRect) -> Option<RgbaImage> {
+        self.region = region;
+        self.last.as_ref().and_then(|frame| self.copy_region(frame))
+    }
+
+    fn wait_frame(&self, deadline: std::time::Instant) -> Option<Direct3D11CaptureFrame> {
+        let mut slot = self.arrived.frame.lock();
+        loop {
+            if let Some(frame) = slot.take() {
+                return Some(frame);
+            }
+            if self.arrived.wake.wait_until(&mut slot, deadline).timed_out() {
+                return slot.take();
+            }
+        }
+    }
+
+    fn copy_region(&self, frame: &Direct3D11CaptureFrame) -> Option<RgbaImage> {
+        match self.try_copy_region(frame) {
+            Ok(image) => image,
+            Err(err) => {
+                tracing::debug!("录屏拷帧失败：{err}");
+                None
+            }
+        }
+    }
+
+    fn try_copy_region(
+        &self,
+        frame: &Direct3D11CaptureFrame,
+    ) -> windows::core::Result<Option<RgbaImage>> {
+        // 屏幕分辨率变了：帧池按新大小重建，这一帧先不用（大小对不上）
+        let size = frame.ContentSize()?;
+        let pool_size = self.pool_size.get();
+        if size.Width != pool_size.Width || size.Height != pool_size.Height {
+            self.pool.Recreate(
+                &self.winrt_device,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                POOL_BUFFERS,
+                size,
+            )?;
+            self.pool_size.set(size);
+            return Ok(None);
+        }
+        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+        // SAFETY: Surface 背后就是一张 D3D11 贴图
+        let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: 查询贴图描述
+        unsafe { texture.GetDesc(&mut desc) };
+        let bounds = PhysicalRect::new(0, 0, desc.Width, desc.Height);
+        let Some(r) = self.region.intersect(&bounds) else {
+            return Ok(None);
+        };
+        let (w, h) = (r.width, r.height);
+        let staging = self.staging_for(w, h, desc.Format)?;
+        let src_box = D3D11_BOX {
+            left: r.x as u32,
+            top: r.y as u32,
+            front: 0,
+            right: r.x as u32 + w,
+            bottom: r.y as u32 + h,
+            back: 1,
+        };
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: 两张贴图都在本设备上、格式一致；box 在源贴图范围内；Map 完立刻 Unmap
+        unsafe {
+            self.context.CopySubresourceRegion(
+                &staging,
+                0,
+                0,
+                0,
+                0,
+                &texture,
+                0,
+                Some(&src_box),
+            );
+            self.context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        }
+        let row = w as usize * 4;
+        let mut out = vec![0u8; row * h as usize];
+        // SAFETY: Map 成功后 pData 指向 h 行、每行 RowPitch 字节的可读内存
+        unsafe {
+            let src = mapped.pData as *const u8;
+            for y in 0..h as usize {
+                let line = std::slice::from_raw_parts(src.add(y * mapped.RowPitch as usize), row);
+                let dst = &mut out[y * row..(y + 1) * row];
+                for (d, s) in dst.chunks_exact_mut(4).zip(line.chunks_exact(4)) {
+                    d[0] = s[2];
+                    d[1] = s[1];
+                    d[2] = s[0];
+                    d[3] = 255;
+                }
+            }
+            self.context.Unmap(&staging, 0);
+        }
+        Ok(RgbaImage::from_raw(w, h, out))
+    }
+
+    fn staging_for(
+        &self,
+        w: u32,
+        h: u32,
+        format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+    ) -> windows::core::Result<ID3D11Texture2D> {
+        let mut slot = self.staging.borrow_mut();
+        if let Some((tex, sw, sh)) = slot.as_ref() {
+            if *sw == w && *sh == h {
+                return Ok(tex.clone());
+            }
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let mut tex = None;
+        // SAFETY: 按描述建贴图
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut tex))? };
+        let tex = tex.ok_or_else(windows::core::Error::empty)?;
+        *slot = Some((tex.clone(), w, h));
+        Ok(tex)
+    }
+}
+
+impl Drop for WgcRecorder {
+    fn drop(&mut self) {
+        if let Some(frame) = self.last.take() {
+            let _ = frame.Close();
+        }
+        if let Some(frame) = self.arrived.frame.lock().take() {
+            let _ = frame.Close();
+        }
+        if let Err(err) = self.session.Close().and_then(|()| self.pool.Close()) {
+            tracing::debug!("停止录屏失败：{err}");
+        }
+    }
 }
 
 impl ScreenRecorder {
     /// `region`：这块屏里要录的那一块（屏内物理像素）。
     pub fn start(id: MonitorId, region: PhysicalRect) -> AppResult<Self> {
-        let (monitor, info) = enumerate()?
+        let (_, info) = enumerate()?
             .into_iter()
             .find(|(_, info)| info.id == id)
             .ok_or_else(|| AppError::Capture(format!("显示器 {id} 已不存在")))?;
@@ -205,50 +498,42 @@ impl ScreenRecorder {
                 tracing::warn!(monitor = %info.name, "HDR DXGI 录屏启动失败，回退 WGC：{err}");
             }
         }
-        let (recorder, rx) = monitor.video_recorder()?;
-        recorder.start()?;
-        Ok(Self(ScreenRecorderImpl::Wgc {
-            recorder,
-            rx,
-            region: std::cell::Cell::new(region),
-        }))
+        let wgc = WgcRecorder::open(&info, region)
+            .map_err(|err| AppError::Capture(format!("开始录屏失败：{err}")))?;
+        Ok(Self(ScreenRecorderImpl::Wgc(wgc)))
     }
 
-    /// 录制中拖移动把手时原地更新选区，无需销毁重建底层采集会话。
-    pub fn set_region(&mut self, _id: MonitorId, region: PhysicalRect) -> AppResult<()> {
-        match &self.0 {
-            ScreenRecorderImpl::Hdr(hdr) => hdr.set_region(region),
-            ScreenRecorderImpl::Wgc { region: cur, .. } => cur.set(region),
+    /// 录制中拖移动把手时原地更新选区，无需销毁重建底层采集会话；SDR WGC 可直接从上一帧拷出新位置。
+    pub fn set_region(
+        &mut self,
+        _id: MonitorId,
+        region: PhysicalRect,
+    ) -> AppResult<Option<RgbaImage>> {
+        match &mut self.0 {
+            ScreenRecorderImpl::Hdr(hdr) => {
+                hdr.set_region(region);
+                Ok(None)
+            }
+            ScreenRecorderImpl::Wgc(wgc) => Ok(wgc.set_region(region)),
         }
-        Ok(())
     }
 
     /// 取一帧新画面（只有 `region` 那一块，不透明 RGBA）。画面没变化时等到超时返回 None。
     pub fn next(&self, timeout: std::time::Duration) -> Option<RgbaImage> {
         match &self.0 {
             ScreenRecorderImpl::Hdr(hdr) => hdr.next(timeout),
-            ScreenRecorderImpl::Wgc { rx, region, .. } => {
-                let frame = rx.recv_timeout(timeout).ok()?;
-                // WGC 给的是整块屏，alpha 没有语义；裁出区域时顺手补成不透明
-                let full = RgbaImage::from_raw(frame.width, frame.height, frame.raw)?;
-                match crate::imaging::crop_opaque(&full, region.get()) {
-                    Ok(image) => Some(image),
-                    Err(err) => {
-                        tracing::debug!("录屏裁帧失败：{err}");
-                        None
-                    }
-                }
-            }
+            ScreenRecorderImpl::Wgc(wgc) => wgc.next(timeout),
         }
     }
-}
 
-impl Drop for ScreenRecorder {
-    fn drop(&mut self) {
-        if let ScreenRecorderImpl::Wgc { recorder, .. } = &self.0 {
-            if let Err(err) = recorder.stop() {
-                tracing::debug!("停止录屏失败：{err}");
+    /// 等到 `deadline`，取这期间最新的一帧画面（录制一拍只要一帧）。这期间画面没变化返回 None。
+    pub fn latest(&mut self, deadline: std::time::Instant) -> Option<RgbaImage> {
+        match &mut self.0 {
+            ScreenRecorderImpl::Hdr(hdr) => {
+                let wait = deadline.saturating_duration_since(std::time::Instant::now());
+                hdr.next(wait.max(std::time::Duration::from_millis(1)))
             }
+            ScreenRecorderImpl::Wgc(wgc) => wgc.latest(deadline),
         }
     }
 }

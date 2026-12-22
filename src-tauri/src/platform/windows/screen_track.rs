@@ -24,6 +24,10 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::UI::Shell::{
+    SHQueryUserNotificationState, QUNS_APP, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME,
+    QUNS_RUNNING_D3D_FULL_SCREEN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
@@ -33,7 +37,22 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::util::{from_wide, handle_of, hwnd as to_hwnd, pcwstr, wide};
 use super::window_enum;
-use crate::platform::{ActiveAudioApp, ActiveWindowSample, PhysicalRect, WindowHandle};
+use crate::platform::{
+    ActiveAudioApp, ActiveWindowSample, PhysicalRect, SystemDndState, WindowHandle,
+};
+
+/// 查询 Windows 通知免打扰状态（直接移植自 Mystic-Stars/echo `dnd.rs`）。
+pub fn query_system_dnd() -> SystemDndState {
+    // SAFETY: 只读 Shell 通知状态查询。
+    let Ok(state) = (unsafe { SHQueryUserNotificationState() }) else {
+        return SystemDndState::default();
+    };
+    SystemDndState {
+        fullscreen: matches!(state, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_APP),
+        presentation: state == QUNS_PRESENTATION_MODE,
+        focus_assist: state == QUNS_QUIET_TIME,
+    }
+}
 
 const MAX_TITLE_CHARS: usize = 512;
 const MAX_AUDIO_SESSIONS: usize = 48;

@@ -123,6 +123,19 @@ pub fn reclaim_memory(app: &AppHandle, target: &str) -> ReclaimResult {
         0
     };
 
+    if do_windows || norm == "all" {
+        let ai_open = app
+            .get_webview_window(crate::ai::WINDOW)
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+        if !ai_open {
+            crate::ai::clear_stored_images(app);
+        }
+        crate::island::clear_caches();
+        crate::state::state(app).db.trim_memory();
+        platform::trim_process_memory();
+    }
+
     let snapshot = snapshot(app);
     ReclaimResult {
         ocr_released,
@@ -150,7 +163,10 @@ fn is_window_reclaim_eligible(
         return !capture_busy
             && primary_capture_label.is_some_and(|primary| primary != label);
     }
-    if label == crate::clipboard::panel::LABEL {
+    if label == crate::clipboard::panel::LABEL
+        || label == crate::clipboard::peek::LABEL
+        || label == crate::clipboard::ghost::LABEL
+    {
         return !clipboard_busy;
     }
     matches!(
@@ -158,6 +174,9 @@ fn is_window_reclaim_eligible(
         crate::wm::TOAST
             | crate::ocr::WINDOW
             | crate::translate::selection::WINDOW
+            | crate::translate::selection::BUTTON_WINDOW
+            | crate::translate::spotlight::WINDOW
+            | crate::clipboard::preview::LABEL
             | crate::notes::MANAGER_WINDOW
             | crate::screen_record::window::WINDOW
             | crate::screen_record::window::SIMPLE_WINDOW

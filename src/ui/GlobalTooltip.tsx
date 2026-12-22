@@ -62,13 +62,18 @@ function resolveTipText(el: HTMLElement): { raw: string; autoTruncated: boolean 
   return text ? { raw: text, autoTruncated: true } : null;
 }
 
-function findTipTrigger(node: EventTarget | null): HTMLElement | null {
+const MAX_TRUNCATE_ANCESTOR_DEPTH = 3;
+
+/**
+ * 零回流显式提示查找：仅扫描 DOM 属性（title / data-tip），绝不在高频 pointerover / pointerout 路径中
+ * 读取 clientWidth / scrollWidth / getComputedStyle。
+ */
+function findExplicitTipTrigger(node: EventTarget | null): HTMLElement | null {
   if (!(node instanceof Element)) return null;
   // 灵动岛窗口采用紧贴胶囊的 SetWindowRgn 裁剪区，全局悬浮气泡会越界被腰斩；
   // 此处仍主动剥离原生 title 防止 WebView2 弹出白框，但不再展示自定义悬浮气泡。
   const suppressBubble = document.documentElement.dataset.view === 'island';
   let cur: Element | null = node;
-  let truncatedCandidate: HTMLElement | null = null;
   while (cur && cur !== document.body && cur !== document.documentElement) {
     if (cur instanceof HTMLElement) {
       const nativeTitle = cur.getAttribute('title');
@@ -80,20 +85,37 @@ function findTipTrigger(node: EventTarget | null): HTMLElement | null {
           return cur;
         }
       }
-      if (suppressBubble) {
-        cur = cur.parentElement;
-        continue;
-      }
-      if (cur.dataset.tip && cur.dataset.tip.trim()) {
+      if (!suppressBubble && cur.dataset.tip && cur.dataset.tip.trim()) {
         return cur;
-      }
-      if (!truncatedCandidate && isTruncatedText(cur) && (cur.textContent ?? '').trim()) {
-        truncatedCandidate = cur;
       }
     }
     cur = cur.parentElement;
   }
-  return suppressBubble ? null : truncatedCandidate;
+  return null;
+}
+
+/**
+ * 延迟截断文本检测：仅在鼠标停稳达到意图延迟（或键盘焦点）时才最多向上检查 3 层祖先，
+ * 避免快速滑过列表/网格/时间轴时逐帧触发强制布局回流。
+ */
+function findTruncatedTipTrigger(node: EventTarget | null): HTMLElement | null {
+  if (!(node instanceof Element)) return null;
+  if (document.documentElement.dataset.view === 'island') return null;
+  let cur: Element | null = node;
+  let depth = 0;
+  while (
+    cur &&
+    cur !== document.body &&
+    cur !== document.documentElement &&
+    depth < MAX_TRUNCATE_ANCESTOR_DEPTH
+  ) {
+    if (cur instanceof HTMLElement && isTruncatedText(cur) && (cur.textContent ?? '').trim()) {
+      return cur;
+    }
+    cur = cur.parentElement;
+    depth += 1;
+  }
+  return null;
 }
 
 function isTriggerDisabled(el: HTMLElement): boolean {
@@ -131,12 +153,17 @@ export function GlobalTooltip() {
     let isShown = false;
     let lastHiddenAt = 0;
     let showTimer: number | null = null;
+    let truncateTimer: number | null = null;
     let cleanupTimer: number | null = null;
 
     const clearTimers = () => {
       if (showTimer !== null) {
         window.clearTimeout(showTimer);
         showTimer = null;
+      }
+      if (truncateTimer !== null) {
+        window.clearTimeout(truncateTimer);
+        truncateTimer = null;
       }
       if (cleanupTimer !== null) {
         window.clearTimeout(cleanupTimer);
@@ -308,28 +335,53 @@ export function GlobalTooltip() {
       }
     };
 
+    const scheduleTruncateProbe = (target: Element) => {
+      if (document.documentElement.dataset.view === 'island') return;
+      if (truncateTimer !== null) {
+        window.clearTimeout(truncateTimer);
+        truncateTimer = null;
+      }
+      const wasShown = isShown;
+      const isWarm = wasShown || performance.now() - lastHiddenAt < WARM_WINDOW_MS;
+      truncateTimer = window.setTimeout(() => {
+        truncateTimer = null;
+        if (!target.isConnected) return;
+        const trunc = findTruncatedTipTrigger(target);
+        if (!trunc || trunc === suppressedEl) return;
+        activeEl = trunc;
+        placeAndShow(trunc, wasShown);
+      }, isWarm ? 120 : COLD_DELAY_MS);
+    };
+
     const onPointerOver = (e: PointerEvent) => {
       if (e.pointerType === 'touch') return;
-      const trigger = findTipTrigger(e.target);
+      const trigger = findExplicitTipTrigger(e.target);
       if (suppressedEl && trigger !== suppressedEl) {
         suppressedEl = null;
       }
-      if (!trigger) {
-        if (activeEl) hide();
+      if (trigger) {
+        if (trigger === suppressedEl) return;
+        scheduleShow(trigger, false);
         return;
       }
-      if (trigger === suppressedEl) return;
-      scheduleShow(trigger, false);
+      if (activeEl) hide();
+      if (e.target instanceof Element) {
+        scheduleTruncateProbe(e.target);
+      }
     };
 
     const onPointerOut = (e: PointerEvent) => {
+      if (truncateTimer !== null) {
+        window.clearTimeout(truncateTimer);
+        truncateTimer = null;
+      }
       const next = e.relatedTarget;
       if (suppressedEl && (!(next instanceof Node) || !suppressedEl.contains(next))) {
         suppressedEl = null;
       }
       if (!activeEl) return;
       if (next instanceof Node && activeEl.contains(next)) return;
-      const nextTrigger = findTipTrigger(next);
+      const nextTrigger = findExplicitTipTrigger(next);
       if (nextTrigger && nextTrigger !== activeEl) {
         scheduleShow(nextTrigger, false);
         return;
@@ -348,7 +400,7 @@ export function GlobalTooltip() {
         focusVisible = false;
       }
       if (!focusVisible) return;
-      const trigger = findTipTrigger(target);
+      const trigger = findExplicitTipTrigger(target) ?? findTruncatedTipTrigger(target);
       if (trigger) scheduleShow(trigger, true);
     };
 
@@ -357,7 +409,11 @@ export function GlobalTooltip() {
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      suppressedEl = findTipTrigger(e.target) ?? activeEl;
+      if (truncateTimer !== null) {
+        window.clearTimeout(truncateTimer);
+        truncateTimer = null;
+      }
+      suppressedEl = findExplicitTipTrigger(e.target) ?? activeEl;
       if (activeEl || isShown) hide(true);
     };
 

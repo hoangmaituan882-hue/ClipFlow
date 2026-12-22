@@ -2,7 +2,7 @@
 
 import temml from 'temml';
 
-import { sanitizeMathml } from '@/views/ocr/StructuredResult';
+import { sanitizeMathml } from '@/views/ocr/formulaParse';
 
 /** LaTeX → MathML（本地，temml）。写错了返回 null */
 export function latexToMathml(latex: string): string | null {

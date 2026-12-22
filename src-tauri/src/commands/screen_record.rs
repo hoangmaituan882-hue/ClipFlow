@@ -907,7 +907,7 @@ pub async fn screen_record_simple_day(
     blocking(move || {
         let st = crate::state::state(&app);
         st.db
-            .with(|c| crate::screen_record::simple_mode::query_day(c, &day_key))
+            .with_read(|c| crate::screen_record::simple_mode::query_day(c, &day_key))
     })
     .await
 }
@@ -920,7 +920,7 @@ pub async fn screen_record_simple_threads(
 ) -> AppResult<crate::screen_record::simple_mode::SimpleThreadsPayload> {
     blocking(move || {
         let st = crate::state::state(&app);
-        st.db.with(|c| {
+        st.db.with_read(|c| {
             crate::screen_record::simple_mode::query_threads_week(c, &end_day_key, days.unwrap_or(7))
         })
     })
@@ -938,7 +938,7 @@ pub async fn screen_record_simple_thread_detail(
 ) -> AppResult<crate::screen_record::simple_mode::SimpleThreadDetailPayload> {
     blocking(move || {
         let st = crate::state::state(&app);
-        st.db.with(|c| {
+        st.db.with_read(|c| {
             crate::screen_record::simple_mode::query_thread_detail(
                 c,
                 &thread_key,
@@ -960,7 +960,7 @@ pub async fn screen_record_simple_moment_detail(
 ) -> AppResult<crate::screen_record::simple_mode::SimpleMomentDetailPayload> {
     blocking(move || {
         let st = crate::state::state(&app);
-        st.db.with(|c| {
+        st.db.with_read(|c| {
             crate::screen_record::simple_mode::query_moment_detail(c, &day_key, moment_id)
         })
     })
@@ -975,7 +975,7 @@ pub async fn screen_record_simple_canvas(
     blocking(move || {
         let st = crate::state::state(&app);
         st.db
-            .with(|c| crate::screen_record::simple_mode::query_canvas(c, &day_key))
+            .with_read(|c| crate::screen_record::simple_mode::query_canvas(c, &day_key))
     })
     .await
 }
@@ -989,7 +989,7 @@ pub async fn screen_record_simple_search(
 ) -> AppResult<crate::screen_record::simple_mode::SimpleSearchPayload> {
     blocking(move || {
         let st = crate::state::state(&app);
-        st.db.with(|c| {
+        st.db.with_read(|c| {
             crate::screen_record::simple_mode::search(
                 c,
                 &query,
@@ -1143,7 +1143,7 @@ pub async fn screen_record_simple_resume_palette(
         let dk = end_day_key
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
-        crate::state::state(&app).db.with(|c| {
+        crate::state::state(&app).db.with_read(|c| {
             crate::screen_record::simple_mode::query_resume_palette(
                 c,
                 &dk,
@@ -1166,7 +1166,7 @@ pub async fn screen_record_simple_resume_thread(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
         // 仅在数据库锁内解析待唤起目标，立刻释放锁后再执行外部进程/URL 启动与切窗，绝不阻塞后台追踪与缩略图协议
-        let (thread_name, targets) = crate::state::state(&app).db.with(|c| {
+        let (thread_name, targets) = crate::state::state(&app).db.with_read(|c| {
             crate::screen_record::simple_mode::resolve_resume_targets(
                 c,
                 &dk,
@@ -1189,4 +1189,109 @@ pub async fn screen_record_simple_polish_headline(
     day_key: String,
 ) -> AppResult<String> {
     crate::screen_record::simple_mode::polish_day_headline(&app, &day_key).await
+}
+
+#[tauri::command]
+pub async fn screen_record_island_dashboard(
+    app: AppHandle,
+    mode: String,
+    anchor_day_key: Option<String>,
+    monday_first: Option<bool>,
+) -> AppResult<crate::screen_record::island_dashboard::IslandScreenTimeDashboard> {
+    blocking(move || {
+        crate::state::state(&app).db.with_read(|c| {
+            crate::screen_record::island_dashboard::query_island_dashboard(
+                c,
+                &mode,
+                anchor_day_key.as_deref(),
+                monday_first.unwrap_or(true),
+            )
+        })
+    })
+    .await
+}
+
+// ───────────────────────── Echo 移植：健康提醒 / 免打扰 / 周期报告 ─────────────────────────
+
+#[tauri::command]
+pub async fn screen_record_dnd_status(
+    app: AppHandle,
+) -> AppResult<crate::screen_record::reminders::IslandDndStatus> {
+    blocking(move || Ok(crate::screen_record::reminders::current_dnd_status(&app))).await
+}
+
+#[tauri::command]
+pub async fn screen_record_reminder_snooze(
+    app: AppHandle,
+    kind: String,
+    minutes: Option<u32>,
+) -> AppResult<bool> {
+    blocking(move || crate::screen_record::reminders::snooze(&app, &kind, minutes)).await
+}
+
+#[tauri::command]
+pub async fn screen_record_reminder_history(
+    app: AppHandle,
+) -> AppResult<Vec<crate::screen_record::reminders::ReminderHistoryEntry>> {
+    blocking(move || crate::screen_record::reminders::list_history(&app)).await
+}
+
+#[tauri::command]
+pub async fn screen_record_reminder_clear_history(app: AppHandle) -> AppResult<()> {
+    blocking(move || crate::screen_record::reminders::clear_history(&app)).await
+}
+
+#[tauri::command]
+pub async fn screen_record_reminder_preview(
+    app: AppHandle,
+    key: String,
+) -> AppResult<crate::screen_record::reminders::IslandHealthReminderPayload> {
+    blocking(move || crate::screen_record::reminders::trigger_preview(&app, &key)).await
+}
+
+#[tauri::command]
+pub async fn screen_record_period_report(
+    app: AppHandle,
+    kind: String,
+    anchor_day_key: Option<String>,
+) -> AppResult<crate::screen_record::report::PeriodReportPayload> {
+    blocking(move || {
+        crate::screen_record::report::query_period_report(&app, &kind, anchor_day_key.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_weekly_prompt_status(
+    app: AppHandle,
+) -> AppResult<crate::screen_record::report::WeeklyPromptStatus> {
+    blocking(move || crate::screen_record::report::weekly_prompt_status(&app)).await
+}
+
+#[tauri::command]
+pub async fn screen_record_weekly_prompt_dismiss(
+    app: AppHandle,
+    week_monday_key: String,
+) -> AppResult<()> {
+    blocking(move || {
+        crate::screen_record::report::dismiss_weekly_prompt(&app, &week_monday_key)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_save_report_png(
+    app: AppHandle,
+    png_bytes: Vec<u8>,
+    default_name: String,
+) -> AppResult<Option<String>> {
+    blocking(move || {
+        crate::screen_record::report::save_report_png(&app, png_bytes, &default_name)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn screen_record_copy_report_png(png_bytes: Vec<u8>) -> AppResult<()> {
+    blocking(move || crate::screen_record::report::copy_report_png(png_bytes)).await
 }

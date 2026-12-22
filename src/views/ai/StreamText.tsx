@@ -12,6 +12,8 @@ import { useLayoutEffect, useRef } from 'react';
 
 import { renderMarkdown } from '@/lib/markdown';
 
+import { settledEnd } from './settled';
+
 /** 每段淡入多久（毫秒），和 ai.css 里 ai-chunk-in 的时长一致 */
 const FADE_MS = 420;
 /** 同一批到的几段，一段比一段晚这么久开始 */
@@ -88,6 +90,14 @@ function appendCaret(root: HTMLElement) {
   host.appendChild(caret);
 }
 
+/** 把一段 Markdown 渲染出来并拆好段，返回顶层节点（还没放进页面）和拆出的段 */
+function renderPart(source: string): { nodes: ChildNode[]; spans: HTMLSpanElement[] } {
+  const holder = document.createElement('div');
+  holder.innerHTML = renderMarkdown(source);
+  const spans = wrapChunks(holder);
+  return { nodes: [...holder.childNodes], spans };
+}
+
 export function StreamText({ content, streaming, className }: { content: string; streaming: boolean; className?: string }) {
   const clip = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
@@ -96,23 +106,54 @@ export function StreamText({ content, streaming, className }: { content: string;
   if (streaming) streamed.current = true;
   /** 每一段第一次出现、开始淡入的时刻（performance.now() 的毫秒） */
   const births = useRef<number[]>([]);
+  /** 流式时已经放进页面、不再重排的开头部分：它的源文、在 box 里占几个顶层节点、拆出几段 */
+  const settled = useRef({ source: '', nodes: 0, spans: 0 });
 
   useLayoutEffect(() => {
     const box = inner.current;
     const outer = clip.current;
     if (!box || !outer) return;
-    box.innerHTML = renderMarkdown(content);
-    if (!streamed.current) return;
+    if (!streamed.current) {
+      box.innerHTML = renderMarkdown(content);
+      return;
+    }
 
-    const spans = wrapChunks(box);
+    // 这次重新渲染出来的段，和它们里第一段在整条回答里的序号（之前的段节点没动，动画照常在放）
+    let spans: HTMLSpanElement[];
+    let first: number;
+    const kept = settled.current;
+    const end = streaming ? settledEnd(content) : 0;
+    if (end > 0 && end >= kept.source.length && content.startsWith(kept.source)) {
+      // 只换掉上次还没定下来的那段
+      while (box.childNodes.length > kept.nodes) box.lastChild!.remove();
+      box.querySelector('.ai-caret')?.remove();
+      first = kept.spans;
+      spans = [];
+      if (end > kept.source.length) {
+        const part = renderPart(content.slice(kept.source.length, end));
+        box.append(...part.nodes);
+        spans.push(...part.spans);
+        settled.current = { source: content.slice(0, end), nodes: kept.nodes + part.nodes.length, spans: kept.spans + part.spans.length };
+      }
+      const tail = renderPart(content.slice(end));
+      box.append(...tail.nodes);
+      spans.push(...tail.spans);
+    } else {
+      settled.current = { source: '', nodes: 0, spans: 0 };
+      box.innerHTML = renderMarkdown(content);
+      spans = wrapChunks(box);
+      first = 0;
+    }
+
     const now = performance.now();
     const known = births.current;
+    const total = first + spans.length;
     // Markdown 结构变了（比如 ** 闭合了）段数可能变少，多出来的记录丢掉
-    known.length = Math.min(known.length, spans.length);
-    const fresh = spans.length - known.length;
+    known.length = Math.min(known.length, total);
+    const fresh = total - known.length;
     for (let i = 0; i < fresh; i++) known.push(now + Math.min(i * STAGGER_MS, STAGGER_MAX_MS));
     spans.forEach((span, i) => {
-      const elapsed = now - known[i]!;
+      const elapsed = now - known[first + i]!;
       if (elapsed >= FADE_MS) return;
       // 还没放完的接着放：负的延迟 = 已经放了这么久
       span.classList.add('ai-chunk--in');

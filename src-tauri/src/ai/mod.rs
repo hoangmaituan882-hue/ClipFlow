@@ -376,7 +376,7 @@ fn load_image(app: &AppHandle, image: &ChatImage) -> AppResult<Arc<RgbaImage>> {
             } else {
                 state(app).paths.abs(&path.to_string_lossy())
             };
-            Ok(Arc::new(image::open(path)?.to_rgba8()))
+            Ok(Arc::new(image::open(path)?.into_rgba8()))
         }
     }
 }
@@ -452,6 +452,9 @@ pub async fn chat(app: AppHandle, req: ChatRequest, channel: Channel<ChatEvent>)
     let _ = channel.send(ChatEvent::Start {
         model: format!("{} · {model}", provider.name),
     });
+    // 先拿住 RUNNING 再起任务：请求马上就失败（比如地址填错）的话，任务会在登记之前就跑完、
+    // 先删后加，留下一条再也清不掉的记录。拿着锁起任务，任务结尾的删除会等到登记完再做
+    let mut running = RUNNING.lock();
     let handle = tauri::async_runtime::spawn(async move {
         let delta = |piece: Piece| {
             let _ = channel.send(match piece {
@@ -504,8 +507,7 @@ pub async fn chat(app: AppHandle, req: ChatRequest, channel: Channel<ChatEvent>)
             map.remove(&id);
         }
     });
-    RUNNING
-        .lock()
+    running
         .get_or_insert_with(HashMap::new)
         .insert(req.id, handle);
     Ok(())
@@ -919,19 +921,33 @@ pub struct AiContext {
 }
 
 static CONTEXT: Mutex<Option<AiContext>> = Mutex::new(None);
+static KEPT_IMAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn current_context() -> Option<AiContext> {
     CONTEXT.lock().clone()
 }
 
+/// 清理 AI 对话缓存的临时原图（窗口销毁或主动内存回收时调用，避免数张 4K RgbaImage 常驻内存）。
+pub(crate) fn clear_stored_images(app: &AppHandle) {
+    let ids: Vec<String> = {
+        let mut kept = KEPT_IMAGES.lock();
+        std::mem::take(&mut *kept)
+    };
+    if !ids.is_empty() {
+        let st = state(app);
+        for id in ids {
+            st.images.remove(&id);
+        }
+    }
+}
+
 /// 截图带进 AI：图放进内存图库，只留最近几张。
 pub fn store_image(app: &AppHandle, image: Arc<RgbaImage>) -> ChatImage {
-    static KEPT: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let id = format!("ai-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let st = state(app);
     st.images.put(id.clone(), image);
-    let mut kept = KEPT.lock();
+    let mut kept = KEPT_IMAGES.lock();
     kept.push(id.clone());
     while kept.len() > 6 {
         let old = kept.remove(0);
@@ -949,17 +965,18 @@ pub fn open_window(app: &AppHandle, mut context: AiContext) {
     let _ = app.run_on_main_thread(move || {
         let window = match ui.get_webview_window(WINDOW) {
             Some(w) => w,
-            None => match wm::framed_builder(&ui, WINDOW)
-                .title(crate::i18n::localize("AI 对话 - DATO OCR"))
-                .resizable(true)
-                .transparent(true)
-                .shadow(true)
-                .min_inner_size(380.0, 420.0)
-                .inner_size(f64::from(panel.width), f64::from(panel.height))
-                // 图片拖进输入框由页面自己接（拿得到图片内容）；系统那套拖放只给文件路径，页面读不了
-                .disable_drag_drop_handler()
-                .build()
-            {
+            None => match crate::webview_env::check(
+                wm::framed_builder(&ui, WINDOW)
+                    .title(crate::i18n::localize("AI 对话 - DATO OCR"))
+                    .resizable(true)
+                    .transparent(true)
+                    .shadow(true)
+                    .min_inner_size(380.0, 420.0)
+                    .inner_size(f64::from(panel.width), f64::from(panel.height))
+                    // 图片拖进输入框由页面自己接（拿得到图片内容）；系统那套拖放只给文件路径，页面读不了
+                    .disable_drag_drop_handler()
+                    .build(),
+            ) {
                 Ok(w) => {
                     wm::apply_window_effects(&ui, &w);
                     if let Some(monitor) = wm::monitor_under_cursor() {

@@ -32,6 +32,10 @@ pub fn current() -> Option<EditorDoc> {
     CURRENT.lock().clone()
 }
 
+pub fn is_open() -> bool {
+    CURRENT.lock().is_some()
+}
+
 /// 图片入库晚于打开窗口时（长截图：先让用户看到图，再慢慢编码入库），补上库记录 id。
 pub fn attach_screenshot(doc_id: &str, screenshot_id: i64) {
     if let Some(doc) = CURRENT.lock().as_mut().filter(|d| d.id == doc_id) {
@@ -75,15 +79,16 @@ fn place_for_doc(window: &tauri::WebviewWindow, doc: &EditorDoc) {
 }
 
 fn create_editor_window(app: &AppHandle) {
-    match wm::framed_builder(app, WINDOW)
-        .title(crate::i18n::localize("编辑图片 - ClipFlow"))
-        .resizable(true)
-        .transparent(true)
-        .shadow(true)
-        .min_inner_size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
-        .inner_size(960.0, 720.0)
-        .build()
-    {
+    match crate::webview_env::check(
+        wm::framed_builder(app, WINDOW)
+            .title(crate::i18n::localize("编辑图片 - ClipFlow"))
+            .resizable(true)
+            .transparent(true)
+            .shadow(true)
+            .min_inner_size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
+            .inner_size(960.0, 720.0)
+            .build(),
+    ) {
         Ok(w) => {
             wm::apply_window_effects(app, &w);
             if let Some(doc) = current() {
@@ -140,6 +145,15 @@ pub enum EditorAction {
     Ai,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorCrop {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorFinish {
@@ -147,6 +161,24 @@ pub struct EditorFinish {
     pub action: EditorAction,
     /// 标注层 PNG 左上角（图片像素坐标）
     pub annotation_at: Option<(i32, i32)>,
+    /// 可选非破坏式裁切区域（图片像素坐标）：先合成标注，再按此区域裁切输出
+    #[serde(default)]
+    pub crop: Option<EditorCrop>,
+}
+
+fn apply_editor_crop(image: RgbaImage, crop: EditorCrop) -> RgbaImage {
+    let (img_w, img_h) = image.dimensions();
+    if img_w == 0 || img_h == 0 || crop.width == 0 || crop.height == 0 {
+        return image;
+    }
+    let x = crop.x.min(img_w.saturating_sub(1));
+    let y = crop.y.min(img_h.saturating_sub(1));
+    let w = crop.width.min(img_w - x).max(1);
+    let h = crop.height.min(img_h - y).max(1);
+    if x == 0 && y == 0 && w == img_w && h == img_h {
+        return image;
+    }
+    image::imageops::crop_imm(&image, x, y, w, h).to_image()
 }
 
 pub fn finish(app: &AppHandle, meta: EditorFinish, annotation_png: Vec<u8>) -> AppResult<()> {
@@ -161,6 +193,9 @@ pub fn finish(app: &AppHandle, meta: EditorFinish, annotation_png: Vec<u8>) -> A
     let mut image = (*base).clone();
     if let Some((x, y)) = meta.annotation_at.filter(|_| !annotation_png.is_empty()) {
         imaging::composite_png(&mut image, &annotation_png, i64::from(x), i64::from(y))?;
+    }
+    if let Some(crop) = meta.crop {
+        image = apply_editor_crop(image, crop);
     }
     let settings = st.settings.read().capture.clone();
     match meta.action {
@@ -245,5 +280,23 @@ mod tests {
         // 极小屏（800×600 @ 100%）不超过可用宽度上限，由前端底栏等比缩放适配
         let (tiny_w, _) = compute_window_size(540, 744, 800, 600, 1.0);
         assert!((tiny_w - 680.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn editor_crop_clamps_to_image_bounds_safely() {
+        let img = RgbaImage::from_fn(100, 80, |x, y| {
+            image::Rgba([x as u8, y as u8, 255, 255])
+        });
+        let cropped = apply_editor_crop(
+            img,
+            EditorCrop {
+                x: 60,
+                y: 50,
+                width: 90,
+                height: 90,
+            },
+        );
+        assert_eq!(cropped.dimensions(), (40, 30));
+        assert_eq!(cropped.get_pixel(0, 0).0, [60, 50, 255, 255]);
     }
 }

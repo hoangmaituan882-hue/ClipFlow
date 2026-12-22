@@ -17,7 +17,7 @@ import { useEvent } from '@/lib/events';
 import { notes as notesApi } from '@/lib/ipc';
 import { useNoteFolders, useNotes } from '@/lib/queries';
 import type { NoteFolder, NoteFolderColor, NoteItem } from '@/lib/types';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 import { setNoteTodo } from '@/views/notes/noteTodoActions';
 
 import { formatTodaysNoteTitle, isDailyNoteForToday, swatchOfFolder } from './folderTheme';
@@ -196,15 +196,17 @@ function readOnboardingPending(): boolean {
 export function NotesShelfProvider({
   initialNoteId,
   defaultSidebarOpen = true,
+  active = true,
   children,
 }: {
   initialNoteId?: string | null;
   defaultSidebarOpen?: boolean;
+  active?: boolean;
   children: ReactNode;
 }) {
   const { t, i18n } = useTranslation();
-  const notesQuery = useNotes({ status: 'all' });
-  const foldersQuery = useNoteFolders();
+  const notesQuery = useNotes({ status: 'all' }, active);
+  const foldersQuery = useNoteFolders(active);
 
   const allNotes = useMemo(() => notesQuery.data ?? [], [notesQuery.data]);
   const folders = useMemo(() => foldersQuery.data ?? [], [foldersQuery.data]);

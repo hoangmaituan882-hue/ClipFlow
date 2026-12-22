@@ -36,7 +36,7 @@ import { closeTopLayerDialog, useRecedeBackdrop } from '@/lib/motion';
 import type { KnownAppEntry, NoteTrigger } from '@/lib/types';
 
 import { parseInlineTodoSegments } from './noteMarkdown';
-import { syncCanvasTextAvoidance, type CanvasObstacleBox } from './notePretextWrap';
+import { syncCanvasTextAvoidance, type CanvasObstacleBox } from './noteCanvasAvoidance';
 import { syncTodoScribbleOverlays } from './noteSketchStrike';
 import {
   findInlineTriggerSpans,

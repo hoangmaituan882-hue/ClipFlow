@@ -4,6 +4,7 @@
 //! 新加了给用户看的中文句子，跑 `node scripts/backend-strings.mjs` 看缺哪些，补到这里。
 
 pub const TABLE: &[(&str, &str)] = &[
+    ("界面刚才出了问题（窗口打不开），ClipFlow 已自动重启", "Something went wrong with the interface (windows wouldn't open), so ClipFlow restarted itself"),
     ("输入翻译", "Type to Translate"),
     ("所有笔记", "All Notes"),
     ("新建便签", "New Sticky Note"),

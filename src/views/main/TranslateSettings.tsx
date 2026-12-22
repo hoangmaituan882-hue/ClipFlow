@@ -17,6 +17,8 @@ import { Button, Segmented, Select, Slider, Switch, TextField } from '@/ui/contr
 import { notify } from '@/ui/overlays';
 import { SpeakButton } from '@/ui/SpeakButton';
 import { LANGS } from '@/views/translate/TranslateBox';
+import { QuickTargetCapsule } from '@/views/translate/TargetLangControl';
+import { normalizeQuickTargets, normalizeTargetMode, promoteQuickTarget } from '@/views/translate/targetLangModel';
 
 import { GlassPreview } from './GlassPreview';
 import { Group, Row } from './settingsParts';
@@ -69,6 +71,9 @@ function PopupPreviewRow({ popup }: { popup: Settings['translate']['popup'] }) {
 export function TranslateSettingsGroups({ settings, set }: { settings: Settings; set: (mutate: (d: Settings) => void) => void }) {
   const { t } = useTranslation();
   const tr = settings.translate;
+  const targetMode = normalizeTargetMode(tr.targetMode);
+  const quickTargets = normalizeQuickTargets(tr.quickTargets);
+  const defaultQuick = quickTargets[0] ?? 'zh';
   const sel = tr.selection;
   const net = settings.network;
   const pop = tr.popup;
@@ -78,13 +83,44 @@ export function TranslateSettingsGroups({ settings, set }: { settings: Settings;
   return (
     <>
       <Group id="translate" title={t('settings.section.translate')} note={t('settings.translate.orderNote')}>
-        <Row title={t('settings.translate.target')}>
-          <Select
-            value={tr.targetLanguage}
-            options={[{ value: 'auto', label: t('translate.autoTarget') }, ...LANGS.map((l) => ({ value: l, label: t(`lang.${l}`) }))]}
-            onChange={(v) => set((d) => void (d.translate.targetLanguage = v))}
+        <Row title={t('settings.translate.targetMode')} desc={t('settings.translate.targetModeDesc')}>
+          <Segmented
+            value={targetMode}
+            options={[
+              { value: 'dropdown', label: t('settings.translate.targetModeDropdown') },
+              { value: 'capsule', label: t('settings.translate.targetModeCapsule') },
+            ]}
+            onChange={(v) => set((d) => void (d.translate.targetMode = v))}
           />
         </Row>
+        {targetMode === 'capsule' ? (
+          <Row
+            title={t('settings.translate.target')}
+            desc={t('settings.translate.capsuleOrderDesc', { lang: t(`lang.${defaultQuick}`) })}
+          >
+            <QuickTargetCapsule
+              order={quickTargets}
+              activeValue={defaultQuick}
+              variant="settings"
+              onSelect={(lang) => {
+                const next = promoteQuickTarget(quickTargets, lang);
+                if (next[0] !== defaultQuick) {
+                  set((d) => void (d.translate.quickTargets = next));
+                }
+              }}
+              onReorder={(nextOrder) => set((d) => void (d.translate.quickTargets = nextOrder))}
+              onContextToggle={() => set((d) => void (d.translate.targetMode = 'dropdown'))}
+            />
+          </Row>
+        ) : (
+          <Row title={t('settings.translate.target')}>
+            <Select
+              value={tr.targetLanguage}
+              options={[{ value: 'auto', label: t('translate.autoTarget') }, ...LANGS.map((l) => ({ value: l, label: t(`lang.${l}`) }))]}
+              onChange={(v) => set((d) => void (d.translate.targetLanguage = v))}
+            />
+          </Row>
+        )}
         <Row title={t('settings.translate.showAll')} desc={t('settings.translate.showAllDesc')}>
           <Switch checked={tr.showAllProviders} onChange={(v) => set((d) => void (d.translate.showAllProviders = v))} />
         </Row>
@@ -441,17 +477,20 @@ function useVoices(): VoiceOption[] {
       typeof window.speechSynthesis === 'undefined'
         ? []
         : window.speechSynthesis.getVoices().map((v) => ({ id: v.voiceURI, name: v.name, lang: v.lang.replace('_', '-'), quality: 1 }));
+    // 留着引用，卸载时才能把它摘掉（不摘的话每打开一次设置页就多挂一个）
+    const onVoices = () => alive && setVoices(fromWeb());
     void system
       .speakVoices()
       .then((list) => {
         if (!alive) return;
         if (list.length) return setVoices(list);
         setVoices(fromWeb());
-        window.speechSynthesis?.addEventListener('voiceschanged', () => alive && setVoices(fromWeb()));
+        window.speechSynthesis?.addEventListener('voiceschanged', onVoices);
       })
       .catch(() => alive && setVoices(fromWeb()));
     return () => {
       alive = false;
+      window.speechSynthesis?.removeEventListener('voiceschanged', onVoices);
     };
   }, []);
   return voices;

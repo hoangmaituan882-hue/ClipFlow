@@ -21,17 +21,17 @@ use crate::storage::notes::{
 #[tauri::command]
 pub async fn notes_list(app: AppHandle, query: Option<NoteQuery>) -> AppResult<Vec<NoteItem>> {
     let q = query.unwrap_or_default();
-    blocking(move || state(&app).db.with(|c| store::list(c, &q))).await
+    blocking(move || state(&app).db.with_read(|c| store::list(c, &q))).await
 }
 
 #[tauri::command]
 pub async fn notes_get(app: AppHandle, id: String) -> AppResult<NoteItem> {
-    blocking(move || state(&app).db.with(|c| store::get(c, &id))).await
+    blocking(move || state(&app).db.with_read(|c| store::get(c, &id))).await
 }
 
 #[tauri::command]
 pub async fn notes_stats(app: AppHandle) -> AppResult<NoteStats> {
-    blocking(move || state(&app).db.with(|c| store::stats(c))).await
+    blocking(move || state(&app).db.with_read(|c| store::stats(c))).await
 }
 
 #[tauri::command]

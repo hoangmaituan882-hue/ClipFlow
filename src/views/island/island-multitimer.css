@@ -1,0 +1,503 @@
+/* 灵动岛「多计时器并发面板」样式（对标 live-timer.webm Frame 001 + 融合博朗刻度标尺） */
+
+.isl-mt {
+  height: 100%;
+  padding: 6px 14px 12px;
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  gap: 10px;
+  box-sizing: border-box;
+  user-select: none;
+  contain: layout style;
+}
+
+/* 左列：新建计时器（命名 + 6 色点 + 精简刻度拨盘 + 快捷预设 + 启动/秒表） */
+.isl-mt__left {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.042);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.075);
+  min-height: 0;
+}
+
+.isl-mt__name-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
+.isl-mt__name-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.isl-mt__name-in {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #f5f5f7;
+  font-size: 11px;
+  font-weight: 500;
+  font-family: inherit;
+}
+
+.isl-mt__name-in::placeholder {
+  color: rgba(255, 255, 255, 0.36);
+}
+
+.isl-mt__swatches {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 2px;
+}
+
+.isl-mt__swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  position: relative;
+  opacity: 0.62;
+  transition: transform 140ms ease, opacity 140ms ease, box-shadow 140ms ease;
+}
+
+.isl-mt__swatch:hover {
+  opacity: 0.92;
+  transform: scale(1.1);
+}
+
+.isl-mt__swatch.is-on {
+  opacity: 1;
+  transform: scale(1.12);
+  box-shadow: 0 0 0 1.5px #0b0b0d, 0 0 0 2.8px currentColor;
+}
+
+.isl-mt__dial-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.isl-mt__min-readout {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: #ffffff;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+
+.isl-mt__min-unit {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.isl-mt__presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.isl-mt__preset {
+  height: 20px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.58);
+  font-size: 9.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 140ms ease, color 140ms ease, transform 100ms ease;
+}
+
+.isl-mt__preset:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.isl-mt__preset.is-on {
+  background: rgba(255, 255, 255, 0.88);
+  color: #0b0b0d;
+}
+
+.isl-mt__preset:active {
+  transform: scale(0.94);
+}
+
+.isl-mt__actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.isl-mt__add-btn {
+  flex: 1;
+  height: 26px;
+  border: 0;
+  border-radius: 999px;
+  color: #0b0b0d;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: filter 140ms ease, transform 100ms ease, opacity 140ms ease;
+}
+
+.isl-mt__add-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.isl-mt__add-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.isl-mt__add-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.isl-mt__sw-btn {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(77, 194, 138, 0.18);
+  color: #4dc28a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 140ms ease, transform 100ms ease;
+}
+
+.isl-mt__sw-btn:hover:not(:disabled) {
+  background: rgba(77, 194, 138, 0.3);
+}
+
+.isl-mt__sw-btn:active:not(:disabled) {
+  transform: scale(0.93);
+}
+
+.isl-mt__sw-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* 右列：运行中多计时器卡片 + 一键快捷启动行 */
+.isl-mt__right {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.isl-mt__rhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex: none;
+  padding: 0 2px;
+}
+
+.isl-mt__running-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.66);
+  font-variant-numeric: tabular-nums;
+}
+
+.isl-mt__running-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: #30d158;
+  box-shadow: 0 0 6px rgba(48, 209, 88, 0.7);
+}
+
+.isl-mt__sound-btn {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.56);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.isl-mt__sound-btn.is-on {
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.isl-mt__sound-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.isl-mt__list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 2px;
+}
+
+.isl-mt__list::-webkit-scrollbar {
+  width: 2.5px;
+}
+
+.isl-mt__list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.isl-mt__card {
+  border-radius: 12px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  border: 1px solid var(--mt-border, rgba(124, 132, 255, 0.45));
+  background: var(--mt-bg, rgba(124, 132, 255, 0.1));
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.isl-mt__card.is-paused {
+  opacity: 0.72;
+}
+
+.isl-mt__card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  min-width: 0;
+}
+
+.isl-mt__card-id {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.isl-mt__card-ico {
+  width: 22px;
+  height: 22px;
+  border-radius: 6.5px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.isl-mt__card-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.isl-mt__card-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--mt-color, #9aa0ff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.isl-mt__card-sub {
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: rgba(255, 255, 255, 0.46);
+  font-variant-numeric: tabular-nums;
+}
+
+.isl-mt__stop-btn {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #0b0b0d;
+  cursor: pointer;
+  transition: filter 140ms ease, transform 100ms ease;
+}
+
+.isl-mt__stop-btn:hover {
+  filter: brightness(1.1);
+}
+
+.isl-mt__stop-btn:active {
+  transform: scale(0.92);
+}
+
+.isl-mt__card-bot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.isl-mt__pill-btn {
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  transition: background-color 140ms ease, transform 100ms ease;
+}
+
+.isl-mt__pill-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.isl-mt__pill-btn:active {
+  transform: scale(0.95);
+}
+
+.isl-mt__time {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.isl-mt__card-bar {
+  width: 100%;
+  height: 2.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.isl-mt__card-bar > i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  transform-origin: left center;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 快捷预设启动行（复刻视频右侧 Reading / Break / Stopwatch 一键并开行） */
+.isl-mt__quick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.036);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+}
+
+.isl-mt__play-btn {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #0b0b0d;
+  cursor: pointer;
+  transition: filter 140ms ease, transform 100ms ease;
+}
+
+.isl-mt__play-btn:hover {
+  filter: brightness(1.1);
+}
+
+.isl-mt__play-btn:active {
+  transform: scale(0.92);
+}
+
+/* 单计时器空闲态内联微型命名条（不破坏原有博朗表盘构图） */
+.isl-pomo__inline-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.isl-pomo__tag-in {
+  width: 84px;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 10px;
+  font-weight: 500;
+  outline: none;
+  font-family: inherit;
+  transition: background-color 140ms ease, width 180ms ease;
+}
+
+.isl-pomo__tag-in:focus {
+  width: 106px;
+  background: rgba(255, 255, 255, 0.13);
+}
+
+.isl-pomo__tag-in::placeholder {
+  color: rgba(255, 255, 255, 0.36);
+}

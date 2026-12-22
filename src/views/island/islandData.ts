@@ -238,7 +238,23 @@ export function formatPomodoroClock(ms: number, countUp = false): string {
 
 export type FocusTimerMode = 'focus' | 'break' | 'stopwatch';
 
+export type FocusTimerIcon = 'timer' | 'flame' | 'book' | 'dumbbell' | 'stopwatch' | 'coffee' | 'note';
+
+/** 多计时器专属语义色板（对标参考视频暗底高对比：靛紫 / 暖橙 / 翠绿 / 琥珀 / 玫红 / 薄荷） */
+export const TIMER_PALETTE = [
+  '#7c84ff',
+  '#ff9f0a',
+  '#4dc28a',
+  '#f5b041',
+  '#e0628c',
+  '#88e3c2',
+] as const;
+
+export const MAX_CONCURRENT_TIMERS = 6;
+
 export interface QuickFocusTimer {
+  /** 唯一标识（多计时器并行时区分不同实例；缺省时回退为 'quick-default'） */
+  id?: string;
   mode?: FocusTimerMode;
   totalMs: number;
   endAtMs: number;
@@ -249,9 +265,14 @@ export interface QuickFocusTimer {
   paused: boolean;
   remainingMs: number;
   label: string;
+  /** 自定义主题色（每条计时器独立拥有自己的颜色与进度条） */
+  color?: string;
+  /** 可选语义图标 */
+  icon?: FocusTimerIcon;
 }
 
 export interface FocusState {
+  id: string;
   source: 'note' | 'quick';
   mode: FocusTimerMode;
   trigger: NoteTrigger | null;
@@ -261,27 +282,44 @@ export interface FocusState {
   totalMs: number;
   progress: number;
   paused: boolean;
+  /** 计时器专属主题色（未指定时回退到模式默认色） */
+  color?: string;
+  icon?: FocusTimerIcon;
 }
 
-/** 统一番茄钟全链路语义色：专注=博朗暖琥珀橙、休息=苹果薄荷绿、正计时=冰空蓝、暂停=中性灰。 */
+/** 统一番茄钟与多计时器全链路语义色：暂停=中性灰；若计时器带有自定义颜色优先采用；否则专注=暖琥珀橙、休息=薄荷绿、正计时=冰空蓝。 */
 export function focusAccentColor(focus: FocusState | null, modeOverride?: FocusTimerMode): string {
   if (focus?.paused) return ISLAND_COLORS.gray;
+  if (focus?.color) return focus.color;
   const m = focus?.mode ?? modeOverride ?? 'focus';
   if (m === 'break') return ISLAND_COLORS.mint;
   if (m === 'stopwatch') return '#38bdf8';
   return ISLAND_COLORS.orange;
 }
 
+/** 为新建计时器挑选尚未被占用的语义色，保证并排循环时每条计时器颜色鲜明区分。 */
+export function pickNextTimerColor(existing: readonly QuickFocusTimer[], mode: FocusTimerMode): string {
+  if (mode === 'stopwatch') return '#4dc28a';
+  if (mode === 'break') return '#88e3c2';
+  const used = new Set(existing.map((t) => t.color).filter(Boolean));
+  for (const c of TIMER_PALETTE) {
+    if (!used.has(c)) return c;
+  }
+  return TIMER_PALETTE[existing.length % TIMER_PALETTE.length]!;
+}
+
 /** 把灵动岛内直接启动的快捷专注/休息/秒表计时器转为统一的 FocusState。 */
 export function quickTimerToFocus(timer: QuickFocusTimer | null, now: number): FocusState | null {
   if (!timer) return null;
   const mode: FocusTimerMode = timer.mode ?? 'focus';
+  const id = timer.id || `quick-${mode}`;
   if (mode === 'stopwatch') {
     const elapsedMs = timer.paused
       ? Math.max(0, timer.elapsedMs ?? 0)
       : Math.max(0, (timer.elapsedMs ?? 0) + (now - (timer.startedAtMs ?? now)));
     const minuteCycle = (elapsedMs % 60_000) / 60_000;
     return {
+      id,
       source: 'quick',
       mode: 'stopwatch',
       trigger: null,
@@ -290,11 +328,14 @@ export function quickTimerToFocus(timer: QuickFocusTimer | null, now: number): F
       totalMs: Math.max(60_000, elapsedMs),
       progress: minuteCycle,
       paused: timer.paused,
+      color: timer.color,
+      icon: timer.icon ?? 'stopwatch',
     };
   }
   const totalMs = Math.max(1_000, timer.totalMs);
   const remainingMs = timer.paused ? Math.max(0, timer.remainingMs) : Math.max(0, timer.endAtMs - now);
   return {
+    id,
     source: 'quick',
     mode,
     trigger: null,
@@ -303,12 +344,24 @@ export function quickTimerToFocus(timer: QuickFocusTimer | null, now: number): F
     totalMs,
     progress: Math.max(0, Math.min(1, 1 - remainingMs / totalMs)),
     paused: timer.paused,
+    color: timer.color,
+    icon: timer.icon ?? (mode === 'break' ? 'coffee' : 'timer'),
   };
 }
 
-/** 正在进行（或暂停中）的倒计时 / 番茄，优先取进行中且最快结束的那个（合并便签触发器与岛内快捷计时）。 */
-export function activeFocus(triggers: NoteTrigger[], now: number, quick: QuickFocusTimer | null = null): FocusState | null {
-  let best: FocusState | null = quickTimerToFocus(quick, now);
+/** 汇总所有进行中（或暂停中）的倒计时 / 番茄 / 秒表列表（合并多条岛内快捷计时与便签触发器），按运行中优先、剩余最短排序。 */
+export function activeFocusList(
+  triggers: NoteTrigger[],
+  now: number,
+  quick: QuickFocusTimer | readonly QuickFocusTimer[] | null = null,
+): FocusState[] {
+  const list: FocusState[] = [];
+  const quicks: readonly QuickFocusTimer[] = !quick ? [] : Array.isArray(quick) ? quick : [quick];
+  for (let i = 0; i < quicks.length; i += 1) {
+    const q = quicks[i]!;
+    const st = quickTimerToFocus(q.id ? q : { ...q, id: `quick-${q.mode ?? 'focus'}-${i}` }, now);
+    if (st) list.push(st);
+  }
   for (const tr of triggers) {
     if (tr.kind !== 'countdown' && tr.kind !== 'pomodoro') continue;
     if (tr.status !== 'armed' && tr.status !== 'snoozed') continue;
@@ -319,7 +372,8 @@ export function activeFocus(triggers: NoteTrigger[], now: number, quick: QuickFo
         ? null
         : Math.max(0, tr.fireAtMs - now);
     if (remainingMs === null) continue;
-    const st: FocusState = {
+    list.push({
+      id: `note-${tr.id}`,
       source: 'note',
       mode: 'focus',
       trigger: tr,
@@ -328,12 +382,28 @@ export function activeFocus(triggers: NoteTrigger[], now: number, quick: QuickFo
       totalMs,
       progress: Math.max(0, Math.min(1, 1 - remainingMs / totalMs)),
       paused: tr.paused,
-    };
-    if (!best || (best.paused && !st.paused) || (best.paused === st.paused && st.remainingMs < best.remainingMs)) {
-      best = st;
-    }
+      color: tr.kind === 'pomodoro' ? ISLAND_COLORS.orange : '#7c84ff',
+      icon: 'note',
+    });
   }
-  return best;
+  list.sort((a, b) => {
+    if (a.paused !== b.paused) return a.paused ? 1 : -1;
+    // 秒表不按 0ms 抢占最快结束倒计时
+    if ((a.mode === 'stopwatch') !== (b.mode === 'stopwatch')) {
+      return a.mode === 'stopwatch' ? 1 : -1;
+    }
+    return a.remainingMs - b.remainingMs;
+  });
+  return list;
+}
+
+/** 正在进行（或暂停中）的倒计时 / 番茄，优先取进行中且最快结束的那个（合并便签触发器与岛内快捷计时）。 */
+export function activeFocus(
+  triggers: NoteTrigger[],
+  now: number,
+  quick: QuickFocusTimer | readonly QuickFocusTimer[] | null = null,
+): FocusState | null {
+  return activeFocusList(triggers, now, quick)[0] ?? null;
 }
 
 export interface YearProgress {
@@ -677,9 +747,11 @@ export function selectActivities(opts: {
   if (opts.showWeather && ordered.length >= 1) push('weather');
 
   if (ordered.length === 0) return { primary: 'clock', leftBubble: null, rightBubble: null };
-  if (ordered.length === 1) return { primary: ordered[0]!, leftBubble: null, rightBubble: null };
-  if (ordered.length === 2) return { primary: ordered[0]!, leftBubble: null, rightBubble: ordered[1]! };
-  return { primary: ordered[0]!, leftBubble: ordered[1]!, rightBubble: ordered[2]! };
+  // 经典模式下取消计时器左右伴随小球（focus 仅可占主槽，不拆为左右圆泡；音乐/天气/日程/屏幕时间等圆泡保留）
+  const bubbles = ordered.slice(1).filter((k) => k !== 'focus');
+  if (bubbles.length === 0) return { primary: ordered[0]!, leftBubble: null, rightBubble: null };
+  if (bubbles.length === 1) return { primary: ordered[0]!, leftBubble: null, rightBubble: bubbles[0]! };
+  return { primary: ordered[0]!, leftBubble: bubbles[0]!, rightBubble: bubbles[1]! };
 }
 
 /** 网络吞吐速率格式化：0 B/s → 128 KB/s → 12.4 MB/s */
@@ -1225,4 +1297,43 @@ export function shouldYieldWheel(
     return canScrollX;
   }
   return (canScrollY && !isHorizontalGesture) || (canScrollX && isHorizontalGesture);
+}
+
+const POMO_PREFS_KEY = 'clipflow-island-pomo-prefs';
+
+export interface PomodoroPrefs {
+  focusMin: number;
+  breakMin: number;
+  soundOn: boolean;
+}
+
+export function loadPomodoroPrefs(): PomodoroPrefs {
+  try {
+    const raw = window.localStorage.getItem(POMO_PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<PomodoroPrefs>;
+      return {
+        focusMin: typeof p.focusMin === 'number' && p.focusMin >= 1 && p.focusMin <= 90 ? Math.round(p.focusMin) : 25,
+        breakMin: typeof p.breakMin === 'number' && p.breakMin >= 1 && p.breakMin <= 30 ? Math.round(p.breakMin) : 5,
+        soundOn: typeof p.soundOn === 'boolean' ? p.soundOn : true,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { focusMin: 25, breakMin: 5, soundOn: true };
+}
+
+export function savePomodoroPrefs(prefs: PomodoroPrefs) {
+  try {
+    window.localStorage.setItem(POMO_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export interface StartQuickTimerOptions {
+  label?: string;
+  color?: string;
+  icon?: FocusTimerIcon;
 }

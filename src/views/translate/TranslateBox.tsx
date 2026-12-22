@@ -7,28 +7,37 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { ArrowDownUp, Check, ChevronRight, Copy, RotateCw } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { capture, system, translate } from '@/lib/ipc';
-import { useSettings } from '@/lib/settings';
-import type { ProviderInfo, TranslateResult } from '@/lib/types';
+import { useSettings, useSettingsStore } from '@/lib/settings';
+import type { ProviderInfo, QuickTargetLang, TranslateResult, TranslateTargetMode } from '@/lib/types';
 import { Button, IconButton, Select, Skeleton } from '@/ui/controls';
 import { notify } from '@/ui/overlays';
 import { SpeakButton } from '@/ui/SpeakButton';
 
 import { ProviderLogo } from './ProviderLogo';
+import { TargetLangControl } from './TargetLangControl';
+import {
+  normalizeQuickTargets,
+  normalizeTargetMode,
+  resolveInitialTarget,
+  resolvePostReorderTarget,
+  resolveSwapTarget,
+} from './targetLangModel';
 
 export const LANGS = ['zh', 'zh-TW', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'ru', 'pt', 'it', 'ar', 'th', 'vi'];
 
 type State = { loading: boolean; result: TranslateResult | null; error: string | null };
 
-/** 发一次翻译请求，文字或语言变了自动重翻（等用户停手 350ms，识字结果可能正在被编辑）。 */
-function useTranslate(text: string, from: string, to: string, provider: string) {
+/** 发一次翻译请求：仅文字变化时防抖 350ms（可能仍在编辑），切换语言或翻译源时 0ms 立即重翻。 */
+function useTranslate(text: string, from: string, to: string, provider: string, ready: boolean) {
   const [state, setState] = useState<State>({ loading: false, result: null, error: null });
   const seq = useRef(0);
+  const prevTextRef = useRef<string | null>(null);
   const run = useCallback(async () => {
-    if (!text.trim()) return;
+    if (!ready || !text.trim()) return;
     const id = ++seq.current;
     setState((s) => ({ ...s, loading: true, error: null }));
     try {
@@ -37,11 +46,18 @@ function useTranslate(text: string, from: string, to: string, provider: string) 
     } catch (err) {
       if (id === seq.current) setState({ loading: false, result: null, error: err instanceof Error ? err.message : String(err) });
     }
-  }, [text, from, to, provider]);
+  }, [text, from, to, provider, ready]);
   useEffect(() => {
+    if (!ready) return;
+    const immediate = prevTextRef.current !== null && prevTextRef.current === text;
+    prevTextRef.current = text;
+    if (immediate) {
+      void run();
+      return;
+    }
     const id = window.setTimeout(() => void run(), 350);
     return () => window.clearTimeout(id);
-  }, [run]);
+  }, [run, text, ready]);
   return { ...state, run };
 }
 
@@ -77,28 +93,93 @@ export function TranslateBox({
   compact = false,
   actions,
   fontSize,
+  resetKey,
 }: {
   text: string;
   compact?: boolean;
   /** 语言那一行右侧的按钮（划词面板放"问 AI"和关闭） */
   actions?: ReactNode;
   fontSize?: number;
+  /** 面板重新打开或切换任务时递增，按方案 A 回到当前模式的默认目标语言 */
+  resetKey?: string | number;
 }) {
   const { t } = useTranslation();
   const settings = useSettings();
+  const settingsReady = settings !== null;
+  const targetMode = normalizeTargetMode(settings?.translate.targetMode);
+  const quickTargets = useMemo(
+    () => normalizeQuickTargets(settings?.translate.quickTargets),
+    [settings?.translate.quickTargets],
+  );
+  const dropdownTarget = settings?.translate.targetLanguage || 'auto';
+  const defaultTarget = resolveInitialTarget(targetMode, quickTargets, dropdownTarget);
+
   const [from, setFrom] = useState('auto');
-  const [to, setTo] = useState('auto');
+  const [toOverride, setToOverride] = useState<string | null>(null);
+  const to = toOverride ?? defaultTarget;
   const [detected, setDetected] = useState<{ from: string; to: string } | null>(null);
   const providers = useQuery({ queryKey: ['translate-providers'], queryFn: translate.providers });
   const active = (providers.data ?? []).filter((p) => p.enabled && p.configured);
   const multi = (settings?.translate.showAllProviders ?? true) && active.length > 1;
 
+  // 窗口重开 / 切换模式 / 在设置里修改默认目标语言时，恢复跟随默认目标语言（方案 A）
+  const prevResetRef = useRef(resetKey);
+  useEffect(() => {
+    if (prevResetRef.current === resetKey) return;
+    prevResetRef.current = resetKey;
+    setToOverride(null);
+  }, [resetKey]);
+
+  const prevModeRef = useRef(targetMode);
+  useEffect(() => {
+    if (prevModeRef.current === targetMode) return;
+    prevModeRef.current = targetMode;
+    setToOverride(null);
+  }, [targetMode]);
+
+  const prevDefaultRef = useRef(defaultTarget);
+  useEffect(() => {
+    if (prevDefaultRef.current === defaultTarget) return;
+    prevDefaultRef.current = defaultTarget;
+    setToOverride(null);
+  }, [defaultTarget]);
+
   const langOptions = LANGS.map((l) => ({ value: l, label: t(`lang.${l}`) }));
+  const targetOptions = [{ value: 'auto', label: t('translate.autoTarget') }, ...langOptions];
+
+  const handleReorderCapsule = useCallback(
+    (nextOrder: QuickTargetLang[]) => {
+      const { nextTarget, defaultChanged } = resolvePostReorderTarget(quickTargets, nextOrder, to);
+      if (defaultChanged) {
+        setToOverride(null);
+      } else if (toOverride !== null) {
+        setToOverride(nextTarget);
+      }
+      void useSettingsStore
+        .getState()
+        .update((d) => {
+          d.translate.quickTargets = nextOrder;
+        })
+        .catch(() => undefined);
+    },
+    [quickTargets, to, toOverride],
+  );
+
+  const handleToggleMode = useCallback((nextMode: TranslateTargetMode) => {
+    setToOverride(null);
+    void useSettingsStore
+      .getState()
+      .update((d) => {
+        d.translate.targetMode = nextMode;
+      })
+      .catch(() => undefined);
+  }, []);
+
   const swap = () => {
     const src = from === 'auto' ? (detected?.from ?? 'auto') : from;
     const dst = to === 'auto' ? (detected?.to ?? 'auto') : to;
     setFrom(dst);
-    setTo(src === 'auto' ? 'auto' : src);
+    setToOverride(resolveSwapTarget(targetMode, quickTargets, src, dst));
   };
 
   return (
@@ -107,7 +188,17 @@ export function TranslateBox({
       <div className="tr-box__langs" data-tauri-drag-region>
         <Select value={from} width={compact ? 96 : 110} options={[{ value: 'auto', label: t('lang.auto') }, ...langOptions]} onChange={setFrom} />
         <IconButton icon={ArrowDownUp} size="sm" label={t('translate.swap')} onClick={swap} />
-        <Select value={to} width={compact ? 96 : 110} options={[{ value: 'auto', label: t('translate.autoTarget') }, ...langOptions]} onChange={setTo} />
+        <TargetLangControl
+          mode={targetMode}
+          value={to}
+          quickTargets={quickTargets}
+          options={targetOptions}
+          width={compact ? 96 : 110}
+          onSelectDropdown={setToOverride}
+          onSelectCapsule={setToOverride}
+          onReorderCapsule={handleReorderCapsule}
+          onToggleMode={handleToggleMode}
+        />
         {/* 空白处可以拖动面板 */}
         <span className="tr-box__spacer" data-tauri-drag-region />
         {actions}
@@ -115,11 +206,21 @@ export function TranslateBox({
       {multi ? (
         <div className="tr-box__cards">
           {active.map((p, i) => (
-            <ProviderCard key={p.id} index={i} text={text} from={from} to={to} provider={p} primary={i === 0} onDetected={i === 0 ? setDetected : undefined} />
+            <ProviderCard
+              key={p.id}
+              index={i}
+              text={text}
+              from={from}
+              to={to}
+              ready={settingsReady}
+              provider={p}
+              primary={i === 0}
+              onDetected={i === 0 ? setDetected : undefined}
+            />
           ))}
         </div>
       ) : (
-        <SingleResult text={text} from={from} to={to} providers={active} compact={compact} onDetected={setDetected} />
+        <SingleResult text={text} from={from} to={to} ready={settingsReady} providers={active} compact={compact} onDetected={setDetected} />
       )}
     </div>
   );
@@ -130,6 +231,7 @@ function ProviderCard({
   text,
   from,
   to,
+  ready,
   provider,
   primary,
   onDetected,
@@ -139,12 +241,13 @@ function ProviderCard({
   text: string;
   from: string;
   to: string;
+  ready: boolean;
   provider: ProviderInfo;
   primary: boolean;
   onDetected?: (d: { from: string; to: string }) => void;
 }) {
   const { t } = useTranslation();
-  const { loading, result, error, run } = useTranslate(text, from, to, provider.id);
+  const { loading, result, error, run } = useTranslate(text, from, to, provider.id, ready);
   const [collapsed, setCollapsed] = useState(() => loadCollapsed().has(provider.id));
   useEffect(() => {
     if (result) onDetected?.({ from: result.from, to: result.to });
@@ -222,6 +325,7 @@ function SingleResult({
   text,
   from,
   to,
+  ready,
   providers,
   compact,
   onDetected,
@@ -229,13 +333,14 @@ function SingleResult({
   text: string;
   from: string;
   to: string;
+  ready: boolean;
   providers: ProviderInfo[];
   compact: boolean;
   onDetected: (d: { from: string; to: string }) => void;
 }) {
   const { t } = useTranslation();
   const [provider, setProvider] = useState('auto');
-  const { loading, result, error, run } = useTranslate(text, from, to, provider);
+  const { loading, result, error, run } = useTranslate(text, from, to, provider, ready);
   useEffect(() => {
     if (result) onDetected({ from: result.from, to: result.to });
   }, [result, onDetected]);

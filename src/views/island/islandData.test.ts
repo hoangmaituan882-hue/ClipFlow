@@ -329,14 +329,15 @@ describe('islandData', () => {
       leftBubble: null,
       rightBubble: null,
     });
+    // 经典模式下取消计时器左右伴随小球：媒体占主槽时 focus 不再落入左右圆泡，日程/天气等非计时器圆泡保留
     expect(selectActivities({ media, showMedia: true, focus, upcoming: null })).toEqual({
       primary: 'media',
       leftBubble: null,
-      rightBubble: 'focus',
+      rightBubble: null,
     });
     expect(selectActivities({ media, showMedia: true, focus, upcoming })).toEqual({
       primary: 'media',
-      leftBubble: 'focus',
+      leftBubble: null,
       rightBubble: 'calendar',
     });
     // 暂停中的浏览器视频 / 音乐不应占用灵动岛收起态或圆泡，恢复为时钟/其他活动
@@ -370,7 +371,7 @@ describe('islandData', () => {
       leftBubble: null,
       rightBubble: 'calendar',
     });
-    // 录屏优先级最高，音乐与专注退居左右小圆泡
+    // 录屏优先级最高，音乐与日程退居左右小圆泡（计时器不落入左右小球）
     expect(
       selectActivities({
         recording: { active: true, elapsedMs: 12_000, frames: 240 },
@@ -382,7 +383,7 @@ describe('islandData', () => {
     ).toEqual({
       primary: 'recording',
       leftBubble: 'media',
-      rightBubble: 'focus',
+      rightBubble: 'calendar',
     });
     // 后台任务 / 闭麦 / 防息屏常亮按优先级正确落入胶囊与伴随圆泡
       expect(
@@ -437,10 +438,10 @@ describe('islandData', () => {
         }),
       ).toEqual({
         primary: 'media',
-        leftBubble: 'focus',
+        leftBubble: null,
         rightBubble: 'weather',
       });
-      // 更高优先级活动填满左右槽时，日程优先于天气
+      // 日程与天气共享左右伴随圆泡（计时器不占用圆泡）
       expect(
         selectActivities({
           media,
@@ -451,8 +452,8 @@ describe('islandData', () => {
         }),
       ).toEqual({
         primary: 'media',
-        leftBubble: 'focus',
-        rightBubble: 'calendar',
+        leftBubble: 'calendar',
+        rightBubble: 'weather',
       });
     });
 

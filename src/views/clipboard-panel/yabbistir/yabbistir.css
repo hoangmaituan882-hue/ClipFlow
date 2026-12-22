@@ -1703,9 +1703,16 @@
 .yab-preview__scroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  /* 默认隐藏滚动条，仅在最终目标高度超过上限时启用滚动；
+     彻底避免卡片从短条目弹簧长高到图片条目时瞬时冒出 7px 滚动条挤压图片宽度，收尾瞬间再消失导致图片抽搐 */
+  overflow-y: hidden;
   overflow-x: hidden;
   --cn-scrollbar-thumb: var(--yab-scrollbar-thumb);
+}
+
+.yab-preview__scroll--scrollable {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
   mask-image: linear-gradient(to bottom, black 0%, black 94%, transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, black 0%, black 94%, transparent 100%);
 }
@@ -1715,17 +1722,15 @@
 }
 
 .yab-preview__fade {
-  animation: yab-preview-swap 150ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: yab-preview-swap 130ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
 @keyframes yab-preview-swap {
   from {
-    opacity: 0.35;
-    transform: translateY(3px);
+    opacity: 0.45;
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 

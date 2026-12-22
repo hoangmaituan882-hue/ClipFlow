@@ -7,7 +7,6 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useState } from 'react';
 
 import { useEvent } from '@/lib/events';
-import { useLiveInvalidation } from '@/lib/queries';
 import { GlobalSearchModal } from '@/ui/GlobalSearchModal';
 import { TitleBar } from '@/ui/TitleBar';
 
@@ -28,7 +27,6 @@ function ScreenTimeWindowInner() {
   const [windowInactive, setWindowInactive] = useState(() =>
     typeof document !== 'undefined' ? !document.hasFocus() : false,
   );
-  useLiveInvalidation();
 
   useEvent('navigate', (target) => {
     if (typeof target === 'string') {

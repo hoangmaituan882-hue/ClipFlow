@@ -129,7 +129,7 @@ fn create_resume_window(app: &AppHandle) {
         .shadow(true)
         .center();
 
-    match builder.build() {
+    match crate::webview_env::check(builder.build()) {
         Ok(window) => {
             wm::apply_window_effects(app, &window);
             let win_clone = window.clone();
@@ -240,7 +240,7 @@ fn create_framed(
         .shadow(true)
         .center();
 
-    match builder.build() {
+    match crate::webview_env::check(builder.build()) {
         Ok(window) => {
             wm::apply_window_effects(app, &window);
             if let Some(monitor) = wm::monitor_under_cursor().or_else(|| {

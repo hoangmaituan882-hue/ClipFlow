@@ -595,17 +595,23 @@ export function ScreenTimeProvider({
   });
 
   useEvent('screen-record-changed', (scope) => {
-    if (!active) return;
+    if (!active || document.hidden) return;
     invalidatorRef.current?.dispatch(scope);
   });
 
-  // 便签定时提醒变更时实时刷新当日计划日程列；工作台未激活时仅标脏（refetchType: 'none'），
-  // 零后台请求，且 5 秒内切回屏幕时间时立即拉取最新日程而非命中旧缓存
+  // 便签定时提醒变更时实时刷新当日计划日程列；工作台未激活或窗口隐藏时仅标脏（refetchType: 'none'），
+  // 零后台请求，且切回可见时立即拉取最新日程而非命中旧缓存
   useEvent('notes-triggers-changed', () => {
-    void qc.invalidateQueries({ queryKey: ['sr-day'], refetchType: active ? 'active' : 'none' });
+    void qc.invalidateQueries({
+      queryKey: ['sr-day'],
+      refetchType: active && !document.hidden ? 'active' : 'none',
+    });
   });
   useEvent('notes-changed', () => {
-    void qc.invalidateQueries({ queryKey: ['sr-day'], refetchType: active ? 'active' : 'none' });
+    void qc.invalidateQueries({
+      queryKey: ['sr-day'],
+      refetchType: active && !document.hidden ? 'active' : 'none',
+    });
   });
 
   useEffect(() => {

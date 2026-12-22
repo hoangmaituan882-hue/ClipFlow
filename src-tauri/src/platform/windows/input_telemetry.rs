@@ -10,10 +10,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Devices::HumanInterfaceDevice::{
     HidD_GetManufacturerString, HidD_GetProductString,
@@ -49,13 +48,17 @@ use crate::platform::{
 
 pub type TelemetryCallback = Arc<dyn Fn(RawTelemetryEvent) + Send + Sync>;
 
-static CALLBACK: OnceLock<Mutex<Option<TelemetryCallback>>> = OnceLock::new();
-static ENABLED_FLAG: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
 /// 最近产生真实按键 / 鼠标移动的原始 Win32 `hDevice` 句柄（零锁原子记录，用于精准锁定主力外设）
 static LAST_KBD_HDEVICE: AtomicUsize = AtomicUsize::new(0);
 static LAST_MOUSE_HDEVICE: AtomicUsize = AtomicUsize::new(0);
 /// 实时测得的鼠标回报率（Hz，已对齐 125/250/500/1000/2000/4000/8000 标准档位）
 static MEASURED_MOUSE_HZ: AtomicU32 = AtomicU32::new(0);
+
+struct ThreadTelemetryState {
+    enabled: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
+    callback: TelemetryCallback,
+}
 
 struct PollTracker {
     last_move: Option<Instant>,
@@ -109,32 +112,32 @@ impl PollTracker {
 }
 
 thread_local! {
+    /// 采集线程本地回调与开关状态：在 1000–8000Hz `WM_INPUT` 热路径彻底消除全局互斥锁争抢与 `Arc` 克隆。
+    static TL_STATE: RefCell<Option<ThreadTelemetryState>> = const { RefCell::new(None) };
     /// 采集线程本地鼠标位移合并累加器：保留每微米弧线长度，同时以 40ms 节拍批量上送，避免 4k–8kHz 鼠标频繁抢锁。
     static MOUSE_ACCUM: Cell<f64> = const { Cell::new(0.0) };
     static MOUSE_LAST_FLUSH: Cell<Option<Instant>> = const { Cell::new(None) };
     static MOUSE_POLL: RefCell<PollTracker> = const { RefCell::new(PollTracker::new()) };
 }
 
-fn cb_slot() -> &'static Mutex<Option<TelemetryCallback>> {
-    CALLBACK.get_or_init(|| Mutex::new(None))
-}
-
-fn enabled_slot() -> &'static Mutex<Option<Arc<AtomicBool>>> {
-    ENABLED_FLAG.get_or_init(|| Mutex::new(None))
-}
-
+#[inline]
 fn is_enabled() -> bool {
-    enabled_slot()
-        .lock()
-        .as_ref()
-        .is_some_and(|f| f.load(Ordering::Relaxed))
+    TL_STATE.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|st| {
+            !st.stopped.load(Ordering::Acquire) && st.enabled.load(Ordering::Relaxed)
+        })
+    })
 }
 
+#[inline]
 fn emit(ev: RawTelemetryEvent) {
-    let cb = cb_slot().lock().clone();
-    if let Some(cb) = cb {
-        cb(ev);
-    }
+    TL_STATE.with(|slot| {
+        if let Some(st) = slot.borrow().as_ref() {
+            if !st.stopped.load(Ordering::Acquire) {
+                (st.callback)(ev);
+            }
+        }
+    });
 }
 
 fn flush_mouse_accum(force: bool) {
@@ -158,13 +161,13 @@ fn flush_mouse_accum(force: bool) {
 
 pub struct InputTelemetryGuard {
     thread_id: Arc<AtomicU32>,
+    stopped: Arc<AtomicBool>,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for InputTelemetryGuard {
     fn drop(&mut self) {
-        *cb_slot().lock() = None;
-        *enabled_slot().lock() = None;
+        self.stopped.store(true, Ordering::Release);
         let tid = self.thread_id.load(Ordering::Acquire);
         if tid != 0 {
             // SAFETY: tid 是本模块创建的专用 Win32 消息循环线程。
@@ -179,27 +182,29 @@ impl Drop for InputTelemetryGuard {
 }
 
 pub fn start(enabled: Arc<AtomicBool>, callback: TelemetryCallback) -> Option<InputTelemetryGuard> {
-    *enabled_slot().lock() = Some(enabled);
-    *cb_slot().lock() = Some(callback);
     let thread_id = Arc::new(AtomicU32::new(0));
+    let stopped = Arc::new(AtomicBool::new(false));
     let tid_bg = thread_id.clone();
+    let stopped_bg = stopped.clone();
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
 
     let join = std::thread::Builder::new()
         .name("input-telemetry".into())
-        .spawn(move || telemetry_thread(tid_bg, ready_tx))
+        .spawn(move || telemetry_thread(tid_bg, enabled, stopped_bg, callback, ready_tx))
         .ok()?;
 
     let ok = ready_rx
         .recv_timeout(Duration::from_secs(5))
         .unwrap_or(false);
     if !ok {
+        stopped.store(true, Ordering::Release);
         let _ = join.join();
         return None;
     }
 
     Some(InputTelemetryGuard {
         thread_id,
+        stopped,
         join: Some(join),
     })
 }
@@ -224,7 +229,30 @@ fn emit_foreground(win: WindowHandle) {
     });
 }
 
-fn telemetry_thread(tid_slot: Arc<AtomicU32>, ready: std::sync::mpsc::SyncSender<bool>) {
+fn telemetry_thread(
+    tid_slot: Arc<AtomicU32>,
+    enabled: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
+    callback: TelemetryCallback,
+    ready: std::sync::mpsc::SyncSender<bool>,
+) {
+    TL_STATE.with(|slot| {
+        *slot.borrow_mut() = Some(ThreadTelemetryState {
+            enabled,
+            stopped,
+            callback,
+        });
+    });
+    struct ClearTlsOnExit;
+    impl Drop for ClearTlsOnExit {
+        fn drop(&mut self) {
+            TL_STATE.with(|slot| {
+                *slot.borrow_mut() = None;
+            });
+        }
+    }
+    let _tls_guard = ClearTlsOnExit;
+
     // SAFETY: 专用线程注册 message-only 窗口接收 WM_INPUT + EVENT_SYSTEM_FOREGROUND，
     // 退出时清理钩子与窗口句柄。
     unsafe {

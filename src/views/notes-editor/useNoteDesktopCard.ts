@@ -8,9 +8,10 @@ import type { NoteAppearance, NoteColor, NoteItem, NoteStickerConfig } from '@/l
 
 import type { NoteStyleDraft } from '../notes/NoteAppearancePopover';
 import { paperOf, paperStyle } from '../notes/notePaper';
+import { toggleTodoLine } from '../notes/noteMarkdown';
 import { playTodoCheckTick } from '../notes/noteSound';
 import { withSticker } from '../notes/noteStickers';
-import { isNoteConflict, queueNoteWrite, setNoteTodo, syncSavedTriggers } from '../notes/noteTodoActions';
+import { isNoteConflict, queueNoteWrite, syncSavedTriggers } from '../notes/noteTodoActions';
 import {
   clearDoneTodos,
   completeAllTodos,
@@ -19,6 +20,12 @@ import {
   type CardDoneOrder,
 } from '../notes/noteTodoBatch';
 import type { CardSizePreset } from './NoteCardModeView';
+import {
+  readCardPrefs,
+  resolveDefaultCardContentMode,
+  resolveDefaultCardDoneOrder,
+  writeCardPrefs,
+} from './todoChecklistModel';
 
 export interface UseNoteDesktopCardOptions {
   activeNoteId: string;
@@ -28,6 +35,7 @@ export interface UseNoteDesktopCardOptions {
   noteFont: string;
   bodySize: number;
   flushSave: () => Promise<boolean>;
+  onOptimisticBody?: (noteId: string, nextBody: string) => void;
   onNoteUpdated: (saved: NoteItem) => void;
   onAfterEnterEdit: () => void;
 }
@@ -35,6 +43,11 @@ export interface UseNoteDesktopCardOptions {
 export interface PeelVeilState {
   seq: number;
   style: CSSProperties;
+}
+
+export interface CardModeTransitionState {
+  kind: 'to-card' | 'to-edit' | 'preset';
+  seq: number;
 }
 
 export function useNoteDesktopCard({
@@ -45,6 +58,7 @@ export function useNoteDesktopCard({
   noteFont,
   bodySize,
   flushSave,
+  onOptimisticBody,
   onNoteUpdated,
   onAfterEnterEdit,
 }: UseNoteDesktopCardOptions) {
@@ -55,20 +69,72 @@ export function useNoteDesktopCard({
   const [stickerDraft, setStickerDraft] = useState<NoteStickerConfig | null>(null);
   const [stylePreview, setStylePreview] = useState<NoteStyleDraft | null>(null);
   const [peelVeil, setPeelVeil] = useState<PeelVeilState | null>(null);
-  const [contentMode, setContentMode] = useState<CardContentMode>('full');
-  const [doneOrder, setDoneOrder] = useState<CardDoneOrder>('keep');
+  const [modeTransition, setModeTransition] = useState<CardModeTransitionState | null>(null);
+  const [contentMode, setContentModeState] = useState<CardContentMode>('full');
+  const [doneOrder, setDoneOrderState] = useState<CardDoneOrder>('keep');
   const [undoBody, setUndoBody] = useState<string | null>(null);
 
   const residentRef = useRef(false);
   const cardModeRef = useRef(false);
   const noteRef = useRef<NoteItem | null>(note);
+  const prefsInitNoteIdRef = useRef<string | null>(null);
+  const optimisticPendingRef = useRef(0);
+  const optimisticBodyRef = useRef<{ noteId: string; body: string } | null>(null);
+  const committedRevRef = useRef<{ noteId: string; revision: number } | null>(null);
   const peelTimerRef = useRef<number | null>(null);
   const peelSeqRef = useRef(0);
+  const modeTransTimerRef = useRef<number | null>(null);
+  const modeTransSeqRef = useRef(0);
   const rememberTimerRef = useRef<number | null>(null);
 
   residentRef.current = resident;
   cardModeRef.current = cardMode;
   noteRef.current = note;
+  if (note) {
+    if (
+      !committedRevRef.current ||
+      committedRevRef.current.noteId !== note.id ||
+      note.revision > committedRevRef.current.revision
+    ) {
+      committedRevRef.current = { noteId: note.id, revision: note.revision };
+    }
+  } else {
+    committedRevRef.current = null;
+  }
+
+  // 便签内容加载就绪时恢复每条便签的卡片视图偏好；无手动记录时，以待办为主的便签默认启用清单卡片 UI
+  useEffect(() => {
+    if (!activeNoteId || !note || note.id !== activeNoteId) return;
+    if (prefsInitNoteIdRef.current === activeNoteId) return;
+    prefsInitNoteIdRef.current = activeNoteId;
+    const stored = readCardPrefs(activeNoteId);
+    const nextMode = resolveDefaultCardContentMode(note.body, stored);
+    const nextOrder = resolveDefaultCardDoneOrder(nextMode, stored);
+    setContentModeState(nextMode);
+    setDoneOrderState(nextOrder);
+  }, [activeNoteId, note]);
+
+  const setContentMode = useCallback(
+    (mode: CardContentMode) => {
+      setContentModeState(mode);
+      if (!activeNoteId) return;
+      const stored = readCardPrefs(activeNoteId);
+      writeCardPrefs(activeNoteId, { contentMode: mode });
+      if (!stored?.doneOrder) {
+        setDoneOrderState(resolveDefaultCardDoneOrder(mode, null));
+      }
+    },
+    [activeNoteId],
+  );
+
+  const setDoneOrder = useCallback(
+    (order: CardDoneOrder) => {
+      setDoneOrderState(order);
+      if (!activeNoteId) return;
+      writeCardPrefs(activeNoteId, { doneOrder: order });
+    },
+    [activeNoteId],
+  );
 
   // 每次切换或首次打开便签时，从本机布局表查询是否常驻桌面纸卡
   useEffect(() => {
@@ -78,6 +144,8 @@ export function useNoteDesktopCard({
     setStickerDraft(null);
     setStylePreview(null);
     setUndoBody(null);
+    optimisticPendingRef.current = 0;
+    optimisticBodyRef.current = null;
     if (isStack) {
       residentRef.current = true;
       cardModeRef.current = true;
@@ -154,8 +222,20 @@ export function useNoteDesktopCard({
   useEffect(() => {
     return () => {
       if (peelTimerRef.current !== null) window.clearTimeout(peelTimerRef.current);
+      if (modeTransTimerRef.current !== null) window.clearTimeout(modeTransTimerRef.current);
       if (rememberTimerRef.current !== null) window.clearTimeout(rememberTimerRef.current);
     };
+  }, []);
+
+  const triggerModeTransition = useCallback((kind: CardModeTransitionState['kind']) => {
+    modeTransSeqRef.current += 1;
+    setModeTransition({ kind, seq: modeTransSeqRef.current });
+    if (modeTransTimerRef.current !== null) window.clearTimeout(modeTransTimerRef.current);
+    const ms = kind === 'to-card' ? 340 : 260;
+    modeTransTimerRef.current = window.setTimeout(() => {
+      modeTransTimerRef.current = null;
+      setModeTransition(null);
+    }, ms);
   }, []);
 
   const triggerPeelFrom = useCallback(
@@ -176,27 +256,39 @@ export function useNoteDesktopCard({
     if (!(await flushSave())) return;
     setAppearanceOpen(false);
     setStylePreview(null);
+    if (activeNoteId) {
+      const stored = readCardPrefs(activeNoteId);
+      if (!stored?.contentMode) {
+        const nextMode = resolveDefaultCardContentMode(noteRef.current?.body ?? '', null);
+        setContentModeState(nextMode);
+        if (!stored?.doneOrder) {
+          setDoneOrderState(resolveDefaultCardDoneOrder(nextMode, null));
+        }
+      }
+    }
     try {
       await notes.desktop(activeNoteId, 'card');
       residentRef.current = true;
       cardModeRef.current = true;
       setResident(true);
       setCardMode(true);
+      triggerModeTransition('to-card');
     } catch {
       // ignore if window already unbound
     }
-  }, [activeNoteId, flushSave]);
+  }, [activeNoteId, flushSave, triggerModeTransition]);
 
   const enterEditMode = useCallback(() => {
     setAppearanceOpen(false);
     setStylePreview(null);
     cardModeRef.current = false;
     setCardMode(false);
+    triggerModeTransition('to-edit');
     if (residentRef.current) {
       void notes.desktop(activeNoteId, 'edit').catch(() => undefined);
     }
     window.requestAnimationFrame(onAfterEnterEdit);
-  }, [activeNoteId, onAfterEnterEdit]);
+  }, [activeNoteId, onAfterEnterEdit, triggerModeTransition]);
 
   const returnToCardMode = useCallback(async () => {
     if (!(await flushSave())) return;
@@ -206,12 +298,14 @@ export function useNoteDesktopCard({
       await notes.desktop(activeNoteId, 'return').catch(() => undefined);
       cardModeRef.current = true;
       setCardMode(true);
+      triggerModeTransition('to-card');
     }
-  }, [activeNoteId, flushSave]);
+  }, [activeNoteId, flushSave, triggerModeTransition]);
 
   const resizePreset = useCallback(
     async (preset: CardSizePreset) => {
-      if (!cardModeRef.current) {
+      const wasCard = cardModeRef.current;
+      if (!wasCard) {
         if (!(await flushSave())) return;
       }
       try {
@@ -220,11 +314,12 @@ export function useNoteDesktopCard({
         cardModeRef.current = true;
         setResident(true);
         setCardMode(true);
+        triggerModeTransition(wasCard ? 'preset' : 'to-card');
       } catch {
         // ignore
       }
     },
-    [activeNoteId, flushSave],
+    [activeNoteId, flushSave, triggerModeTransition],
   );
 
   const currentAppearance = useMemo<NoteAppearance>(
@@ -346,33 +441,67 @@ export function useNoteDesktopCard({
     async (transform: (body: string) => string, recordUndo: boolean) => {
       const cur = noteRef.current;
       if (!cur) return;
-      const nextBody = transform(cur.body);
-      if (nextBody === cur.body) return;
-      const prevBody = cur.body;
-      const saved = await queueNoteWrite(cur.id, async () => {
-        let latest = cur;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const computed = attempt === 0 ? nextBody : transform(latest.body);
-          if (computed === latest.body) return latest;
-          try {
-            const res = await notes.update({
-              id: latest.id,
-              expectedRevision: latest.revision,
-              body: computed,
-            });
-            await syncSavedTriggers(res, latest.body);
-            return res;
-          } catch (error) {
-            if (!isNoteConflict(error) || attempt === 2) throw error;
-            latest = await notes.get(cur.id);
-          }
-        }
-        return latest;
-      });
+      const baseBody =
+        optimisticBodyRef.current?.noteId === cur.id ? optimisticBodyRef.current.body : cur.body;
+      const nextBody = transform(baseBody);
+      if (nextBody === baseBody) return;
+      const targetId = cur.id;
+      const prevBody = baseBody;
+
+      // 立即乐观更新界面（< 1ms 触发动效），写库在串行队列内基于最新 revision 落盘
       setUndoBody(recordUndo ? prevBody : null);
-      onNoteUpdated(saved);
+      optimisticPendingRef.current += 1;
+      optimisticBodyRef.current = { noteId: targetId, body: nextBody };
+      onOptimisticBody?.(targetId, nextBody);
+
+      try {
+        const saved = await queueNoteWrite(targetId, async () => {
+          const baseRev =
+            committedRevRef.current?.noteId === targetId
+              ? committedRevRef.current.revision
+              : cur.revision;
+          let latest: NoteItem = { ...cur, body: prevBody, revision: baseRev };
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const computed = attempt === 0 ? nextBody : transform(latest.body);
+            if (computed === latest.body) return latest;
+            try {
+              const res = await notes.update({
+                id: latest.id,
+                expectedRevision: latest.revision,
+                body: computed,
+              });
+              committedRevRef.current = { noteId: res.id, revision: res.revision };
+              await syncSavedTriggers(res, latest.body);
+              return res;
+            } catch (error) {
+              if (!isNoteConflict(error) || attempt === 2) throw error;
+              latest = await notes.get(targetId);
+              committedRevRef.current = { noteId: latest.id, revision: latest.revision };
+            }
+          }
+          return latest;
+        });
+        optimisticPendingRef.current = Math.max(0, optimisticPendingRef.current - 1);
+        if (optimisticPendingRef.current === 0) {
+          optimisticBodyRef.current = null;
+          onNoteUpdated(saved);
+        }
+      } catch (error) {
+        optimisticPendingRef.current = Math.max(0, optimisticPendingRef.current - 1);
+        if (optimisticPendingRef.current === 0) {
+          optimisticBodyRef.current = null;
+          void notes
+            .get(targetId)
+            .then((fresh) => {
+              committedRevRef.current = { noteId: fresh.id, revision: fresh.revision };
+              onNoteUpdated(fresh);
+            })
+            .catch(() => undefined);
+        }
+        throw error;
+      }
     },
-    [onNoteUpdated],
+    [onNoteUpdated, onOptimisticBody],
   );
 
   const handleBatchAction = useCallback(
@@ -398,19 +527,75 @@ export function useNoteDesktopCard({
     (lineIndex: number, inlineIndex?: number) => {
       const cur = noteRef.current;
       if (!cur) return;
+      const targetId = cur.id;
+      const baseBody =
+        optimisticBodyRef.current?.noteId === targetId ? optimisticBodyRef.current.body : cur.body;
+      const nextBody = toggleTodoLine(baseBody, lineIndex, inlineIndex);
+      if (nextBody === baseBody) return;
+
+      const prevLine = baseBody.split(/\r?\n/)[lineIndex] ?? '';
+      const nextLine = nextBody.split(/\r?\n/)[lineIndex] ?? '';
+      const checked = nextLine.split(/\[[xX]\]/).length > prevLine.split(/\[[xX]\]/).length;
+
+      // 零等待乐观响应：点击当帧即刻播音效与动画，快速连点多项零 note_conflict 阻塞
       const soundOn = useSettingsStore.getState().settings?.notes?.reminderSound !== false;
-      const prevBody = cur.body;
-      void setNoteTodo(cur, lineIndex, inlineIndex)
+      playTodoCheckTick(checked, soundOn);
+      setUndoBody(baseBody);
+      optimisticPendingRef.current += 1;
+      optimisticBodyRef.current = { noteId: targetId, body: nextBody };
+      onOptimisticBody?.(targetId, nextBody);
+
+      void queueNoteWrite(targetId, async () => {
+        let expectedRevision =
+          committedRevRef.current?.noteId === targetId
+            ? committedRevRef.current.revision
+            : cur.revision;
+        let expectedLineText = prevLine;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const saved = await notes.setTodo({
+              noteId: targetId,
+              originalLineIndex: lineIndex,
+              inlineIndex,
+              checked,
+              expectedLineText,
+              expectedRevision,
+            });
+            committedRevRef.current = { noteId: saved.id, revision: saved.revision };
+            await syncSavedTriggers(saved, baseBody);
+            return saved;
+          } catch (error) {
+            if (!isNoteConflict(error) || attempt === 1) throw error;
+            const latest = await notes.get(targetId);
+            committedRevRef.current = { noteId: latest.id, revision: latest.revision };
+            expectedRevision = latest.revision;
+            expectedLineText = latest.body.split(/\r?\n/)[lineIndex] ?? expectedLineText;
+          }
+        }
+        return noteRef.current ?? cur;
+      })
         .then((saved) => {
-          const prevDone = (cur.body.match(/\[[xX]\]/g) ?? []).length;
-          const nextDone = (saved.body.match(/\[[xX]\]/g) ?? []).length;
-          playTodoCheckTick(nextDone >= prevDone, soundOn);
-          setUndoBody(prevBody);
-          onNoteUpdated(saved);
+          optimisticPendingRef.current = Math.max(0, optimisticPendingRef.current - 1);
+          if (optimisticPendingRef.current === 0) {
+            optimisticBodyRef.current = null;
+            onNoteUpdated(saved);
+          }
         })
-        .catch(() => undefined);
+        .catch(() => {
+          optimisticPendingRef.current = Math.max(0, optimisticPendingRef.current - 1);
+          if (optimisticPendingRef.current === 0) {
+            optimisticBodyRef.current = null;
+            void notes
+              .get(targetId)
+              .then((fresh) => {
+                committedRevRef.current = { noteId: fresh.id, revision: fresh.revision };
+                onNoteUpdated(fresh);
+              })
+              .catch(() => undefined);
+          }
+        });
     },
-    [onNoteUpdated],
+    [onNoteUpdated, onOptimisticBody],
   );
 
   const effectiveColor = stylePreview?.color ?? color;
@@ -431,6 +616,7 @@ export function useNoteDesktopCard({
     stickerDraft,
     stylePreview,
     peelVeil,
+    modeTransition,
     contentMode,
     doneOrder,
     canUndo: undoBody !== null,

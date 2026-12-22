@@ -22,6 +22,7 @@ import {
   PanelTop,
   Plug,
   Plus,
+  Puzzle,
   RefreshCw,
   RotateCcw,
   ScanText,
@@ -44,6 +45,7 @@ import { useTranslation } from 'react-i18next';
 import { UI_LANGUAGE_NAMES, UI_LANGUAGES } from '@/i18n';
 import { formatBytes, relativeTime } from '@/lib/format';
 import { broadcast, useEvent } from '@/lib/events';
+import { requestIslandDeveloperTab } from './IslandDeveloperPane';
 import { clipboard, inputStats, notes, ocr, record, system, update as updater } from '@/lib/ipc';
 import { accelLabel, isMac } from '@/lib/platform';
 import { useSettings, useSettingsStore } from '@/lib/settings';
@@ -69,6 +71,7 @@ import { ORB_COLORS, WaterOrb } from '@/views/clipboard-panel/WaterOrb';
 import '@/views/clipboard-panel/orb.css';
 import { FrameStyleRows } from './FrameStyleRows';
 import { HotkeyStudioPanel } from './HotkeyStudioPanel';
+import { PluginsSettingsGroup } from './PluginsSettings';
 import { ScreenRecordSettingsGroups } from './ScreenRecordSettingsGroups';
 import { ToolbarOrder } from './ToolbarOrder';
 import { Group, Row, sectionOf, SettingsSectionContext } from './settingsParts';
@@ -80,7 +83,7 @@ import { WHATS_NEW_RELEASE } from './whatsNewData';
 /** 验证码保留时间的预设（秒）；0 = 不删 */
 const OTP_EXPIRE_PRESETS = ['30', '60', '300', '0'];
 
-const SECTIONS = ['general', 'permissions', 'capture', 'longshot', 'record', 'ocr', 'translate', 'selection', 'ai', 'mcp', 'network', 'clipboard', 'notes', 'inputStats', 'island', 'screenRecord', 'hotkeys', 'appearance', 'storage', 'performance', 'update', 'developer', 'about'] as const;
+const SECTIONS = ['general', 'permissions', 'capture', 'longshot', 'record', 'ocr', 'translate', 'selection', 'ai', 'mcp', 'network', 'clipboard', 'notes', 'inputStats', 'island', 'screenRecord', 'plugins', 'hotkeys', 'appearance', 'storage', 'performance', 'update', 'developer', 'about'] as const;
 type Section = (typeof SECTIONS)[number];
 
 /** 左边栏每个分类的图标和底色（像 macOS 的系统设置：彩色圆角方块里一个白色图标） */
@@ -101,6 +104,7 @@ const SECTION_ICON: Record<Section, [LucideIcon, string]> = {
   inputStats: [Activity, '#2f6fed'],
   island: [PanelTop, '#1c1c1e'],
   screenRecord: [Hourglass, '#5e5ce6'],
+  plugins: [Puzzle, '#34c759'],
   hotkeys: [Keyboard, '#636366'],
   appearance: [Palette, '#ff2d55'],
   storage: [HardDrive, '#8e8e93'],
@@ -1444,6 +1448,8 @@ export function SettingsPage({
             onReplayOnboarding={onReplayScreenTimeOnboarding}
           />
 
+          <PluginsSettingsGroup settings={settings} set={set} />
+
           <Group id="inputStats" title={t('settings.section.inputStats')} note={t('settings.inputStats.note')}>
             <InputHardwareSettingsPanel settings={settings} set={set} />
             <Row
@@ -1841,7 +1847,7 @@ export function SettingsPage({
             </Row>
           </Group>
 
-          <DeveloperSettingsGroup />
+          <DeveloperSettingsGroup settings={settings} set={set} />
 
           <Group id="about" title={t('settings.section.about')} note={t('settings.about.privacy')}>
             <div className="about">
@@ -1870,12 +1876,37 @@ export function SettingsPage({
   );
 }
 
-function DeveloperSettingsGroup() {
+function DeveloperSettingsGroup({
+  settings,
+  set,
+}: {
+  settings: Settings;
+  set: (mutate: (d: Settings) => void) => void;
+}) {
   const { t } = useTranslation();
   const { devPanelEnabled, playbackRate, setDevPanelEnabled, setPanelExpanded, setPlaybackRate, resetAll } = useMotionStore();
+  const islandDevMode = Boolean(settings.island.developerMode);
   return (
     <>
       <Group id="developer" title={t('settings.section.developer')} note={t('settings.developer.note')}>
+        <Row title={t('settings.developer.islandLab')} desc={t('settings.developer.islandLabDesc')}>
+          {islandDevMode && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                requestIslandDeveloperTab();
+                void broadcast('navigate', 'island').catch(() => undefined);
+              }}
+            >
+              {t('settings.developer.openIslandLab')}
+            </Button>
+          )}
+          <Switch
+            checked={islandDevMode}
+            onChange={(v) => set((d) => void (d.island.developerMode = v))}
+          />
+        </Row>
         <Row title={t('settings.developer.floatingPanel')} desc={t('settings.developer.floatingPanelDesc')}>
           {devPanelEnabled && (
             <Button size="sm" variant="secondary" onClick={() => setPanelExpanded(true)}>

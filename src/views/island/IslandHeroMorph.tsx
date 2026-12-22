@@ -9,10 +9,23 @@
 // 同时为专注进度环、日程倒计时环、天气图标、任务环、闭麦、防息屏与待机日历提供收起 ↔ 悬停同元素位移形变。
 
 import { AnimatePresence, motion, type Transition } from 'framer-motion';
-import { Clock3, Coffee, GraduationCap, Hourglass, Mic, MicOff, Music2, Shield, Timer } from 'lucide-react';
+import {
+  Activity,
+  CalendarDays,
+  Clock3,
+  Coffee,
+  GraduationCap,
+  Hourglass,
+  Keyboard,
+  Mic,
+  MicOff,
+  Music2,
+  Shield,
+  Timer,
+} from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
 
-import type { IslandScreenTimePayload, MediaSnapshot, WeatherSnapshot } from '@/lib/types';
+import type { IslandScreenTimePayload, IslandSystemSnapshot, MediaSnapshot, WeatherSnapshot } from '@/lib/types';
 
 import { getLatestAudioLevel, subscribeAudioLevel } from './audioLevelStore';
 import {
@@ -21,11 +34,12 @@ import {
   focusAccentColor,
   ISLAND_COLORS,
   resolveScreenTimeVisual,
-  type ActivityKind,
   type FocusState,
   type IslandEvent,
   type IslandPanelId,
+  type YearProgress,
 } from './islandData';
+import { LivingCoffeeGlyph, type CompactKind } from './IslandWidgets';
 import { WeatherGlyph } from './WeatherGlyph';
 
 /** 共享进度环 SVG（支持在 Hero Morph 中按矢量比例无损放大） */
@@ -43,9 +57,10 @@ export function HeroProgressRing({
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true" style={{ transform: 'rotate(-90deg)' }}>
+    <svg className="isl-liv-ring" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true" style={{ transform: 'rotate(-90deg)' }}>
       <circle cx={size / 2} cy={size / 2} r={r} stroke="rgba(255,255,255,0.16)" strokeWidth={stroke} fill="none" />
       <circle
+        className="isl-liv-ring__arc"
         cx={size / 2}
         cy={size / 2}
         r={r}
@@ -132,7 +147,18 @@ export function SmoothArtImage({
   );
 }
 
-export type HeroBadgeKind = 'focus' | 'screentime' | 'calendar' | 'weather' | 'task' | 'mic' | 'awake' | 'clock';
+export type HeroBadgeKind =
+  | 'focus'
+  | 'screentime'
+  | 'calendar'
+  | 'weather'
+  | 'task'
+  | 'mic'
+  | 'awake'
+  | 'clock'
+  | 'system'
+  | 'year'
+  | 'input';
 
 /** 判断某个紧凑/悬停主活动是否由常驻 HeroBadge 接管位移变形 */
 export function resolveHeroBadgeKind({
@@ -142,17 +168,20 @@ export function resolveHeroBadgeKind({
   upcoming,
   weather,
   weatherCompact,
+  sysSnap,
+  yp,
   taskActive,
   micMuted,
   keepAwake,
-  now,
 }: {
-  primary: ActivityKind | 'clock';
+  primary: CompactKind;
   focus: FocusState | null;
   screenTime?: IslandScreenTimePayload | null;
   upcoming: IslandEvent | null;
   weather: WeatherSnapshot | null;
   weatherCompact: boolean;
+  sysSnap?: IslandSystemSnapshot | null;
+  yp?: YearProgress;
   taskActive: boolean;
   micMuted: boolean;
   keepAwake: boolean;
@@ -160,10 +189,14 @@ export function resolveHeroBadgeKind({
 }): HeroBadgeKind | null {
   if (primary === 'task' && taskActive) return 'task';
   if (primary === 'focus' && focus) return 'focus';
-  if (primary === 'screentime' && resolveScreenTimeVisual(screenTime, now ?? Date.now())) return 'screentime';
+  if (primary === 'screentime' && screenTime) return 'screentime';
+  if (primary === 'weather' && weather && weather.temperature !== null) return 'weather';
   if (primary === 'mic' && micMuted) return 'mic';
   if (primary === 'awake' && keepAwake) return 'awake';
   if (primary === 'calendar' && upcoming) return 'calendar';
+  if (primary === 'system' && sysSnap) return 'system';
+  if (primary === 'year' && yp) return 'year';
+  if (primary === 'input') return 'input';
   if (primary === 'clock') {
     if (weatherCompact && weather && weather.temperature !== null) return 'weather';
     return 'clock';
@@ -198,7 +231,7 @@ function CalendarMiniGlyph({ color }: { color: string }) {
       {[4.6, 7.6, 10.6].map((x) =>
         [8.2, 11.2].map((y) => <circle key={`${x}-${y}`} cx={x} cy={y} r="0.95" fill={color} />),
       )}
-      <circle cx="15.6" cy="12.6" r="3.9" fill={color} stroke="#000" strokeWidth="1.4" />
+      <circle className="isl-liv-cal-dot" cx="15.6" cy="12.6" r="3.9" fill={color} stroke="#000" strokeWidth="1.4" />
     </svg>
   );
 }
@@ -327,6 +360,8 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
   upcoming,
   weather,
   weatherCompact,
+  sysSnap,
+  yp,
   taskProgress,
   micMuted,
   keepAwake,
@@ -338,7 +373,7 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
   reduce: boolean;
   resizing: boolean;
   showingOverlay: boolean;
-  primary: ActivityKind | 'clock';
+  primary: CompactKind;
   showLyricPill: boolean;
   lyricsOpen: boolean;
   media: MediaSnapshot | null;
@@ -350,6 +385,8 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
   upcoming: IslandEvent | null;
   weather: WeatherSnapshot | null;
   weatherCompact: boolean;
+  sysSnap?: IslandSystemSnapshot | null;
+  yp?: YearProgress;
   taskProgress: { label: string; pct: number } | null;
   micMuted: boolean;
   keepAwake: boolean;
@@ -413,6 +450,8 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
           upcoming,
           weather,
           weatherCompact,
+          sysSnap,
+          yp,
           taskActive: taskProgress !== null,
           micMuted,
           keepAwake,
@@ -424,6 +463,9 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
   const focusColor = focusAccentColor(focus);
   const stVis = badgeKind === 'screentime' ? resolveScreenTimeVisual(screenTime, now) : null;
   const calCd = badgeKind === 'calendar' && upcoming ? eventCountdown(upcoming, now) : null;
+  const sysMemPct = sysSnap ? Math.max(0, Math.min(100, Math.round(sysSnap.memPct))) : 0;
+  const sysPeak = sysSnap ? Math.max(Math.round(sysSnap.cpuPct), sysMemPct) : 0;
+  const sysColor = sysPeak >= 85 ? '#ff453a' : sysPeak >= 65 ? ISLAND_COLORS.orange : '#38bdf8';
 
   const badgeSurface = (() => {
     const baseHex =
@@ -433,13 +475,19 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
           ? (stVis?.color ?? '#818cf8')
           : badgeKind === 'calendar'
             ? (calCd?.color ?? ISLAND_COLORS.green)
-            : badgeKind === 'weather' || badgeKind === 'task'
-              ? '#38bdf8'
-              : badgeKind === 'mic'
-                ? '#ff453a'
-                : badgeKind === 'awake'
-                  ? '#ff9f0a'
-                  : '#ffffff';
+            : badgeKind === 'system'
+              ? sysColor
+              : badgeKind === 'year'
+                ? '#af52de'
+                : badgeKind === 'input'
+                  ? '#ff375f'
+                  : badgeKind === 'weather' || badgeKind === 'task'
+                    ? '#38bdf8'
+                    : badgeKind === 'mic'
+                      ? '#ff453a'
+                      : badgeKind === 'awake'
+                        ? '#ff9f0a'
+                        : '#ffffff';
     const alpha = !badgeInPeek ? 0 : badgeKind === 'clock' ? 0.08 : badgeKind === 'weather' ? 0.14 : 0.18;
     return {
       bg: hexAlpha(baseHex, alpha),
@@ -593,21 +641,26 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
                   animate={{ opacity: badgeInPeek ? 1 : 0, scale: badgeInPeek ? 1 : 0.55 }}
                   transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                 >
-                  <Timer size={13} strokeWidth={2.3} />
+                  <Timer size={13} strokeWidth={2.3} className="isl-liv-timer" />
                 </motion.span>
               </motion.span>
             )}
 
-            {badgeKind === 'screentime' && stVis && (
+            {badgeKind === 'screentime' && screenTime && (
               <motion.span
                 className="isl-hero-badge__inner"
                 animate={{ scale: badgeInPeek ? 1 : 0.58 }}
                 transition={morphTransition}
               >
-                <HeroProgressRing progress={stVis.progress} color={stVis.color} size={30} stroke={2.8} />
+                <HeroProgressRing
+                  progress={stVis?.progress ?? Math.max(0.08, Math.min(1, (screenTime.todayFocusPct || 0) / 100))}
+                  color={stVis?.color ?? '#14d4c8'}
+                  size={30}
+                  stroke={2.8}
+                />
                 <motion.span
                   className="isl-pcard__ring-ico"
-                  style={{ color: stVis.color }}
+                  style={{ color: stVis?.color ?? '#14d4c8' }}
                   animate={{ opacity: badgeInPeek ? 1 : 0, scale: badgeInPeek ? 1 : 0.55 }}
                   transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                 >
@@ -620,7 +673,7 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
                   ) : screenTime?.scene === 'call' ? (
                     <Mic size={12} strokeWidth={2.3} />
                   ) : (
-                    <Hourglass size={12} strokeWidth={2.3} />
+                    <Hourglass size={12} strokeWidth={2.3} className="isl-liv-hourglass" />
                   )}
                 </motion.span>
               </motion.span>
@@ -682,7 +735,59 @@ export const IslandHeroMorph = memo(function IslandHeroMorph({
                 animate={{ scale: badgeInPeek ? 1.06 : 0.94 }}
                 transition={morphTransition}
               >
-                <Coffee size={15} strokeWidth={2.2} />
+                <LivingCoffeeGlyph size={16} color="currentColor" />
+              </motion.span>
+            )}
+
+            {badgeKind === 'system' && sysSnap && (
+              <motion.span
+                className="isl-hero-badge__inner"
+                animate={{ scale: badgeInPeek ? 1 : 0.58 }}
+                transition={morphTransition}
+              >
+                <HeroProgressRing progress={Math.max(0.06, sysMemPct / 100)} color={sysColor} size={30} stroke={2.8} />
+                <motion.span
+                  className="isl-pcard__ring-ico"
+                  style={{ color: sysColor }}
+                  animate={{ opacity: badgeInPeek ? 1 : 0, scale: badgeInPeek ? 1 : 0.55 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                >
+                  <Activity size={12} strokeWidth={2.3} className="isl-liv-pulse" />
+                </motion.span>
+              </motion.span>
+            )}
+
+            {badgeKind === 'year' && yp && (
+              <motion.span
+                className="isl-hero-badge__inner"
+                animate={{ scale: badgeInPeek ? 1 : 0.58 }}
+                transition={morphTransition}
+              >
+                <HeroProgressRing
+                  progress={Math.max(0.05, Math.min(1, yp.pct / 100))}
+                  color="#af52de"
+                  size={30}
+                  stroke={2.8}
+                />
+                <motion.span
+                  className="isl-pcard__ring-ico"
+                  style={{ color: '#af52de' }}
+                  animate={{ opacity: badgeInPeek ? 1 : 0, scale: badgeInPeek ? 1 : 0.55 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                >
+                  <CalendarDays size={12} strokeWidth={2.2} />
+                </motion.span>
+              </motion.span>
+            )}
+
+            {badgeKind === 'input' && (
+              <motion.span
+                className="isl-hero-badge__inner"
+                style={{ color: '#ff375f' }}
+                animate={{ scale: badgeInPeek ? 1.06 : 0.94 }}
+                transition={morphTransition}
+              >
+                <Keyboard size={15} strokeWidth={2.2} />
               </motion.span>
             )}
 

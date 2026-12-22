@@ -11,7 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { useElementSize } from '@/lib/hooks';
 import { capture, system } from '@/lib/ipc';
 import type { ScannedCode } from '@/lib/types';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 
 import type { Rect } from './geometry';
 

@@ -1,6 +1,7 @@
 // 数据库数据走 TanStack Query（规格 01 §4.2：服务端状态不放 Zustand）。
 
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
 
 import { useEvent } from './events';
 import { clipboard, library, notes, ocr } from './ipc';
@@ -38,10 +39,11 @@ export function useOcrHistory(keyword: string, limit = 40) {
   });
 }
 
-export function useNotes(query: NoteQuery = {}) {
+export function useNotes(query: NoteQuery = {}, enabled = true) {
   return useQuery({
     queryKey: ['notes', query],
     queryFn: () => notes.list(query),
+    enabled,
     placeholderData: keepPreviousData,
   });
 }
@@ -53,26 +55,51 @@ export function useNoteStats() {
   });
 }
 
-export function useNoteFolders() {
+export function useNoteFolders(enabled = true) {
   return useQuery({
     queryKey: ['note-folders'],
     queryFn: () => notes.listFolders(),
+    enabled,
   });
 }
 
-/** 数据变化事件 → 让对应查询失效重拉。 */
-export function useLiveInvalidation() {
+/**
+ * 数据变化事件 → 让对应查询失效重拉。
+ * `isActive`：这个窗口现在有没有人看。窗口隐藏（`document.hidden`）或非活跃时所有查询只标脏不立即重拉，
+ * 避免后台常驻窗口在用户日常复制/截图/改便签时引发跨窗 IPC 风暴；窗口恢复可见时自动补拉全部过期活跃查询。
+ */
+export function useLiveInvalidation(isActive: () => boolean = () => true) {
   const qc = useQueryClient();
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+  const refetchType = () => (!document.hidden && isActiveRef.current() ? 'active' : 'none');
+
   useEvent('clipboard-changed', () => {
-    void qc.invalidateQueries({ queryKey: ['clips'] });
-    void qc.invalidateQueries({ queryKey: ['clip-stats'] });
-    void qc.invalidateQueries({ queryKey: ['clip-groups'] });
+    const rt = refetchType();
+    void qc.invalidateQueries({ queryKey: ['clips'], refetchType: rt });
+    void qc.invalidateQueries({ queryKey: ['clip-stats'], refetchType: rt });
+    void qc.invalidateQueries({ queryKey: ['clip-groups'], refetchType: rt });
   });
-  useEvent('library-changed', () => void qc.invalidateQueries({ queryKey: ['shots'] }));
-  useEvent('ocr-history-changed', () => void qc.invalidateQueries({ queryKey: ['ocr-history'] }));
+  useEvent('library-changed', () => {
+    void qc.invalidateQueries({ queryKey: ['shots'], refetchType: refetchType() });
+  });
+  useEvent('ocr-history-changed', () => {
+    void qc.invalidateQueries({ queryKey: ['ocr-history'], refetchType: refetchType() });
+  });
   useEvent('notes-changed', () => {
-    void qc.invalidateQueries({ queryKey: ['notes'] });
-    void qc.invalidateQueries({ queryKey: ['notes-stats'] });
-    void qc.invalidateQueries({ queryKey: ['note-folders'] });
+    const rt = refetchType();
+    void qc.invalidateQueries({ queryKey: ['notes'], refetchType: rt });
+    void qc.invalidateQueries({ queryKey: ['notes-stats'], refetchType: rt });
+    void qc.invalidateQueries({ queryKey: ['note-folders'], refetchType: rt });
   });
+
+  useEffect(() => {
+    const onVis = () => {
+      if (!document.hidden && isActiveRef.current()) {
+        void qc.refetchQueries({ stale: true, type: 'active' });
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [qc]);
 }

@@ -41,7 +41,7 @@ import { gif, record, system } from '@/lib/ipc';
 import { useSettings, useSettingsStore } from '@/lib/settings';
 import type { RecordFormat, RecordSettings, Settings } from '@/lib/types';
 import { Select, Slider, Switch } from '@/ui/controls';
-import { notify, Tooltip } from '@/ui/overlays';
+import { notify, Tooltip } from '@/ui/host';
 
 import type { AnnotationEngine } from '@/views/annotate/engine';
 
@@ -105,7 +105,7 @@ export function RecordToolbar({
   const progress = useOverlay((x) => x.gif);
   const countdown = useOverlay((x) => x.countdown);
   const ref = useRef<HTMLDivElement>(null);
-  const size = useElementSize(ref, { width: 360, height: 44 });
+  const size = useElementSize(ref, { width: 520, height: 44 });
   const sel = css(rect, s);
   const pos = placeToolbar(sel, size, viewport);
   const format = rec?.format ?? 'mp4';
@@ -213,6 +213,8 @@ function cameraButton(on: boolean) {
 
 /** 录制中把这块的屏幕区域报给 Rust（和把手一起） */
 const regions = new Map<string, { x: number; y: number; width: number; height: number }>();
+let reportScheduled = false;
+let reportScale = 1;
 
 /** 录制中报一块能点的区域（CSS 像素）；null = 撤掉 */
 export function setRegion(id: string, r: { x: number; y: number; width: number; height: number } | null, s: number) {
@@ -220,28 +222,58 @@ export function setRegion(id: string, r: { x: number; y: number; width: number; 
   else if (!regions.delete(id)) return;
   report(s);
 }
+/** 合并同一提交周期内的多次 delete + set（避免 useLayoutEffect 清理→重设发出一帧缺失工具条的瞬时 IPC 覆盖后端） */
 function report(s: number) {
-  void gif
-    .setRegions([...regions.values()].map((r) => ({ x: Math.floor(r.x * s), y: Math.floor(r.y * s), width: Math.ceil(r.width * s), height: Math.ceil(r.height * s) })))
-    .catch(() => {});
+  reportScale = s;
+  if (reportScheduled) return;
+  reportScheduled = true;
+  queueMicrotask(() => {
+    reportScheduled = false;
+    const sc = reportScale;
+    void gif
+      .setRegions(
+        [...regions.values()].map((r) => ({
+          x: Math.floor(r.x * sc),
+          y: Math.floor(r.y * sc),
+          width: Math.ceil(r.width * sc),
+          height: Math.ceil(r.height * sc),
+        })),
+      )
+      .catch(() => {});
+  });
 }
 /** `withPops`：连同里面弹出来的面板（.rec-pop，摆在条外面）一起算 */
 function useReportRegion(ref: React.RefObject<HTMLElement | null>, live: boolean, s: number, deps: unknown[], withPops = false) {
   const key = useRef(`r${Math.random().toString(36).slice(2)}`);
   useLayoutEffect(() => {
     const id = key.current;
-    if (!live || !ref.current) {
+    const el = ref.current;
+    if (!live || !el) {
       if (regions.delete(id)) report(s);
       return;
     }
-    const boxes = [ref.current, ...(withPops ? Array.from(ref.current.querySelectorAll('.rec-pop')) : [])].map((el) => el.getBoundingClientRect());
-    const x0 = Math.min(...boxes.map((b) => b.left));
-    const y0 = Math.min(...boxes.map((b) => b.top));
-    const x1 = Math.max(...boxes.map((b) => b.right));
-    const y1 = Math.max(...boxes.map((b) => b.bottom));
-    regions.set(id, { x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
-    report(s);
+    const measure = () => {
+      const boxes = [el, ...(withPops ? Array.from(el.querySelectorAll('.rec-pop')) : [])].map((node) =>
+        node.getBoundingClientRect(),
+      );
+      // 外扩 2px 容差：吸收工具条入场缩放（an-tb-settle）与分数 DPI 取整，确保四角与边缘始终可点
+      const pad = 2;
+      const x0 = Math.min(...boxes.map((b) => b.left)) - pad;
+      const y0 = Math.min(...boxes.map((b) => b.top)) - pad;
+      const x1 = Math.max(...boxes.map((b) => b.right)) + pad;
+      const y1 = Math.max(...boxes.map((b) => b.bottom)) + pad;
+      regions.set(id, { x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
+      report(s);
+    };
+    measure();
+    // 工具条入场动画（an-tb-settle）结束后重新量一次，避免把第 0 帧缩小态锁成永久命中区
+    const onAnimEnd = () => measure();
+    el.addEventListener('animationend', onAnimEnd);
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
     return () => {
+      el.removeEventListener('animationend', onAnimEnd);
+      ro.disconnect();
       regions.delete(id);
       report(s);
     };

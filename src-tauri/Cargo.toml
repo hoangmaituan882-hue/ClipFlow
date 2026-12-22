@@ -1,6 +1,10 @@
+[workspace]
+members = [".", "crates/clipflow-core"]
+resolver = "2"
+
 [package]
 name = "chenocr"
-version = "0.8.0"
+version = "0.8.3"
 description = "ClipFlow · 键盘优先剪贴板 · 边缘便签 · 截图 · 识字 · 翻译 · AI"
 authors = ["ClipFlow"]
 license = "AGPL-3.0-only"
@@ -15,6 +19,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+clipflow-core = { path = "crates/clipflow-core" }
 # macos-private-api：macOS 上透明窗口（遮罩、面板、气泡）要用，和 tauri.conf.json 的 macOSPrivateApi 成对出现
 tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset", "macos-private-api"] }
 tauri-plugin-global-shortcut = "2"
@@ -159,11 +164,21 @@ windows = { version = "0.62", features = [
   "Media_SpeechSynthesis",
   "Storage_Streams",
   "System_Power",
+  # 录屏（SDR WGC 按区域拷帧，复用同版本 windows 包无额外依赖）
+  "Graphics",
+  "Graphics_Capture",
+  "Graphics_DirectX",
+  "Graphics_DirectX_Direct3D11",
+  "Win32_System_WinRT_Direct3D11",
+  "Win32_System_WinRT_Graphics_Capture",
 ] }
 
 # 二维码 / 条码识别（ZXing 的 Rust 移植，Apache-2.0）：一维码、二维码、Data Matrix、PDF417、Aztec 都认。
 # 只要解码，不要它自带的图片格式支持（图是我们自己转成灰度给它的）
 rxing = { version = "0.9", default-features = false, features = ["decoders", "multi_barcode_readers", "full_barcode_format_support", "encoding_rs"] }
+
+# 微软 mimalloc 内存分配器：显著缓解高频整屏抓图（15–33 MB）与 WebP 编码导致的 Windows 默认堆碎片滞留
+mimalloc = { version = "0.1", default-features = false }
 
 # WebView2 的控制器：窗口藏起来时告诉它"看不见了"、把内存目标调低（和 wry 用同一个版本，类型才对得上）
 webview2-com = "0.39"

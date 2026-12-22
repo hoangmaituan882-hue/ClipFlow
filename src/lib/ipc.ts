@@ -2,7 +2,7 @@
 
 import { Channel, invoke } from '@tauri-apps/api/core';
 
-import type { AiContext, AppInfo, CaptureIntent, CaptureTables, ChatEvent, ChatRequest, ClipDetail, ClipGroup, ClipPage, ClipQuery, ClipSourceApp, ClipStats, DavDevice, EditorAction, EditorDoc, EngineStatus, FinishAction, FormulaRegions, HotkeyStatus, MailCodeSettings, MailCodesStatus, McpStatus, MediaAccess, MediaKind, RecordEditInfo, OcrJob, RegionStyle, SmartSuggestion, OcrPage, Permissions, PhysicalRect, PinInfo, PinText, RegionRect, ScannedCode, ProviderInfo, RegionTranslation, SecretsStatus, SessionInfo, Settings, ShotPage, SyncStatus, UpdateStatus, ShotQuery, TranslateRequest, TranslateResult, VisualCapabilities,
+import type { AiContext, AppInfo, CaptureIntent, CaptureTables, ChatEvent, ChatRequest, ClipDetail, ClipGroup, ClipPage, ClipQuery, ClipSourceApp, ClipStats, DavDevice, EditorAction, EditorDoc, EngineStatus, FinishAction, FormulaRegions, HotkeyStatus, MailCodeSettings, MailCodesStatus, McpSelfTestResult, McpStatus, MediaAccess, MediaKind, RecordEditInfo, OcrJob, RegionStyle, SmartSuggestion, OcrPage, Permissions, PhysicalRect, PinInfo, PinText, RegionRect, ScannedCode, ProviderInfo, RegionTranslation, SecretsStatus, SessionInfo, Settings, ShotPage, SyncStatus, UpdateStatus, ShotQuery, TranslateRequest, TranslateResult, VisualCapabilities,
   PopItem,
   ClipItem,
   CleanResult,
@@ -208,8 +208,15 @@ export const popmenu = {
 
 export const editor = {
   current: () => call<EditorDoc | null>('editor_current'),
-  finish: (meta: { docId: string; action: EditorAction; annotationAt: [number, number] | null }, png: Uint8Array) =>
-    callRaw<void>('editor_finish', meta, png),
+  finish: (
+    meta: {
+      docId: string;
+      action: EditorAction;
+      annotationAt: [number, number] | null;
+      crop?: { x: number; y: number; width: number; height: number } | null;
+    },
+    png: Uint8Array,
+  ) => callRaw<void>('editor_finish', meta, png),
   close: () => call<void>('editor_close'),
   openShot: (id: number) => call<void>('editor_open_shot', { id }),
 };
@@ -819,10 +826,40 @@ export const screenRecord = {
   },
   askMemoryCancel: (runId: string) => call<void>('screen_record_ask_memory_cancel', { runId }),
   islandState: () => call<import('./types').IslandScreenTimePayload | null>('screen_record_island_state'),
+  islandDashboard: (
+    mode: import('./types').IslandScreenTimeMode,
+    anchorDayKey?: string | null,
+    mondayFirst = true,
+  ) =>
+    call<import('./types').IslandScreenTimeDashboard>('screen_record_island_dashboard', {
+      mode,
+      anchorDayKey: anchorDayKey ?? null,
+      mondayFirst,
+    }),
   islandRest: (minutes = 15) => call<number>('screen_record_island_rest', { minutes }),
   islandEndRest: () => call<void>('screen_record_island_end_rest'),
   islandNotDrift: (matchKind: string, pattern: string, label: string) =>
     call<import('./types').SrRule>('screen_record_island_not_drift', { matchKind, pattern, label }),
+  dndStatus: () => call<import('./types').IslandDndStatus>('screen_record_dnd_status'),
+  reminderSnooze: (kind: string, minutes?: number) =>
+    call<boolean>('screen_record_reminder_snooze', { kind, minutes: minutes ?? null }),
+  reminderHistory: () => call<import('./types').ReminderHistoryEntry[]>('screen_record_reminder_history'),
+  reminderClearHistory: () => call<void>('screen_record_reminder_clear_history'),
+  reminderPreview: (key: string) =>
+    call<import('./types').IslandHealthReminderPayload>('screen_record_reminder_preview', { key }),
+  periodReport: (kind: import('./types').ReportPeriodKind, anchorDayKey?: string | null) =>
+    call<import('./types').PeriodReportPayload>('screen_record_period_report', {
+      kind,
+      anchorDayKey: anchorDayKey ?? null,
+    }),
+  weeklyPromptStatus: () =>
+    call<import('./types').WeeklyPromptStatus>('screen_record_weekly_prompt_status'),
+  weeklyPromptDismiss: (weekMondayKey: string) =>
+    call<void>('screen_record_weekly_prompt_dismiss', { weekMondayKey }),
+  saveReportPng: (pngBytes: number[], defaultName: string) =>
+    call<string | null>('screen_record_save_report_png', { pngBytes, defaultName }),
+  copyReportPng: (pngBytes: number[]) =>
+    call<void>('screen_record_copy_report_png', { pngBytes }),
   storageOverview: () => call<import('./types').StorageOverview>('screen_record_storage_overview'),
   updateMaintenance: (policy: import('./types').MaintenancePolicyInput) =>
     call<import('./types').MaintenanceSettingsView>('screen_record_maintenance_update', { policy }),
@@ -1048,6 +1085,7 @@ export const system = {
   showMain: (page?: string) => call<void>('show_main', { page: page ?? null }),
   mcpStatus: () => call<McpStatus>('mcp_status'),
   mcpRegenerateToken: () => call<McpStatus>('mcp_regenerate_token'),
+  mcpSelfTest: () => call<McpSelfTestResult>('mcp_self_test'),
   memorySnapshot: () => call<import('./types').MemorySnapshot>('system_memory_snapshot'),
   reclaimMemory: (target: 'ocr' | 'windows' | 'all') =>
     call<import('./types').ReclaimResult>('system_reclaim_memory', { target }),
@@ -1081,4 +1119,23 @@ export const system = {
   backdropFade: (visible: boolean, ms: number) => call<void>('window_backdrop_fade', { visible, ms }),
   /** 截图前换好实心底、画完了一帧（见 `useGlassSnapshot`） */
   glassSnapshotReady: () => call<void>('window_glass_snapshot_ready'),
+};
+
+/** 可选伴侣功能插件商店（GitHub Releases 拉取安装 + 本地导入/关联） */
+export const plugins = {
+  list: () => call<import('./types').PluginInfo[]>('plugins_list'),
+  checkRemote: (id?: string) =>
+    call<import('./types').PluginInfo[]>('plugins_check_remote', { id: id ?? null }),
+  downloadInstall: (id: string) =>
+    call<import('./types').PluginInfo>('plugins_download_install', { id }),
+  pickExe: () => call<string | null>('plugins_pick_exe'),
+  importLocal: (id: string, sourcePath: string) =>
+    call<import('./types').PluginInfo>('plugins_import_local', { id, sourcePath }),
+  linkLocal: (id: string, exePath: string) =>
+    call<import('./types').PluginInfo>('plugins_link_local', { id, exePath }),
+  launch: (id: string) => call<import('./types').PluginInfo>('plugins_launch', { id }),
+  stop: (id: string) => call<import('./types').PluginInfo>('plugins_stop', { id }),
+  openFolder: (id: string) => call<void>('plugins_open_folder', { id }),
+  uninstall: (id: string, keepData = true) =>
+    call<import('./types').PluginInfo>('plugins_uninstall', { id, keepData }),
 };

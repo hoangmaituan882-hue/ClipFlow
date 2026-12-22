@@ -305,7 +305,7 @@ fn serve_thumb_request(state: &AppState, path_str: &str) -> Response<Vec<u8>> {
 
     let row: Option<(String, i64, String)> = state
         .db
-        .with(|c| {
+        .with_read(|c| {
             Ok(c.query_row(
                 "SELECT f.rel_path, COALESCE(f.file_rev, 1), COALESCE(a.privacy_mode, 'ignore')
                  FROM sr_frames f
@@ -361,7 +361,7 @@ fn serve_thumb_request(state: &AppState, path_str: &str) -> Response<Vec<u8>> {
             b"decode failed".to_vec(),
         );
     };
-    let rgba = dyn_img.to_rgba8();
+    let rgba = dyn_img.into_rgba8();
     let encoded = match if hd {
         dedupe::encode_frame_thumbnail_hd(&rgba)
     } else {
@@ -378,13 +378,12 @@ fn serve_thumb_request(state: &AppState, path_str: &str) -> Response<Vec<u8>> {
         }
     };
     drop(rgba);
-    drop(dyn_img);
 
     // 落盘前复核数据库状态（闭合解码耗时窗口的 TOCTOU 竞态）：
     // 若该帧期间被删除、取消录屏权限或已完成敏感脱敏（file_rev 递增），绝不把过时/未脱敏缩略图写入磁盘或返回给前端
     let latest: Option<(i64, String)> = state
         .db
-        .with(|c| {
+        .with_read(|c| {
             Ok(c.query_row(
                 "SELECT COALESCE(f.file_rev, 1), COALESCE(a.privacy_mode, 'ignore')
                  FROM sr_frames f

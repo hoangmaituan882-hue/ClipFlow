@@ -14,6 +14,7 @@ use crate::ocr::OcrService;
 use crate::paths::AppPaths;
 use crate::pin::PinRegistry;
 use crate::platform::SystemVisuals;
+use crate::plugins::PluginService;
 use crate::settings::Settings;
 use crate::storage::Db;
 use crate::sync::SyncService;
@@ -34,6 +35,7 @@ pub struct AppState {
     pub ocr: OcrService,
     pub translate: TranslateService,
     pub pins: PinRegistry,
+    pub plugins: PluginService,
     pub hotkeys: HotkeyRegistry,
     pub visuals: RwLock<SystemVisuals>,
     _log_guard: Option<WorkerGuard>,
@@ -59,6 +61,7 @@ impl AppState {
             ocr: OcrService::default(),
             translate: TranslateService::default(),
             pins: PinRegistry::default(),
+            plugins: PluginService::default(),
             hotkeys: HotkeyRegistry::default(),
             visuals: RwLock::new(platform::system_visuals()),
             _log_guard: log_guard,
