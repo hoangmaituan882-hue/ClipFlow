@@ -1,53 +1,53 @@
 {
-  "version": "0.8.0",
-  "pub_date": "2026-12-19T16:39:33.108Z",
-  "notes": "新增：新增屏幕时间「简洁模式」独立窗口：1:1 复刻 macOS Screencap 极简原生视觉，提供「今日 / 时间轴 / 画布 / 主题」四视图，与完整模式共用底层数据并支持随时切换；新增跨日工作主题（Thread）与窗口级画面裁剪：抓屏自动记录前台窗口区域、卡片展示干净的窗口画面，支持今日一句话大标题、移动主题、在此拆分、不属于此主题与右键重命名/合并；新增简洁模式 2 列原图全历史搜索（OCR 命中黄框高亮）、一键回到原网页/原应用与独立「主题现场唤回」快捷浮层；新增版本更新亮点公告与主窗口新版本提示弹窗，升级后一目了然查看本次更新内容，并可在「设置 → 更新」随时重看\n改进：全新工作流聚合与域名识别引擎：将同一意图的碎片记录智能合并为 5～25 分钟连续动态，自动识别 Tabbit / Edge / Chrome 网页域名拆分为独立站点主题，并支持斜杠工作区识别；升级时间轴与画布交互体验：时间轴支持全天完整刻度、滑动实时切换对应时刻预览图与移开自动收起；时光机叠层与右侧详情抽屉交互过渡更加平滑自然；增强本地 OCR 补识体验：搜索页与设置页同步展示补识进度条，支持随时暂停，退出重开软件后自动断点续跑\n修复：修复 Windows HDR 模式下录屏画面过曝，以及录制网页无法下载的动画时出现白色闪烁的问题；修复窗口级裁剪偶发空白图、时间轴底部空白与窗口无法拖动、应用详情页长标题省略截断与画布多访次跳转不精准的问题；全面加固跨主题防串图、缩略图脱敏竞态防护、原子删除回滚、后台闲置窗口自动释放内存与全局快捷键路由",
+  "version": "0.8.3",
+  "pub_date": "2026-12-22T07:17:57.020Z",
+  "notes": "新增：新增「插件商店（GitHub 伴侣插件体系）」：支持直接通过 GitHub Releases 按需下载、校验 SHA-256 并安装/更新独立轻量伴侣程序，商店内清晰展示版本、实测/参考内存、技术栈与介绍，首款上架纯 Go Native GPU 系统监视器 ftop-win 并支持侧边栏一键唤起；灵动岛新增屏幕时间面板（日/周/月视图）、统一缺口常态循环与悬停态跟随、健康提醒横幅（全屏游戏/演示免打扰自动推迟）、微动活图标与开发者实验室（13 态实时画廊）；新增屏幕时间周报/月报长图分享 PNG 导出（支持逻辑日起点与同比昨日同一时刻），以及待办便签纸卡模式与展开动效；翻译目标新增右键切换中/英/日快速胶囊（支持无感拖拽排序并记住默认语言），图片编辑新增环形曲线箭头与文字轮廓\n改进：深度内存与架构优化：拆出独立 Rust Cargo Workspace（clipflow-core）、WebView2 闲置与关窗内存回收、字体改为按需 appfont 协议加载，显著降低常驻内存与编译耗时；打磨灵动岛交互手感：优化步入「问 AI」的两段式柔和脱扣过渡、修复屏幕时间面板快速滑步时数字上溯与周视图均值胶囊排版；升级屏幕时间 AI 助手流式回复与图片搜索交互体验，完善本地 MCP 工具集，并补齐 GitHub Actions CI 自动化校验流程\n修复：修复进入录屏准备模式时下方工具栏无法点击与录制的问题（消除窗口穿透与区域上报竞态）；修复悬浮态灵动岛上下 1px 裁边、输入翻译下半部分被截断以及图片悬停预览抽搐的问题；修复便签纸卡模式下更多菜单被遮挡、图片无法显示及收起操作不便的问题，并同步合入上游若干稳定性修复",
   "changes": {
     "added": [
-      "新增屏幕时间「简洁模式」独立窗口：1:1 复刻 macOS Screencap 极简原生视觉，提供「今日 / 时间轴 / 画布 / 主题」四视图，与完整模式共用底层数据并支持随时切换",
-      "新增跨日工作主题（Thread）与窗口级画面裁剪：抓屏自动记录前台窗口区域、卡片展示干净的窗口画面，支持今日一句话大标题、移动主题、在此拆分、不属于此主题与右键重命名/合并",
-      "新增简洁模式 2 列原图全历史搜索（OCR 命中黄框高亮）、一键回到原网页/原应用与独立「主题现场唤回」快捷浮层",
-      "新增版本更新亮点公告与主窗口新版本提示弹窗，升级后一目了然查看本次更新内容，并可在「设置 → 更新」随时重看"
+      "新增「插件商店（GitHub 伴侣插件体系）」：支持直接通过 GitHub Releases 按需下载、校验 SHA-256 并安装/更新独立轻量伴侣程序，商店内清晰展示版本、实测/参考内存、技术栈与介绍，首款上架纯 Go Native GPU 系统监视器 ftop-win 并支持侧边栏一键唤起",
+      "灵动岛新增屏幕时间面板（日/周/月视图）、统一缺口常态循环与悬停态跟随、健康提醒横幅（全屏游戏/演示免打扰自动推迟）、微动活图标与开发者实验室（13 态实时画廊）",
+      "新增屏幕时间周报/月报长图分享 PNG 导出（支持逻辑日起点与同比昨日同一时刻），以及待办便签纸卡模式与展开动效",
+      "翻译目标新增右键切换中/英/日快速胶囊（支持无感拖拽排序并记住默认语言），图片编辑新增环形曲线箭头与文字轮廓"
     ],
     "fixed": [
-      "修复 Windows HDR 模式下录屏画面过曝，以及录制网页无法下载的动画时出现白色闪烁的问题",
-      "修复窗口级裁剪偶发空白图、时间轴底部空白与窗口无法拖动、应用详情页长标题省略截断与画布多访次跳转不精准的问题",
-      "全面加固跨主题防串图、缩略图脱敏竞态防护、原子删除回滚、后台闲置窗口自动释放内存与全局快捷键路由"
+      "修复进入录屏准备模式时下方工具栏无法点击与录制的问题（消除窗口穿透与区域上报竞态）",
+      "修复悬浮态灵动岛上下 1px 裁边、输入翻译下半部分被截断以及图片悬停预览抽搐的问题",
+      "修复便签纸卡模式下更多菜单被遮挡、图片无法显示及收起操作不便的问题，并同步合入上游若干稳定性修复"
     ],
     "improved": [
-      "全新工作流聚合与域名识别引擎：将同一意图的碎片记录智能合并为 5～25 分钟连续动态，自动识别 Tabbit / Edge / Chrome 网页域名拆分为独立站点主题，并支持斜杠工作区识别",
-      "升级时间轴与画布交互体验：时间轴支持全天完整刻度、滑动实时切换对应时刻预览图与移开自动收起；时光机叠层与右侧详情抽屉交互过渡更加平滑自然",
-      "增强本地 OCR 补识体验：搜索页与设置页同步展示补识进度条，支持随时暂停，退出重开软件后自动断点续跑"
+      "深度内存与架构优化：拆出独立 Rust Cargo Workspace（clipflow-core）、WebView2 闲置与关窗内存回收、字体改为按需 appfont 协议加载，显著降低常驻内存与编译耗时",
+      "打磨灵动岛交互手感：优化步入「问 AI」的两段式柔和脱扣过渡、修复屏幕时间面板快速滑步时数字上溯与周视图均值胶囊排版",
+      "升级屏幕时间 AI 助手流式回复与图片搜索交互体验，完善本地 MCP 工具集，并补齐 GitHub Actions CI 自动化校验流程"
     ]
   },
   "changesEn": {
     "added": [
-      "Added a standalone Screencap-inspired Simple Mode Screen Time window with Day, Timeline, Canvas, and Threads views sharing the same backend data as Full Mode",
-      "Added cross-day Threads and window-level frame cropping with AI daily headline polishing, split/move/exclude controls, and right-click rename & merge",
-      "Added 2-column full-history visual search with yellow OCR match highlights, one-click return to original apps/URLs, and a standalone Resume quick-switcher overlay",
-      "Added a post-update release highlights announcement modal and automatic in-app update prompt, replayable anytime from Settings → Update"
+      "Added GitHub Plugin Store for lightweight companion apps: download, SHA-256 verify, install, and update directly from GitHub Releases with version, live/estimated memory, tech stack, and sidebar quick-launch (launching with ftop-win pure Go Native GPU monitor)",
+      "Added Dynamic Island Screen Time dashboard (Day/Week/Month), unified collapsed slot cycling with aligned hover Peek cards, health reminders with fullscreen DND deferral, Living Micro-Icons, and an Island Developer Lab (13-state gallery)",
+      "Added Screen Time weekly/monthly PNG shareable report cards (with configurable logical day boundary and yesterday-same-time delta) plus pinned Todo Checklist paper-card notes",
+      "Added right-click Zh/En/Ja quick-target capsule switching with drag-to-reorder in Translate, and curved loop arrows & text outlines in Image Annotation"
     ],
     "fixed": [
-      "Fixed Windows HDR recording overexposure and white flicker when recording protected web animations",
-      "Fixed occasional blank window-cropped thumbnails, empty bottom canvas space and window dragging, truncated thread detail headers, and multi-visit Canvas jump precision",
-      "Hardened cross-thread cover matching, thumbnail redaction race safety, atomic moment deletion, idle window memory reclamation, and global hotkey routing"
+      "Fixed lower RecordToolbar becoming unclickable in screen recording prep mode by eliminating click-through and region-sync races",
+      "Fixed 1px top/bottom clipping on floating Dynamic Island, bottom truncation in Input Translate, and hover preview jitter",
+      "Fixed clipped context menus and missing images in compact Note Card mode, along with upstream stability fixes"
     ],
     "improved": [
-      "Upgraded episode grouping and domain detection to consolidate fragmented activity into 5–25 minute moments, split Tabbit / Edge / Chrome browsing into per-site threads, and detect slash workspaces",
-      "Polished Timeline and Canvas interactions with full-day scale, live scrubbing frame previews, smooth Time Machine overlay transitions, and synchronized inspector resizing",
-      "Added live progress bars, pause controls, and automatic checkpoint resumption across restarts for local OCR backfill in both Search and Settings"
+      "Reduced resident memory and build latency via a Cargo Workspace split (clipflow-core), idle/closed-window WebView2 reclamation, and on-demand appfont: font loading",
+      "Refined Dynamic Island transitions including two-stage soft detach for Ask AI, smooth scrubbing without upward digit glitches in Screen Time, and crisp average badge layout",
+      "Upgraded Screen Time AI Assistant streaming replies and frame picker UX, expanded MCP tools, and added automated GitHub Actions CI workflows"
     ]
   },
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcHRtdko4VCtsbzVVVHZpVGhCYVlCWExHcEhrMGo2Qm1BTS9BRzdkT0hzVlpVWHRwUkc4Q3pheXZDUXZIV3Q2T1RkWisvZGdFQkk4TEdZUEZWZUpRbVF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Njk4MzcyCWZpbGU6Q2xpcEZsb3dfMC44LjBfeDY0LXNldHVwLmV4ZQo0OFk3cVdXN3lTNFB4RnlERmZab0FhME8wRTlsczdVNW5QQWpLdFVtaU9pUmxKQVBHcy9kKzBEQW1HMGNqa2JSa2RnTkpvd0ZycFRtY3VueStGdFJEdz09Cg==",
-      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.8.0/ClipFlow_0.8.0_x64-setup.exe",
-      "size": 83582976
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcGo5Sk1ZM0FSZ2ZVVk5NSXgyVXJoQXZoRDhlc2R6cjNDb1MwWXdvOGtFOGlJVENaRDFEU244eXZaQitwbm9UNU1TanhpaEdSSTVna1I2NzFzaWNRWnc4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTIzODc2CWZpbGU6Q2xpcEZsb3dfMC44LjNfeDY0LXNldHVwLmV4ZQowMHY0dlR5ODlveGkrY09GU3lOOUhNVFc2Nm5NeGhhRDRUVDNWTGVvSU1tN25zTlJuRkhFazZUZ09saVVIc3JhNFJMdEhXSUxOMS8yS0tIVllad2xEUT09Cg==",
+      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.8.3/ClipFlow_0.8.3_x64-setup.exe",
+      "size": 83839518
     },
     "windows-x86_64-portable": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcGhUUUdxVjF5Z2pZeTlCYlRGOU9ES1pmSDU5N1dKc0YyZmFKaGFtY2c5TUdNc1N1dWxvRHhMTCtHMEhPWm9LVTlsWVlyVHRDWVgwNXRpa2RJMCtXdUEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Njk4MzcyCWZpbGU6Q2xpcEZsb3dfMC44LjBfeDY0LXBvcnRhYmxlLnppcAp4MVJuNjdvRUxGVmdUcUZVV2tVMWt2c0MwRTdvc0NZeTMyRzFubnZtME1DOHE1cDhZenRyMXU0RG91QkVwYnFnbDMvSFhGbkdtZkZtd3FlMFRWVStEUT09Cg==",
-      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.8.0/ClipFlow_0.8.0_x64-portable.zip",
-      "size": 87193797
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRRVVPRm42L3NZcG5pKzl4QS9TNUZHZ1ZuRVJ5Q29iU292VjJtVmYvUWs2RVI0cnhSZFJRTHB1Z3R3YW5EYUZWclpZL1JITy8zODNDNTNBd3kvaVZkUjB5WGFnSmM4Q1FJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTIzODc2CWZpbGU6Q2xpcEZsb3dfMC44LjNfeDY0LXBvcnRhYmxlLnppcAppa1VoUlMyRFRsbElVc3V2M3dmejNBTVZiQlYxQTN4TXlJWTFxemx1NHNKMStJVVFFbGpXMkl3OTNtdHpWQnN0a1pyMFhwbE5RMHpwSER4UjdWcGFBdz09Cg==",
+      "url": "https://github.com/hoangmaituan882-hue/ClipFlow/releases/download/v0.8.3/ClipFlow_0.8.3_x64-portable.zip",
+      "size": 31931949
     }
   }
 }
