@@ -7,6 +7,7 @@ import { Calendar as CalendarIcon, Check, ChevronLeft, ChevronRight, Plus, X } f
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import type { NoteItem } from '@/lib/types';
 import { NoteStickerThumb } from '@/views/notes/NoteStickerLayer';
 
 import {
@@ -17,6 +18,7 @@ import {
   type IslandEvent,
   type IslandTodoItem,
 } from './islandData';
+import { extractNoteTodos } from './islandTodoModel';
 
 /** 上下滚轮数字槽：完成数变化时按弹簧垂直滚动（参考 Nusa .td-n） */
 function OdometerRatio({ done, total }: { done: number; total: number }) {
@@ -44,7 +46,8 @@ function OdometerRatio({ done, total }: { done: number; total: number }) {
 
 export function TodoCalendarPanel({
   events,
-  todos,
+  todos: todosProp,
+  noteItems,
   now,
   mondayFirst,
   lang,
@@ -57,7 +60,8 @@ export function TodoCalendarPanel({
   onInputFocusChange,
 }: {
   events: IslandEvent[];
-  todos: IslandTodoItem[];
+  todos?: IslandTodoItem[];
+  noteItems?: NoteItem[];
   now: number;
   mondayFirst: boolean;
   lang: string;
@@ -71,6 +75,7 @@ export function TodoCalendarPanel({
 }) {
   const { t } = useTranslation();
   const reduce = useReducedMotion() ?? false;
+  const todos = useMemo(() => todosProp ?? extractNoteTodos(noteItems ?? []), [todosProp, noteItems]);
   const today = startOfDay(now);
   const [monthOffset, setMonthOffset] = useState(0);
   const [calView, setCalView] = useState<'week' | 'month'>('month');

@@ -56,20 +56,24 @@ import {
   type Rect,
   type SnapLines,
 } from './geometry';
-import { CodeBadges, CodeResults } from './CodeResults';
+import { saveTemplate } from '@/views/annotate/templates';
+
 import { candidatesAt, ElementCache, rectKey, tableMagnet, thresholds, withTable, type ElementLevel, type UiElement } from './elements';
-// 表格/公式原位渲染携带 210KB temml 与 TableSheet，仅用户触发结构化识别时按需加载
+import { Magnifier } from './Magnifier';
+import { rememberSelection } from './selectionStorage';
+import { get, glassAt, initialOverlay, set, useOverlay, type CaptureStructured, type LoadingLine } from './store';
+
+// 选区后触发的重型浮层（结构化识别、录屏/GIF + Radix UI、长截图、扫码、尺寸面板、原位译文）全部按需懒加载，
+// 确保快捷键触发截图遮罩冷启动零额外负担。
 const LazyTablesInPlace = lazy(() => import('./InPlaceResult').then((m) => ({ default: m.TablesInPlace })));
 const LazyFormulasInPlace = lazy(() => import('./InPlaceResult').then((m) => ({ default: m.FormulasInPlace })));
-import { EffectsPreview, LiveCapturable, LiveDrawRegion } from './RecordPreview';
-import { CameraFrame, Countdown, KeyHud, MoveHandle, PrepEdges, RecordHints, RecordToolbar, sendGlyphs, setRegion } from './RecordUI';
-import { rememberSelection, SelectionPanel } from './SelectionPanel';
-import { saveTemplate } from '@/views/annotate/templates';
-import { GifUI } from './GifUI';
-import { LongshotUI } from './LongshotUI';
-import { Magnifier } from './Magnifier';
-import { get, glassAt, initialOverlay, set, useOverlay, type CaptureStructured, type LoadingLine } from './store';
-import { TranslationText } from './TranslationText';
+const LazyRecordPrepOverlay = lazy(() => import('./RecordOverlay').then((m) => ({ default: m.RecordPrepOverlay })));
+const LazyRecordLiveOverlay = lazy(() => import('./RecordOverlay').then((m) => ({ default: m.RecordLiveOverlay })));
+const LazyLongshotUI = lazy(() => import('./LongshotUI').then((m) => ({ default: m.LongshotUI })));
+const LazyCodeBadges = lazy(() => import('./CodeResults').then((m) => ({ default: m.CodeBadges })));
+const LazyCodeResults = lazy(() => import('./CodeResults').then((m) => ({ default: m.CodeResults })));
+const LazySelectionPanel = lazy(() => import('./SelectionPanel').then((m) => ({ default: m.SelectionPanel })));
+const LazyTranslationText = lazy(() => import('./TranslationText').then((m) => ({ default: m.TranslationText })));
 
 const MONITOR_ID = Number(windowLabel().replace('capture-', ''));
 const DRAG_THRESHOLD_CSS = 4;
@@ -590,8 +594,10 @@ function startRecording() {
   const st = get();
   if (!st.recordPrep || st.countdown != null) return;
   const settings = useSettingsStore.getState().settings;
-  // 播放时间用的字形先给 Rust（它画进动图时用）
-  if (settings?.record.progress === 'time') sendGlyphs();
+  // 播放时间用的字形先给 Rust（它画进动图时用；此时 RecordOverlay 已加载，模块缓存立即命中）
+  if (settings?.record.progress === 'time') {
+    void import('./RecordUI').then((m) => m.sendGlyphs());
+  }
   const go = () => {
     window.clearInterval(countdownTimer);
     // 选区里准备时才有的东西（格式提示、效果预览、摄像头的位置框）先撤掉、画到屏上，再开始录：一帧也别录进去
@@ -1573,14 +1579,16 @@ function SizeHint({
       {text}
       {interactive && panel && session && (
         <div className={clsx('cap-panel-anchor', !below && 'cap-panel-anchor--above')}>
-          <SelectionPanel
-            selection={rect}
-            bounds={screenRect()}
-            monitor={MONITOR_ID}
-            ratio={ratio}
-            onChange={(r) => setSelection(r)}
-            onRatio={(r) => set({ ratio: r })}
-          />
+          <Suspense fallback={null}>
+            <LazySelectionPanel
+              selection={rect}
+              bounds={screenRect()}
+              monitor={MONITOR_ID}
+              ratio={ratio}
+              onChange={(r) => setSelection(r)}
+              onRatio={(r) => set({ ratio: r })}
+            />
+          </Suspense>
         </div>
       )}
     </div>
@@ -1795,7 +1803,11 @@ function TranslationTextLayer({ s }: { s: number }) {
   const translating = useOverlay((x) => x.translating);
   const blocks = useOverlay((x) => x.translatedBlocks);
   if (translating || !engine.hasGroup(TRANSLATION_GROUP) || (moveLabels && !showOriginal)) return null;
-  return <TranslationText engine={engine} blocks={blocks} showOriginal={showOriginal} s={s} />;
+  return (
+    <Suspense fallback={null}>
+      <LazyTranslationText engine={engine} blocks={blocks} showOriginal={showOriginal} s={s} />
+    </Suspense>
+  );
 }
 
 /** 翻译中的加载动画，翻完后再留一会儿做收尾（占位条化开，和画布上译文的显现对齐） */
@@ -2312,26 +2324,18 @@ export default function CaptureView() {
             <TextEditor engine={engine} displayScale={s} />
           </div>
           {recordPrep ? (
-            <>
-              {!recordGo && <EffectsPreview rect={selection} s={s} />}
-              <KeyHud rect={selection} s={s} />
-              <PrepEdges rect={selection} s={s} viewport={viewport} />
-              <LiveDrawRegion s={s} viewport={viewport} report={(id, r) => setRegion(id, r, s)} />
-              <RecordToolbar
-                rect={selection}
+            <Suspense fallback={null}>
+              <LazyRecordPrepOverlay
+                selection={selection}
                 s={s}
                 viewport={viewport}
-                live={false}
                 engine={engine}
+                recordGo={recordGo}
                 onStart={startRecording}
                 onCancelCountdown={cancelCountdown}
                 onExit={cancel}
               />
-              <MoveHandle rect={selection} s={s} viewport={viewport} live={false} />
-              {!recordGo && <RecordHints rect={selection} s={s} />}
-              {!recordGo && <CameraFrame rect={selection} s={s} />}
-              <Countdown rect={selection} s={s} />
-            </>
+            </Suspense>
           ) : (
             <Toolbars
               rect={selection}
@@ -2347,22 +2351,25 @@ export default function CaptureView() {
         </>
       )}
       {autoCodes.length > 0 && !codes && (phase === 'detect' || (phase === 'editing' && !tool)) && (
-        <CodeBadges codes={autoCodes} s={s} viewport={viewport} onDone={cancel} />
+        <Suspense fallback={null}>
+          <LazyCodeBadges codes={autoCodes} s={s} viewport={viewport} onDone={cancel} />
+        </Suspense>
       )}
       {phase === 'editing' && selection && codes && (
-        <CodeResults codes={codes} selection={selection} s={s} viewport={viewport} onClose={() => set({ codes: null })} onDone={cancel} />
+        <Suspense fallback={null}>
+          <LazyCodeResults codes={codes} selection={selection} s={s} viewport={viewport} onClose={() => set({ codes: null })} onDone={cancel} />
+        </Suspense>
       )}
       {phase === 'editing' && selection && structured && <StructuredResultLayer state={structured} selection={selection} s={s} viewport={viewport} />}
-      {phase === 'longshot' && selection && <LongshotUI rect={selection} s={s} viewport={viewport} />}
+      {phase === 'longshot' && selection && (
+        <Suspense fallback={null}>
+          <LazyLongshotUI rect={selection} s={s} viewport={viewport} />
+        </Suspense>
+      )}
       {phase === 'gif' && selection && (
-        <>
-          <GifUI rect={selection} s={s} />
-          <RecordToolbar rect={selection} s={s} viewport={viewport} live engine={engine} onStart={() => {}} onCancelCountdown={() => {}} onExit={() => void gif.cancel()} />
-          <MoveHandle rect={selection} s={s} viewport={viewport} live />
-          <KeyHud rect={selection} s={s} />
-          <LiveDrawRegion s={s} viewport={viewport} report={(id, r) => setRegion(id, r, s)} />
-          <LiveCapturable engine={engine} />
-        </>
+        <Suspense fallback={null}>
+          <LazyRecordLiveOverlay selection={selection} s={s} viewport={viewport} engine={engine} />
+        </Suspense>
       )}
       <MagnifierLayer viewport={viewport} />
     </div>

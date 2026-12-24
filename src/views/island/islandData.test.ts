@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import zhCN from '@/i18n/zh-CN';
 import type { IslandScreenTimePayload, MediaSnapshot, NoteItem, NoteTrigger, WeatherSnapshot } from '@/lib/types';
 
+import { extractNoteTodos } from './islandTodoModel';
+
 import {
   activeFocus,
   activeLyricIndex,
@@ -14,7 +16,6 @@ import {
   equalizerHeights,
   evalQuickMath,
   eventCountdown,
-  extractNoteTodos,
   extrapolatePositionMs,
   focusAccentColor,
   formatMediaRemaining,

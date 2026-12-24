@@ -1,7 +1,8 @@
 import i18n from '@/i18n';
-import { AppError, notes } from '@/lib/ipc';
+import { AppError } from '@/lib/ipc/transport';
+import { notes } from '@/lib/ipc/workspace';
 import type { NoteItem } from '@/lib/types';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 
 import { parseInlineTodoSegments } from './noteMarkdown';
 import { extractNoteTriggerSpecs } from './noteTriggers';

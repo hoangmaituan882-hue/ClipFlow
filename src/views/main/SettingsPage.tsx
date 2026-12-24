@@ -201,6 +201,7 @@ export function SettingsPage({
     if (!section) return;
     const nextSec = resolveSection(section);
     pendingAnchorRef.current = !isSection(section) ? section : null;
+    setQuery('');
     setCurrent(nextSec);
   }, [section, sectionSeq]);
 
@@ -291,7 +292,7 @@ export function SettingsPage({
     const observer = new MutationObserver(runFilter);
     observer.observe(root, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [query, searching, settings, permRows.length]);
+  }, [query, searching, settings, permRows.length, info.data]);
 
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0 });
@@ -351,6 +352,7 @@ export function SettingsPage({
               data-active={!searching && current === s}
               data-dim={searching && !hitSections?.has(s)}
               onClick={() => {
+                pendingAnchorRef.current = null;
                 setQuery('');
                 setCurrent(s);
               }}
@@ -434,29 +436,49 @@ export function SettingsPage({
               </Group>
             )}
 
-            <Suspense fallback={null}>
-              {show('capture', 'record', 'longshot') && (
+            {show('capture', 'record', 'longshot') && (
+              <Suspense fallback={null}>
                 <LazyCaptureRecordSection
                   settings={settings}
                   set={set}
                   infoData={info.data}
                   mediaEnabled={show('record')}
                 />
-              )}
+              </Suspense>
+            )}
 
-              {show('ocr') && <LazyOcrSettingsSection settings={settings} set={set} infoData={info.data} />}
+            {show('ocr') && (
+              <Suspense fallback={null}>
+                <LazyOcrSettingsSection settings={settings} set={set} infoData={info.data} />
+              </Suspense>
+            )}
 
-              {show('translate', 'selection', 'network') && <LazyTranslateSettingsGroups settings={settings} set={set} />}
+            {show('translate', 'selection', 'network') && (
+              <Suspense fallback={null}>
+                <LazyTranslateSettingsGroups settings={settings} set={set} />
+              </Suspense>
+            )}
 
-              {show('ai') && <LazyAiSettingsGroups settings={settings} set={set} />}
+            {show('ai') && (
+              <Suspense fallback={null}>
+                <LazyAiSettingsGroups settings={settings} set={set} />
+              </Suspense>
+            )}
 
-              {show('mcp') && <LazyMcpSettingsGroup settings={settings} set={set} />}
+            {show('mcp') && (
+              <Suspense fallback={null}>
+                <LazyMcpSettingsGroup settings={settings} set={set} />
+              </Suspense>
+            )}
 
-              {show('clipboard') && (
+            {show('clipboard') && (
+              <Suspense fallback={null}>
                 <LazyClipboardSettingsSection settings={settings} set={set} permsData={perms.data} />
-              )}
+              </Suspense>
+            )}
 
-              {show('notes') && (
+            {show('notes') && (
+              <Suspense fallback={null}>
                 <LazyNotesSettingsSection
                   settings={settings}
                   set={set}
@@ -464,34 +486,49 @@ export function SettingsPage({
                   setHotkey={setHotkey}
                   onReplayNotesOnboarding={onReplayNotesOnboarding}
                 />
-              )}
+              </Suspense>
+            )}
 
-              {show('island', 'inputStats') && <LazyIslandInputSettingsSection settings={settings} set={set} />}
+            {show('island', 'inputStats') && (
+              <Suspense fallback={null}>
+                <LazyIslandInputSettingsSection settings={settings} set={set} />
+              </Suspense>
+            )}
 
-              {show('screenRecord') && (
+            {show('screenRecord') && (
+              <Suspense fallback={null}>
                 <LazyScreenRecordSettingsGroups
                   settings={settings}
                   set={set}
                   onJumpSection={(target) => {
+                    pendingAnchorRef.current = null;
                     setQuery('');
                     setCurrent(target);
                   }}
                   onReplayOnboarding={onReplayScreenTimeOnboarding}
                 />
-              )}
+              </Suspense>
+            )}
 
-              {show('plugins') && <LazyPluginsSettingsGroup settings={settings} set={set} />}
+            {show('plugins') && (
+              <Suspense fallback={null}>
+                <LazyPluginsSettingsGroup settings={settings} set={set} />
+              </Suspense>
+            )}
 
-              {show('hotkeys') && (
+            {show('hotkeys') && (
+              <Suspense fallback={null}>
                 <LazyHotkeysSettingsSection
                   settings={settings}
                   set={set}
                   hotkeysData={hotkeys.data}
                   setHotkey={setHotkey}
                 />
-              )}
+              </Suspense>
+            )}
 
-              {show('appearance', 'storage', 'update', 'about') && (
+            {show('appearance', 'storage', 'update', 'about') && (
+              <Suspense fallback={null}>
                 <LazySystemSettingsSection
                   settings={settings}
                   set={set}
@@ -500,12 +537,20 @@ export function SettingsPage({
                   openUpdateDialog={openUpdateDialog}
                   onOpenWhatsNew={onOpenWhatsNew}
                 />
-              )}
+              </Suspense>
+            )}
 
-              {show('performance') && <LazyMemoryPerformancePanel active={current === 'performance' && !searching} />}
+            {show('performance') && (
+              <Suspense fallback={null}>
+                <LazyMemoryPerformancePanel active={current === 'performance' && !searching} />
+              </Suspense>
+            )}
 
-              {show('developer') && <LazyDeveloperSettingsSection settings={settings} set={set} />}
-            </Suspense>
+            {show('developer') && (
+              <Suspense fallback={null}>
+                <LazyDeveloperSettingsSection settings={settings} set={set} />
+              </Suspense>
+            )}
           </div>
         </SettingsSectionContext.Provider>
       </div>

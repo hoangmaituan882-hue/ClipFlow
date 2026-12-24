@@ -1,4 +1,3 @@
-import { appendNoteTodo, setNoteTodo } from '@/views/notes/noteTodoActions';
 // 屏幕顶部「灵动岛」。
 //
 // 岛体形态、弹簧参数与窗口裁剪方案移植自 Bloom（https://github.com/little-systems/bloom ，GPL-3.0）；
@@ -33,7 +32,11 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { capture, clipboard, inputStats, island, notes, screenRecord, system } from '@/lib/ipc';
+import { capture } from '@/lib/ipc/capture';
+import { clipboard } from '@/lib/ipc/clipboard';
+import { screenRecord } from '@/lib/ipc/screenRecord';
+import { system } from '@/lib/ipc/system';
+import { inputStats, island, notes } from '@/lib/ipc/workspace';
 import { isMac } from '@/lib/platform';
 import { useSettingsStore } from '@/lib/settings';
 import type {
@@ -54,7 +57,6 @@ import type {
   WeatherSnapshot,
   WeatherUnit,
 } from '@/lib/types';
-import { playNoteReminderChime } from '@/views/notes/noteSound';
 
 import { extractAlbumAccent } from './albumColor';
 import { resetAudioLevel } from './audioLevelStore';
@@ -81,7 +83,6 @@ import {
   type IslandShape as Shape,
   type QueuedBanner,
 } from './islandBannerState';
-import { IslandCollectorBanner } from './IslandCollectorBanner';
 import type { ControlsSubView } from './IslandControlsPanel';
 import {
   activeFocusList,
@@ -89,7 +90,7 @@ import {
   adaptiveLyricPillWidth,
   clampPanelSize,
   computeAdaptiveScale,
-  extractNoteTodos,
+  countPendingNoteTodos,
   extrapolatePositionMs,
   formatClock,
   ISLAND_WIDGETS,
@@ -162,6 +163,14 @@ const IslandScreenTimePanel = lazy(() =>
 );
 const SystemPanel = lazy(() => import('./IslandSystemPanel').then((m) => ({ default: m.SystemPanel })));
 const IslandToolbar = lazy(() => import('./IslandToolbar').then((m) => ({ default: m.IslandToolbar })));
+const LazyIslandCollectorBanner = lazy(() =>
+  import('./IslandCollectorBanner').then((m) => ({ default: m.IslandCollectorBanner })),
+);
+
+function triggerReminderChime() {
+  void import('@/views/notes/noteSound').then((m) => m.playNoteReminderChime());
+}
+
 const TodoCalendarPanel = lazy(() =>
   import('./IslandTodoCalendar').then((m) => ({ default: m.TodoCalendarPanel })),
 );
@@ -995,7 +1004,7 @@ export default function IslandView() {
       const next = bannerQueueRef.current.shift();
       if (!next) return;
       if (next.chime && pomoPrefs.soundOn && settings?.notes?.reminderSound !== false) {
-        playNoteReminderChime();
+        triggerReminderChime();
       }
       showBanner({ ...next.banner, key: Date.now() });
     }, 550);
@@ -1047,7 +1056,7 @@ export default function IslandView() {
           enqueueBanner(item);
         }
         if (first!.chime && pomoPrefs.soundOn && settings?.notes?.reminderSound !== false) {
-          playNoteReminderChime();
+          triggerReminderChime();
         }
         showBanner({ ...first!.banner, key: Date.now() });
       }, 1500);
@@ -1142,7 +1151,7 @@ export default function IslandView() {
   }, [panels, active]);
 
   const events = useMemo(() => triggersToEvents(triggers), [triggers]);
-  const todos = useMemo(() => extractNoteTodos(noteItems), [noteItems]);
+  const pendingTodoCount = useMemo(() => countPendingNoteTodos(noteItems), [noteItems]);
   const focusList = useMemo(() => activeFocusList(triggers, now, quickTimers), [triggers, now, quickTimers]);
   const focus = focusList[0] ?? null;
   const upcoming = useMemo(() => nextEvent(events, now), [events, now]);
@@ -1204,7 +1213,7 @@ export default function IslandView() {
       return;
     }
     if (pomoPrefs.soundOn && settings?.notes?.reminderSound !== false) {
-      playNoteReminderChime();
+      triggerReminderChime();
     }
     if (modeRef.current !== 'expanded' || active !== 'focus') {
       showBanner({
@@ -1913,7 +1922,9 @@ export default function IslandView() {
       if (!note) return;
       const nextBody = toggleNoteTodoLine(note.body, item.lineIndex);
       setNoteItems((prev) => prev.map((n) => (n.id === item.noteId ? { ...n, body: nextBody } : n)));
-      void setNoteTodo(note, item.lineIndex, undefined, !item.done).catch(loadNotes);
+      void import('@/views/notes/noteTodoActions')
+        .then((m) => m.setNoteTodo(note, item.lineIndex, undefined, !item.done))
+        .catch(loadNotes);
     },
     [loadNotes],
   );
@@ -1936,7 +1947,9 @@ export default function IslandView() {
         const sep = target.body.trim().length > 0 ? (target.body.endsWith('\n') ? '' : '\n') : '';
         const nextBody = `${target.body}${sep}${line}`;
         setNoteItems((prev) => prev.map((n) => (n.id === target.id ? { ...n, body: nextBody } : n)));
-        void appendNoteTodo(target, line).catch(loadNotes);
+        void import('@/views/notes/noteTodoActions')
+          .then((m) => m.appendNoteTodo(target, line))
+          .catch(loadNotes);
       } else {
         void notes
           .quickCreate({ title: t('island.calendar'), body: line, openWindow: false })
@@ -2554,7 +2567,7 @@ export default function IslandView() {
     switch (panel) {
       case 'calendar': return (
         <TodoCalendarPanel
-          events={events} todos={todos} now={now} mondayFirst={mondayFirst} lang={lang}
+          events={events} noteItems={noteItems} now={now} mondayFirst={mondayFirst} lang={lang}
           calendarOpen={calendarOpen} onToggleCalendar={() => setCalendarOpen((value) => !value)}
           onToggleTodo={handleToggleTodo} onToggleEventDone={handleToggleEventDone}
           onQuickAddTodo={handleQuickAddTodo} onOpenNote={(id) => void notes.openEditor(id).catch(() => undefined)}
@@ -2656,7 +2669,7 @@ export default function IslandView() {
           panels={toolbarPanels}
           active={dropdown}
           panelShape={dropdownShape}
-          pendingTodos={todos.filter((item) => !item.done).length}
+          pendingTodos={pendingTodoCount}
           busy={typingActive}
           onUnitTyping={setUnitTyping}
           controlsSub={controlsSub}
@@ -2939,7 +2952,9 @@ export default function IslandView() {
                   exit={{ opacity: 0, transition: { duration: 0.1 } }}
                 >
                   {/* 包 A-1 & B-2：极简顶栏图标 Tab 导航 + 右侧时钟 / 还原 / Pin 钉住 / 语音速记 / AI */}
-                  <IslandCollectorBanner onOpenNote={(id) => void notes.openEditor(id).catch(() => undefined)} />
+                  <Suspense fallback={null}>
+                    <LazyIslandCollectorBanner onOpenNote={(id) => void notes.openEditor(id).catch(() => undefined)} />
+                  </Suspense>
                   <motion.div
                     className="isl-hdr"
                     initial={reduce ? { opacity: 0 } : { opacity: 0, y: -3 }}

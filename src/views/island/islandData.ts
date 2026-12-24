@@ -11,9 +11,7 @@ import type {
   NoteItem,
   NoteTrigger,
 } from '@/lib/types';
-import { paperOf, type Pattern } from '@/views/notes/notePaper';
-import { normalizeSticker } from '@/views/notes/noteStickers';
-import { paletteOf } from '@/views/notes/noteTheme';
+import type { Pattern } from '@/views/notes/notePaper';
 
 export type IslandWidgetId =
   | 'calendar'
@@ -819,42 +817,24 @@ export interface IslandTodoItem {
   timeHint: string | null;
 }
 
-const TODO_LINE_RE = /^(\s*(?:[-*+]\s+)?)\[([ xX✓✔])\]\s*(.*)$/;
+export const TODO_LINE_RE = /^(\s*(?:[-*+]\s+)?)\[([ xX✓✔])\]\s*(.*)$/;
 
-/** 从活跃便签正文中提取可直接在灵动岛勾选的待办事项（未完成优先，最多 12 条）。 */
-export function extractNoteTodos(items: NoteItem[]): IslandTodoItem[] {
-  const out: IslandTodoItem[] = [];
+/** 轻量统计活跃便签中的未完成待办数（与 extractNoteTodos 最多 12 条上限一致，零纸张/贴纸模块依赖）。 */
+export function countPendingNoteTodos(items: NoteItem[]): number {
+  let pending = 0;
   for (const note of items) {
     if (note.status !== 'active') continue;
-    const pal = paletteOf(note.color);
-    const paper = paperOf(note.appearance);
-    const normSticker = normalizeSticker(note.appearance?.sticker);
-    const stickerSource = normSticker?.source;
-    const stickerId = normSticker?.assetId;
     const lines = note.body.split(/\r?\n/);
     for (let i = 0; i < lines.length; i += 1) {
       const m = TODO_LINE_RE.exec(lines[i]!);
       if (!m) continue;
-      const done = m[2] !== ' ';
-      const raw = (m[3] ?? '').trim();
-      if (!raw) continue;
-      const timeMatch = /@(\d{1,2}[:：点]\d{0,2}|\d+\s*(?:min|m|h|小时|分钟))/i.exec(raw);
-      out.push({
-        id: `${note.id}:${i}`,
-        noteId: note.id,
-        lineIndex: i,
-        text: raw.replace(/@\S+\s*/g, '').trim() || raw,
-        done,
-        color: done ? ISLAND_COLORS.blue : ISLAND_COLORS.orange,
-        paperBg: pal.bg,
-        paperPattern: paper.pattern,
-        stickerSource,
-        stickerId,
-        timeHint: timeMatch ? timeMatch[1]! : null,
-      });
+      if (m[2] !== ' ') continue;
+      if (!(m[3] ?? '').trim()) continue;
+      pending += 1;
+      if (pending >= 12) return 12;
     }
   }
-  return out.sort((a, b) => Number(a.done) - Number(b.done)).slice(0, 12);
+  return pending;
 }
 
 /** 切换某条便签第 lineIndex 行的待办勾选状态（无副作用，返回新正文）。 */
