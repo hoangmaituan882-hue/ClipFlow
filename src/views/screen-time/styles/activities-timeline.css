@@ -1,0 +1,338 @@
+/* ── 活动页：左侧 2×2 四维比例清单 × 右侧参考图 2 比例垂直时间轴 & 日历列 ── */
+.st-activities-split {
+  display: grid;
+  grid-template-columns: minmax(300px, 0.92fr) minmax(380px, 1.28fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.st-facets-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.st-facet-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.st-facet-row__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  opacity: 0.11;
+  border-radius: 7px;
+  pointer-events: none;
+}
+
+.st-vtl-shell {
+  padding: 14px;
+  gap: 10px;
+}
+
+.st-vtl {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.st-vtl__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 4px;
+  border-bottom: 0.5px solid var(--st-line);
+}
+
+.st-vtl__summary {
+  font-size: 11.5px;
+  color: var(--st-ink-3);
+}
+
+.st-vtl__zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.st-vtl__zoom-pct {
+  min-width: 40px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 6px;
+  font: 600 11.5px/1 var(--cn-font-sans);
+  color: var(--st-ink-2);
+  cursor: pointer;
+}
+
+.st-vtl__zoom-pct:hover {
+  background: var(--st-hover);
+  color: var(--st-ink);
+}
+
+.st-vtl__scroll {
+  height: min(620px, 66vh);
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-radius: 12px;
+  background: var(--st-card-subtle);
+  border: 0.5px solid var(--st-line);
+  padding: 10px 6px 14px 8px;
+}
+
+.st-vtl__canvas {
+  position: relative;
+  width: 100%;
+  min-height: 360px;
+}
+
+.st-vtl__gridline {
+  position: absolute;
+  left: 16px;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.st-vtl__rule {
+  flex: 1;
+  border-top: 0.5px solid var(--st-line);
+}
+
+.st-vtl__gridline.is-half .st-vtl__rule {
+  border-top-style: dashed;
+  opacity: 0.6;
+}
+
+.st-vtl__time {
+  width: 36px;
+  flex: none;
+  text-align: right;
+  font: 500 10.5px/1 var(--cn-font-sans);
+  color: var(--st-ink-3);
+  padding-right: 2px;
+}
+
+.st-vtl__gridline.is-half .st-vtl__time {
+  font-size: 9.5px;
+  opacity: 0.72;
+}
+
+/* 轨 1：左侧 8px 连续分组色轨 */
+.st-vtl__rail-col {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 10px;
+}
+
+.st-vtl__rail {
+  position: absolute;
+  left: 0;
+  width: 8px;
+  border-radius: 5px;
+  opacity: 0.92;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+}
+
+/* 轨 2：中栏着色比例活动卡片 */
+.st-vtl__blocks-col {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 18px;
+  right: calc(32% + 48px);
+}
+
+.st-vtl__block {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 8px;
+  padding: 4px 8px;
+  background: color-mix(in srgb, var(--vtl-accent) 13%, var(--st-card));
+  border: 1px solid color-mix(in srgb, var(--vtl-accent) 30%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.st-vtl__block:hover {
+  background: color-mix(in srgb, var(--vtl-accent) 19%, var(--st-card));
+  border-color: color-mix(in srgb, var(--vtl-accent) 52%, transparent);
+}
+
+.st-vtl__block.is-selected {
+  z-index: 6;
+  border-color: var(--vtl-accent);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+}
+
+.st-vtl__block-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.st-vtl__app-ico {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  font: 700 9px/1 var(--cn-font-sans);
+  color: #fff;
+  overflow: hidden;
+}
+
+.st-vtl__app-ico img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.st-vtl__block-title {
+  flex: 1;
+  min-width: 0;
+  font: 600 11.5px/1.25 var(--cn-font-sans);
+  color: var(--st-ink);
+}
+
+.st-vtl__block-dur {
+  flex: none;
+  font: 600 11px/1 var(--cn-font-sans);
+  color: var(--st-ink-2);
+  white-space: nowrap;
+}
+
+.st-vtl__block-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-left: 21px;
+  font: 500 10.5px/1.2 var(--cn-font-sans);
+  color: var(--st-ink-3);
+}
+
+.st-vtl__subs {
+  margin-top: 2px;
+  padding-left: 21px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.st-vtl__subrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--st-ink-3);
+}
+
+/* 离线空白段显式虚线区间（悬停高亮点击补录） */
+.st-vtl__gap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 8px;
+  border: 1px dashed var(--st-line-strong);
+  background: color-mix(in srgb, var(--st-away) 30%, transparent);
+  color: var(--st-ink-3);
+  font: 500 10.5px/1 var(--cn-font-sans);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  opacity: 0.72;
+  cursor: pointer;
+  transition: opacity 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.st-vtl__gap:hover {
+  opacity: 1;
+  background: var(--st-hover);
+  border-color: var(--st-accent);
+  color: var(--st-ink);
+}
+
+/* 轨 3：右栏并排日历事件列 */
+.st-vtl__cal-col {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 44px;
+  width: calc(32% - 2px);
+}
+
+.st-vtl__cal-card {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 7px;
+  padding: 5px 7px 5px 9px;
+  background: color-mix(in srgb, var(--cal-accent) 14%, var(--st-card));
+  border: 0.5px solid color-mix(in srgb, var(--cal-accent) 32%, transparent);
+  box-shadow: inset 3px 0 0 var(--cal-accent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.st-vtl__cal-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font: 600 11.5px/1.2 var(--cn-font-sans);
+  color: var(--st-ink);
+  min-width: 0;
+}
+
+.st-vtl__cal-time {
+  font: 500 10px/1.1 var(--cn-font-sans);
+  color: var(--st-ink-3);
+  padding-left: 16px;
+}
+
+/* 今日实时红线 */
+.st-vtl__now {
+  position: absolute;
+  left: 12px;
+  right: 40px;
+  height: 1.5px;
+  background: #ff3b30;
+  z-index: 8;
+  pointer-events: none;
+}
+
+.st-vtl__now > i {
+  position: absolute;
+  left: -3px;
+  top: -2.5px;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: #ff3b30;
+}

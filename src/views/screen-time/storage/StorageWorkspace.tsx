@@ -4,6 +4,9 @@
 // 3. 双栏区：左「每一个字节」（线性占比条 + 最大余数法 100.0% + 缓存就地清空）× 右「设备与位置（支持自定义图片保存位置与迁移）」+「一周里的记录时段（7×24 打卡矩阵）」
 // 4. 整宽底栏：「按应用」占用账本（图标 + 占比条 + 帧数 + 30 日微柱 + 点击推入应用详情）
 
+import '../styles/storage-base.css';
+import '../styles/storage-extra.css';
+
 import * as RadixDialog from '@radix-ui/react-dialog';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {

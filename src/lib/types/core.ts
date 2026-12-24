@@ -746,6 +746,7 @@ export interface OcrJob {
 export interface OcrRecordSummary {
   id: number;
   imagePath: string | null;
+  thumbPath?: string | null;
   width: number | null;
   height: number | null;
   engine: string;

@@ -297,7 +297,18 @@ pub async fn notes_deck_set_dock_y(app: AppHandle, ratio: f64) -> AppResult<()> 
     let _ = crate::settings::update_settings_with(&app, |s| {
         s.notes.dock_y_ratio = clamped;
     })?;
+    notes::refresh_native_deck_pill(&app);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn notes_deck_set_resting(app: AppHandle, resting: bool) -> AppResult<()> {
+    let app_bg = app.clone();
+    blocking(move || {
+        notes::set_deck_resting(&app_bg, resting);
+        Ok(())
+    })
+    .await
 }
 
 /// 导出便签：按格式弹目录选择器（markdown / text）或文件保存框（single / stickies）。

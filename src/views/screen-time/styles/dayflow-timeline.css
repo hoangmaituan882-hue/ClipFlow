@@ -1,0 +1,481 @@
+/* ── Dayflow 柔彩语义色变量（浅色/深色自适应，自动时间线 + 5 卡每周回顾共用） ── */
+.st-stage {
+  --st-df-flow-bg: #f6f0ff;
+  --st-df-flow-bd: #d5b4fc;
+  --st-df-flow-ink: #7c3aed;
+  --st-df-create-bg: #eafbf5;
+  --st-df-create-bd: #86e3c6;
+  --st-df-create-ink: #0f766e;
+  --st-df-browse-bg: #edf4ff;
+  --st-df-browse-bd: #9fc5fc;
+  --st-df-browse-ink: #2563eb;
+  --st-df-distract-bg: #fff1ed;
+  --st-df-distract-bd: #fbb49e;
+  --st-df-distract-ink: #d94b2b;
+  --st-df-heat-empty: #f3f2ef;
+}
+
+[data-theme='dark'] .st-stage {
+  --st-df-flow-bg: rgba(139, 92, 246, 0.14);
+  --st-df-flow-bd: rgba(167, 139, 250, 0.42);
+  --st-df-flow-ink: #c4b5fd;
+  --st-df-create-bg: rgba(16, 185, 129, 0.13);
+  --st-df-create-bd: rgba(52, 211, 153, 0.38);
+  --st-df-create-ink: #6ee7b7;
+  --st-df-browse-bg: rgba(59, 130, 246, 0.14);
+  --st-df-browse-bd: rgba(96, 165, 250, 0.4);
+  --st-df-browse-ink: #93c5fd;
+  --st-df-distract-bg: rgba(249, 115, 82, 0.15);
+  --st-df-distract-bd: rgba(251, 146, 116, 0.42);
+  --st-df-distract-ink: #fda48a;
+  --st-df-heat-empty: rgba(255, 255, 255, 0.055);
+}
+
+/* ── 自动时间线 Master-Detail 舞台（收敛为 Apple 中性分组面，消除异色桃黄背景） ── */
+.st-df-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1.48fr) minmax(300px, 0.96fr);
+  gap: 16px;
+  padding: 16px;
+  border-radius: 18px;
+  background: var(--st-card-subtle);
+  border: 0.5px solid var(--st-line);
+  box-shadow: var(--st-shadow-card);
+  align-items: start;
+}
+
+.st-df-left {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.st-df-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.st-df-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 0.5px solid rgba(0, 0, 0, 0.08);
+  background: rgba(255, 255, 255, 0.72);
+  font: 500 12px/1 var(--cn-font-sans);
+  color: var(--st-ink-2);
+  cursor: pointer;
+  transition: transform 120ms ease, background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+[data-theme='dark'] .st-df-pill {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.st-df-pill > em {
+  font-style: normal;
+  font-size: 10.5px;
+  opacity: 0.68;
+}
+
+.st-df-pill:hover {
+  background: var(--st-card);
+  color: var(--st-ink);
+}
+
+.st-df-pill.is-active {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  color: var(--st-ink);
+  font-weight: 600;
+}
+
+.st-df-pill.is-all.is-active {
+  background: var(--st-accent-soft);
+  border-color: color-mix(in srgb, var(--st-accent) 42%, transparent);
+  color: var(--st-accent);
+}
+
+.st-df-pill.is-core.is-active {
+  background: var(--st-flow-soft);
+  border-color: color-mix(in srgb, var(--st-flow) 42%, transparent);
+  color: var(--st-flow);
+}
+
+.st-df-pill.is-personal.is-active {
+  background: var(--st-create-soft);
+  border-color: color-mix(in srgb, var(--st-create) 42%, transparent);
+  color: var(--st-create);
+}
+
+.st-df-pill.is-distract.is-active {
+  background: var(--st-distract-soft);
+  border-color: color-mix(in srgb, var(--st-distract) 42%, transparent);
+  color: var(--st-distract);
+}
+
+.st-df-pill.is-idle.is-active {
+  background: var(--st-active);
+  border-color: var(--st-line-strong);
+  color: var(--st-ink);
+}
+
+.st-df-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.st-df-row {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+.st-df-axis {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding-top: 10px;
+  padding-right: 12px;
+}
+
+.st-df-axis__time {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--st-ink-3);
+  white-space: nowrap;
+}
+
+.st-df-axis__dot {
+  position: absolute;
+  right: 0;
+  top: 13px;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  transform: rotate(45deg);
+  background: var(--st-ink-2);
+  z-index: 2;
+}
+
+.st-df-axis__dot.is-core {
+  background: var(--st-flow);
+}
+
+.st-df-axis__dot.is-personal {
+  background: var(--st-create);
+}
+
+.st-df-axis__dot.is-distract {
+  background: var(--st-distract);
+}
+
+.st-df-axis__dot.is-idle {
+  background: var(--st-ink-3);
+}
+
+.st-df-axis__line {
+  position: absolute;
+  right: 2.5px;
+  top: 18px;
+  bottom: -14px;
+  width: 1px;
+  background: color-mix(in srgb, var(--st-ink-3) 30%, transparent);
+}
+
+.st-df-row:last-child .st-df-axis__line {
+  display: none;
+}
+
+.st-df-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 5px;
+  padding: 10px 13px;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 130ms ease, box-shadow 130ms ease, border-color 130ms ease;
+}
+
+.st-df-card.is-core {
+  background: color-mix(in srgb, var(--st-flow) 8%, var(--st-card));
+  border-color: color-mix(in srgb, var(--st-flow) 22%, var(--st-line));
+}
+
+.st-df-card.is-personal {
+  background: color-mix(in srgb, var(--st-create) 8%, var(--st-card));
+  border-color: color-mix(in srgb, var(--st-create) 22%, var(--st-line));
+}
+
+.st-df-card.is-distract {
+  background: color-mix(in srgb, var(--st-distract) 8%, var(--st-card));
+  border-color: color-mix(in srgb, var(--st-distract) 22%, var(--st-line));
+}
+
+.st-df-card.is-idle {
+  background: var(--st-card);
+  border-color: var(--st-line);
+}
+
+.st-df-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+}
+
+.st-df-card.is-selected {
+  border-color: var(--st-accent);
+  box-shadow: 0 0 0 2px var(--st-accent-soft), 0 6px 18px rgba(0, 0, 0, 0.08);
+}
+
+.st-df-card__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.st-df-card__ico {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.st-df-card__ico > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.st-df-card__title {
+  flex: 1;
+  font: 600 13px/1.3 var(--cn-font-sans);
+  color: var(--st-ink);
+}
+
+.st-df-card__dur {
+  font: 600 11.5px/1 var(--cn-font-sans);
+  color: var(--st-ink-2);
+  white-space: nowrap;
+}
+
+.st-df-card__sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 26px;
+  font-size: 11px;
+  color: var(--st-ink-3);
+}
+
+.st-df-card__ai-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--st-accent-soft);
+  color: var(--st-accent);
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+/* Dayflow 右侧悬浮详情检查卡 */
+.st-df-inspector {
+  position: sticky;
+  top: 0;
+  border-radius: 16px;
+  background: var(--st-card);
+  border: 0.5px solid var(--st-line-strong);
+  box-shadow: var(--st-shadow-float);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.st-df-insp__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.st-df-insp__title {
+  margin: 0;
+  font: 700 14.5px/1.3 var(--cn-font-sans);
+  color: var(--st-ink);
+}
+
+.st-df-insp__time {
+  font-size: 11.5px;
+  color: var(--st-ink-3);
+  margin-top: 2px;
+}
+
+.st-df-insp__media {
+  position: relative;
+  border-radius: 11px;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  background: #121317;
+  border: 0.5px solid var(--st-line);
+}
+
+.st-df-insp__media > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  cursor: zoom-in;
+}
+
+.st-df-insp__media.is-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: var(--st-card-subtle);
+  color: var(--st-ink-3);
+  font-size: 11.5px;
+  padding: 14px;
+  text-align: center;
+}
+
+.st-df-insp__empty-app {
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--st-ink-2);
+}
+
+.st-df-insp__media-bar {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.st-df-media-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(15, 16, 20, 0.78);
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.st-df-media-ts {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(15, 16, 20, 0.72);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 10.5px;
+}
+
+.st-df-insp__summary {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.st-df-insp__label {
+  font: 700 10.5px/1 var(--cn-font-sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--st-ink-3);
+}
+
+.st-df-insp__prose {
+  margin: 0;
+  font: 400 12.5px/1.62 var(--cn-font-sans);
+  color: var(--st-ink-2);
+}
+
+.st-df-insp__prose strong {
+  color: var(--st-ink);
+  font-weight: 700;
+}
+
+.st-df-insp__bullets {
+  margin: 2px 0 0;
+  padding-left: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--st-ink-2);
+}
+
+.st-df-meters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--st-line);
+}
+
+.st-df-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.st-df-meter__lbl {
+  font: 600 10px/1 var(--cn-font-sans);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--st-ink-3);
+}
+
+.st-df-meter__val {
+  font-size: 17px;
+  line-height: 1.1;
+  color: var(--st-ink);
+}
+
+.st-df-meter__track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--st-hover);
+  overflow: hidden;
+}
+
+.st-df-meter__track > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--st-accent);
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.st-df-meter.is-distract .st-df-meter__track > span {
+  background: var(--st-distract);
+}

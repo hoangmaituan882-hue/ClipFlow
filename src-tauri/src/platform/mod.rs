@@ -1482,3 +1482,112 @@ pub fn is_native_ghost_visible() -> bool {
         false
     }
 }
+
+// ───────────────────────── 原生边缘便签静息药丸（M3：零 WebView2 静息驻留） ─────────────────────────
+
+/// 原生边缘便签静息药丸上的单条色条（State 01）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeDeckPillDash {
+    pub rgb: (u8, u8, u8),
+    pub pinned: bool,
+    pub timer_progress: Option<f32>,
+    pub overdue: bool,
+}
+
+/// 原生边缘便签静息药丸的渲染与定位规格。
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeDeckPillSpec {
+    /// 0 = Right, 1 = Left, 2 = Bottom
+    pub edge: u8,
+    pub stack_style: bool,
+    pub dock_ratio: f64,
+    pub dashes: Vec<NativeDeckPillDash>,
+    pub work_area: PhysicalRect,
+    pub scale: f32,
+    pub capturable: bool,
+}
+
+/// 原生边缘便签静息药丸派发的交互事件。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeckPillEvent {
+    Hover { x: i32, y: i32 },
+    Click { x: i32, y: i32 },
+    RightClick,
+}
+
+/// 当前平台是否使用原生分层边缘便签静息药丸（Windows 启用，非 Windows 回退 WebView）。
+pub fn uses_native_deck_pill() -> bool {
+    cfg!(windows)
+}
+
+/// 在 UI 线程显示（或原位刷新）原生边缘便签静息药丸；成功返回原生 HWND `Some(u64)`。
+pub fn show_native_deck_pill(
+    spec: NativeDeckPillSpec,
+    on_event: std::sync::Arc<dyn Fn(DeckPillEvent) + Send + Sync>,
+) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        sys::native_deck_pill::show(spec, on_event)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (spec, on_event);
+        None
+    }
+}
+
+/// 更新已显示的原生边缘便签药丸（色条/样式/位置变化时零 WebView2 唤醒刷新）。
+pub fn update_native_deck_pill(spec: NativeDeckPillSpec) {
+    #[cfg(windows)]
+    {
+        sys::native_deck_pill::update(spec);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = spec;
+    }
+}
+
+/// 在原生边缘便签药丸上播放 400ms 收入脉动动效（零 WebView2 唤醒）。
+pub fn pulse_native_deck_pill(rgb: (u8, u8, u8)) {
+    #[cfg(windows)]
+    {
+        sys::native_deck_pill::pulse(rgb);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = rgb;
+    }
+}
+
+/// 隐藏原生边缘便签药丸并释放 DIB 像素内存。
+pub fn hide_native_deck_pill() {
+    #[cfg(windows)]
+    {
+        sys::native_deck_pill::hide();
+    }
+}
+
+/// 抓屏瞬间同步隐藏或恢复原生边缘便签药丸（规避 Win10 HDR 黑条）。
+pub fn set_native_deck_pill_hidden_for_capture(hidden: bool) {
+    #[cfg(windows)]
+    {
+        sys::native_deck_pill::set_hidden_for_capture(hidden);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hidden;
+    }
+}
+
+/// 原生边缘便签静息药丸当前是否可见（任意线程可读）。
+pub fn is_native_deck_pill_visible() -> bool {
+    #[cfg(windows)]
+    {
+        sys::native_deck_pill::is_visible()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}

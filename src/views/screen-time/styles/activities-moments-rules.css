@@ -1,0 +1,484 @@
+/* ── 活动明细 §5 / 动态双模 §4 / 规则未归类池 §7.2 增强样式 ── */
+.st-inline-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--st-card-subtle);
+  border: 0.5px solid var(--st-line-strong);
+  color: var(--st-ink-3);
+  font-size: 12px;
+  width: 220px;
+}
+
+.st-inline-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--st-ink);
+  font: 400 12px/1 var(--cn-font-sans);
+}
+
+.st-proj-comp {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--st-line);
+}
+
+.st-proj-comp__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.st-proj-comp__chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.st-proj-comp__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: var(--st-card-subtle);
+  border: 0.5px solid var(--st-line);
+  color: var(--st-ink);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.st-proj-comp__chip:hover {
+  background: var(--st-hover);
+  border-color: var(--st-line-strong);
+}
+
+.st-facets-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.st-facet-active-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: var(--st-accent-soft);
+  border: 0.5px solid color-mix(in srgb, var(--st-accent) 30%, transparent);
+}
+
+.st-facets-narrow-tabs {
+  display: none;
+}
+
+.st-facet-row {
+  cursor: pointer;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.st-facet-row:hover {
+  background: var(--st-hover);
+}
+
+.st-facet-row.is-active {
+  box-shadow: inset 0 0 0 1.5px var(--st-accent);
+  background: var(--st-accent-soft);
+}
+
+.st-facet-row__chevron {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--st-ink-3);
+  border-radius: 4px;
+}
+
+.st-facet-row__chevron:hover {
+  background: var(--st-active);
+  color: var(--st-ink);
+}
+
+.st-facet-row__menu {
+  opacity: 0.45;
+  transition: opacity 120ms ease;
+}
+
+.st-facet-row:hover .st-facet-row__menu,
+.st-facet-row.is-active .st-facet-row__menu {
+  opacity: 1;
+}
+
+.st-facet-subs {
+  margin-left: 24px;
+  padding: 4px 8px;
+  border-left: 1.5px solid var(--st-line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.st-facet-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--st-ink-3);
+}
+
+/* Portal 右键统一菜单（单层 .cn-glass-thick + 动态翻转原点 + 可打断 CSS transition） */
+.st-ctx-menu,
+.st-ctx-menu.cn-glass-thick {
+  position: fixed;
+  z-index: 1450;
+  min-width: 210px;
+  padding: 6px;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transform-origin: top left;
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 170ms var(--st-ease-out),
+    opacity 135ms ease-out;
+}
+
+.st-ctx-menu[data-state='entering'] {
+  opacity: 0;
+  transform: translate3d(0, -3px, 0) scale(0.96);
+}
+
+.st-ctx-menu[data-state='closing'] {
+  opacity: 0;
+  transform: translate3d(0, -2px, 0) scale(0.97);
+  transition:
+    transform 115ms ease-out,
+    opacity 105ms ease-out;
+  pointer-events: none;
+}
+
+.st-ctx-menu__title {
+  padding: 4px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--st-ink-3);
+}
+
+.st-ctx-menu__sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--st-line);
+}
+
+/* 垂直时间轴增强：日历列开关、联动高亮、选中速查底栏 */
+.st-vtl__canvas.is-no-cal .st-vtl__blocks-col {
+  right: 46px;
+}
+
+.st-vtl__block.is-dimmed {
+  opacity: 0.26;
+}
+
+.st-vtl__block.is-lit {
+  z-index: 4;
+  border-color: var(--vtl-accent);
+}
+
+.st-vtl__badge {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--st-hover);
+  color: var(--st-ink-2);
+  font-size: 9.5px;
+}
+
+.st-vtl__cal-card {
+  text-align: left;
+  cursor: pointer;
+}
+
+.st-vtl__cal-card.is-selected {
+  z-index: 6;
+  border-color: var(--cal-accent);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+}
+
+.st-vtl__inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--st-card-subtle);
+  border: 0.5px solid var(--st-line-strong);
+}
+
+/* §5.3 Drifty 4 分钟流图 + 右侧小时主块卡 */
+.st-stream4m {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.st-stream4m__ruler,
+.st-stream4m__row {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) 152px;
+  gap: 8px;
+  align-items: center;
+}
+
+.st-stream4m__ruler {
+  font-size: 10px;
+  color: var(--st-ink-3);
+}
+
+.st-stream4m__ticks {
+  display: flex;
+  justify-content: space-between;
+}
+
+.st-stream4m__hour {
+  font-size: 11px;
+  color: var(--st-ink-3);
+}
+
+.st-stream4m__cells {
+  display: grid;
+  grid-template-columns: repeat(15, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.st-stream4m__cell {
+  height: 18px;
+  border-radius: 4px;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+
+.st-stream4m__cell:hover {
+  transform: scaleY(1.16);
+}
+
+.st-stream4m__dom {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-size: 11px;
+  color: var(--st-ink);
+  cursor: pointer;
+  min-width: 0;
+}
+
+/* §4 动态页：Dayflow 细时间轨 + 离线卡 + ScreenMemo 3 列事件卡片流 */
+.st-moment-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.st-moment-rail__item {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  gap: 8px;
+  align-items: stretch;
+}
+
+.st-moment-rail__axis {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  padding-top: 12px;
+  position: relative;
+}
+
+.st-moment-rail__clock {
+  font-size: 10.5px;
+  color: var(--st-ink-3);
+  padding-right: 12px;
+}
+
+.st-moment-rail__dot {
+  position: absolute;
+  right: 0;
+  top: 14px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 2px solid var(--st-accent);
+}
+
+.st-moment-rail__line {
+  position: absolute;
+  right: 3.5px;
+  top: 24px;
+  bottom: -14px;
+  width: 1px;
+  background: var(--st-line);
+}
+
+.st-moment-rail__item:last-child .st-moment-rail__line {
+  display: none;
+}
+
+.st-moment-card {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--st-card);
+  box-shadow: var(--st-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.st-moment-card:hover {
+  background: var(--st-card-subtle);
+}
+
+.st-moment-card.is-idle {
+  background: transparent;
+  box-shadow: none;
+  border: 1px dashed var(--st-line-strong);
+}
+
+.st-moment-idle-card {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px dashed var(--st-line-strong);
+  background: var(--st-card-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.st-moment-call-quote {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #e67e22 12%, var(--st-card-subtle));
+  border: 0.5px solid color-mix(in srgb, #e67e22 30%, transparent);
+  font-size: 12px;
+  color: var(--st-ink);
+}
+
+.st-stream-card {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr) 210px;
+  gap: 14px;
+  padding: 14px 16px;
+  align-items: start;
+}
+
+.st-stream-card__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.st-stream-card__expand {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--st-card-subtle);
+  border: 0.5px solid var(--st-line);
+}
+
+.st-stream-card__frames {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 4px;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.st-stream-card__frames img {
+  width: 100%;
+  height: 100%;
+  min-height: 76px;
+  max-height: 108px;
+  object-fit: cover;
+  display: block;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+
+.st-stream-card__subframes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.st-stream-card__subframes img {
+  min-height: 36px;
+  max-height: 52px;
+}
+
+.st-stream-card__more {
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.52);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+/* §7.2 规则引擎 + 右侧未归类待处理池双栏 */
+.st-rules-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(270px, 0.85fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.st-pool-item {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--st-card-subtle);
+  border: 0.5px solid var(--st-line);
+}

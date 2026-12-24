@@ -1,0 +1,572 @@
+/* ClipFlow「屏幕时间」Apple macOS 27 HIG 样式表
+   严格遵守 UI_ENGINEERING_DESIGN.md 铁律：
+   - 仅在导航/工具栏/浮层使用毛玻璃，正文 Bento 卡片使用实底表面
+   - 禁止裸写 scrollbar-width / scrollbar-color（全站继承 base.css 悬浮药丸滚动条）
+   - 浅色采用 Drifty 莫兰迪低饱和高对比色盘，深色采用曜黑高对比色盘，满足 WCAG AA >= 4.5:1
+   - 使用 CSS Container Queries 实现 860px 半屏分屏至 4K 超宽屏全尺寸自适应 */
+
+.st-window,
+.st-stage,
+.st-sidebar,
+.st-modal-backdrop,
+.st-modal-dialog,
+.st-lightbox,
+.st-ctx-menu,
+.st-drifty__popover,
+.st-drifty__tooltip,
+.st-dy-prefs-pop,
+.st-minical,
+.st-range-pop {
+  /* Emil Design Eng 强力缓动与抽屉曲线 */
+  --st-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --st-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* Apple HIG Light 表面与语义体系（全局收敛至 ClipFlow 系统强调色 --cn-accent） */
+  --st-bg: #f5f5f7;
+  --st-card: #ffffff;
+  --st-card-subtle: #fafafc;
+  --st-chrome-glass: rgba(246, 246, 249, 0.78);
+  --st-sidebar-bg: rgba(240, 240, 245, 0.74);
+  --st-ink: #1d1d1f;
+  --st-ink-2: #515154;
+  --st-ink-3: #6e6e73;
+  --st-line: rgba(29, 29, 31, 0.085);
+  --st-line-strong: rgba(29, 29, 31, 0.16);
+  --st-hover: rgba(29, 29, 31, 0.05);
+  --st-active: rgba(29, 29, 31, 0.09);
+  --st-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 0.5px var(--st-line);
+  --st-shadow-float: 0 10px 30px rgba(0, 0, 0, 0.09), 0 0 0 0.5px var(--st-line-strong);
+
+  /* 全局统一苹果系统强调色（交互控件、选中态、焦点环、主按钮共用） */
+  --st-accent: var(--cn-accent);
+  --st-accent-hover: var(--cn-accent-hover);
+  --st-accent-soft: var(--cn-accent-subtle);
+  --st-dy-accent: var(--cn-accent);
+  --st-dy-accent-hover: var(--cn-accent-hover);
+  --st-dy-accent-soft: var(--cn-accent-subtle);
+
+  /* 分期数据可视化语义色（仅用于三环、心流条、图表分期，不与交互强调色混用） */
+  --st-flow: #5856d6;
+  --st-flow-soft: rgba(88, 86, 214, 0.13);
+  --st-create: #2f6fe4;
+  --st-create-soft: rgba(47, 111, 228, 0.13);
+  --st-browse: #348aa7;
+  --st-browse-soft: rgba(52, 138, 167, 0.14);
+  --st-distract: #d65a3f;
+  --st-distract-soft: rgba(214, 90, 63, 0.13);
+  --st-away: rgba(110, 110, 115, 0.24);
+  --st-good: #1f8a4c;
+  --st-good-soft: rgba(31, 138, 76, 0.13);
+
+  color: var(--st-ink);
+  font-family: var(--cn-font-sans);
+}
+
+[data-theme='dark'] .st-window,
+[data-theme='dark'] .st-stage,
+[data-theme='dark'] .st-sidebar,
+[data-theme='dark'] .st-modal-backdrop,
+[data-theme='dark'] .st-modal-dialog,
+[data-theme='dark'] .st-lightbox,
+[data-theme='dark'] .st-ctx-menu,
+[data-theme='dark'] .st-drifty__popover,
+[data-theme='dark'] .st-drifty__tooltip,
+[data-theme='dark'] .st-dy-prefs-pop,
+[data-theme='dark'] .st-minical,
+[data-theme='dark'] .st-range-pop {
+  --st-bg: #161618;
+  --st-card: #1f1f22;
+  --st-card-subtle: #252529;
+  --st-chrome-glass: rgba(30, 30, 34, 0.8);
+  --st-sidebar-bg: rgba(24, 24, 27, 0.82);
+  --st-ink: #f5f5f7;
+  --st-ink-2: #b4b4ba;
+  --st-ink-3: #8e8e93;
+  --st-line: rgba(255, 255, 255, 0.085);
+  --st-line-strong: rgba(255, 255, 255, 0.16);
+  --st-hover: rgba(255, 255, 255, 0.06);
+  --st-active: rgba(255, 255, 255, 0.11);
+  --st-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 0.5px var(--st-line);
+  --st-shadow-float: 0 14px 36px rgba(0, 0, 0, 0.45), 0 0 0 0.5px var(--st-line-strong);
+
+  --st-accent: var(--cn-accent);
+  --st-accent-hover: var(--cn-accent-hover);
+  --st-accent-soft: var(--cn-accent-subtle);
+  --st-dy-accent: var(--cn-accent);
+  --st-dy-accent-hover: var(--cn-accent-hover);
+  --st-dy-accent-soft: var(--cn-accent-subtle);
+
+  --st-flow: #8280ff;
+  --st-flow-soft: rgba(130, 128, 255, 0.18);
+  --st-create: #4fa3ff;
+  --st-create-soft: rgba(79, 163, 255, 0.18);
+  --st-browse: #56c2e6;
+  --st-browse-soft: rgba(86, 194, 230, 0.18);
+  --st-distract: #ff7a61;
+  --st-distract-soft: rgba(255, 122, 97, 0.18);
+  --st-away: rgba(142, 142, 147, 0.28);
+  --st-good: #34c759;
+  --st-good-soft: rgba(52, 199, 89, 0.18);
+}
+
+[data-glass='off'] .st-window,
+[data-glass='off'] .st-stage,
+[data-glass='off'] .st-sidebar {
+  --st-chrome-glass: var(--st-card);
+  --st-sidebar-bg: var(--cn-bg-grouped, #ececef);
+}
+
+[data-glass='off'][data-theme='dark'] .st-sidebar {
+  --st-sidebar-bg: #202023;
+}
+
+@media (prefers-contrast: more) {
+  .st-window,
+  .st-stage,
+  .st-sidebar,
+  .st-modal-backdrop {
+    --st-line: rgba(29, 29, 31, 0.26);
+    --st-line-strong: rgba(29, 29, 31, 0.42);
+  }
+  [data-theme='dark'] .st-window,
+  [data-theme='dark'] .st-stage,
+  [data-theme='dark'] .st-sidebar,
+  [data-theme='dark'] .st-modal-backdrop {
+    --st-line: rgba(255, 255, 255, 0.26);
+    --st-line-strong: rgba(255, 255, 255, 0.44);
+  }
+}
+
+/* ── 主窗口内嵌侧栏变形适配（与 NotesFrostedSidebar 同脉） ── */
+.sidebar.sidebar--screen-time {
+  width: 234px;
+  padding: 0;
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.content--screen-time {
+  background: var(--st-bg, #f5f5f7) !important;
+}
+
+[data-theme='dark'] .content--screen-time {
+  background: #161618 !important;
+}
+
+/* ── 独立工作台窗口壳（与主窗口 MainView 保持一致的 Mica 侧栏透出、分隔线与顶栏结构） ── */
+html[data-view='screen-time'][data-glass='off'] #root {
+  background: var(--cn-bg-window);
+}
+
+.st-window {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  background: transparent;
+  overflow: hidden;
+}
+
+.st-window__aside {
+  width: 234px;
+  flex: none;
+  height: 100%;
+  box-shadow: inset -0.5px 0 0 var(--cn-separator);
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+
+[data-glass='off'] .st-window__aside {
+  background: var(--cn-bg-grouped);
+}
+
+[data-glass='off'][data-theme='dark'] .st-window__aside {
+  background: #232325;
+}
+
+[data-glass='on'] .st-window__aside {
+  background: var(--cn-mica-sidebar);
+}
+
+.st-window__aside.is-collapsed {
+  width: 0;
+  box-shadow: none;
+}
+
+.st-window__main {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--st-bg);
+  overflow: hidden;
+}
+
+/* ── 毛玻璃左侧栏 ── */
+.st-sidebar {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--st-sidebar-bg);
+  padding: 10px 10px 12px;
+  gap: 10px;
+  user-select: none;
+}
+
+[data-glass='on'] .st-sidebar {
+  backdrop-filter: saturate(180%) blur(24px);
+}
+
+.st-sidebar__top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}
+
+[data-platform='mac'] .st-window .st-sidebar__top {
+  padding-left: 72px;
+}
+
+.st-sidebar__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 2px;
+  min-width: 0;
+}
+
+.st-sidebar__logo {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: radial-gradient(circle at 30% 15%, #2a2d36, #0c0d10);
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.32),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+}
+
+[data-platform='mac'] .st-sidebar__logo {
+  display: none;
+}
+
+.st-sidebar__title {
+  font: 600 13.5px/1 var(--cn-font-sans);
+  letter-spacing: 0.01em;
+  color: var(--st-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.st-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font: 500 12.5px/1 var(--cn-font-sans);
+  color: var(--st-ink-2);
+  background: transparent;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, transform 150ms var(--st-ease-out);
+}
+
+.st-back-btn:hover {
+  background: var(--st-hover);
+  color: var(--st-ink);
+}
+
+.st-back-btn:active {
+  transform: scale(0.97);
+}
+
+.st-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--st-ink-2);
+  flex: none;
+  transition: background-color 120ms ease, color 120ms ease, transform 150ms var(--st-ease-out);
+}
+
+.st-icon-btn:hover {
+  background: var(--st-hover);
+  color: var(--st-ink);
+}
+
+.st-icon-btn:active {
+  transform: scale(0.96);
+}
+
+.st-icon-btn[data-active='true'] {
+  background: var(--st-accent-soft);
+  color: var(--st-accent);
+}
+
+/* Trace 风格常驻 TODAY 分期占比条 */
+.st-today-bar-card {
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: var(--st-card);
+  box-shadow: var(--st-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.st-today-bar__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.st-today-bar__label {
+  font: 600 10.5px/1 var(--cn-font-sans);
+  letter-spacing: 0.06em;
+  color: var(--st-ink-3);
+  text-transform: uppercase;
+}
+
+.st-today-bar__total {
+  font: 600 13px/1 var(--cn-font-sans);
+  color: var(--st-ink);
+}
+
+.st-today-bar__track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--st-hover);
+  overflow: hidden;
+  display: flex;
+  gap: 1px;
+}
+
+.st-today-bar__seg {
+  height: 100%;
+  transition: width 220ms var(--st-ease-out);
+}
+
+.st-today-bar__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 500 11px/1.2 var(--cn-font-sans);
+  color: var(--st-ink-3);
+}
+
+/* 侧栏主导航列表 */
+.st-sidebar__nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.st-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 31px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font: 500 13px/1 var(--cn-font-sans);
+  color: var(--st-ink-2);
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, transform 150ms var(--st-ease-out);
+}
+
+.st-nav-item:hover {
+  background: var(--st-hover);
+  color: var(--st-ink);
+}
+
+.st-nav-item:active {
+  transform: scale(0.98);
+}
+
+.st-nav-item[data-active='true'] {
+  background: var(--st-active);
+  color: var(--st-ink);
+  font-weight: 600;
+}
+
+.st-nav-item[data-active='true'] svg {
+  color: var(--st-accent);
+}
+
+.st-nav-badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font: 600 10.5px/1.4 var(--cn-font-sans);
+  background: var(--st-distract-soft);
+  color: var(--st-distract);
+}
+
+/* Chronoid 风格可折叠项目树 */
+.st-sidebar__projects {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+}
+
+.st-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 2px;
+  font: 600 11px/1.3 var(--cn-font-sans);
+  letter-spacing: 0.04em;
+  color: var(--st-ink-3);
+}
+
+.st-project-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font: 500 12.5px/1 var(--cn-font-sans);
+  color: var(--st-ink-2);
+  transition: background-color 110ms ease, color 110ms ease, transform 150ms var(--st-ease-out);
+}
+
+.st-project-row:hover {
+  background: var(--st-hover);
+  color: var(--st-ink);
+}
+
+.st-project-row:active {
+  transform: scale(0.98);
+}
+
+.st-project-row[data-active='true'] {
+  background: var(--st-accent-soft);
+  color: var(--st-ink);
+}
+
+.st-project-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.st-project-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.st-project-dur {
+  font: 500 11.5px/1 var(--cn-font-sans);
+  color: var(--st-ink-3);
+  flex: none;
+}
+
+/* 底部环境录制坞 */
+.st-dock {
+  margin-top: auto;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: var(--st-card);
+  box-shadow: var(--st-shadow-card);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.st-dock__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--st-good);
+  flex: none;
+  box-shadow: 0 0 0 3px var(--st-good-soft);
+}
+
+.st-dock__dot.is-paused {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18);
+}
+
+.st-dock__info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.st-dock__status {
+  font: 600 11.5px/1.2 var(--cn-font-sans);
+  color: var(--st-ink);
+}
+
+.st-dock__app {
+  font: 400 11px/1.2 var(--cn-font-sans);
+  color: var(--st-ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── ScreenMemo 适配「存储」页样式（.st-sg-*，兼容 ClipFlow Apple HIG 深浅色） ── */
+.st-sidebar__data {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0 4px;
+  border-top: 0.5px solid var(--st-line);
+}
+
+.st-nav-size {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--st-ink-3);
+  white-space: nowrap;
+}
+
+.st-nav-item[data-active='true'] .st-nav-size {
+  color: var(--st-ink-2);
+}
+
+.st-spin {
+  animation: st-spin 900ms linear infinite;
+}
+
+@keyframes st-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes st-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}

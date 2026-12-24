@@ -3,6 +3,9 @@
 // - 专注每日编辑风手记时间线 + 日程/重点胶囊 + LUCI 24 刻度活动条 + 右侧 Markdown 阅读/编辑抽屉
 //   （项目档案已在侧栏项目与活动明细管理，隐私脱敏已统一归入主设置 → 屏幕时间）
 
+import '../styles/life-base.css';
+import '../styles/life-extra.css';
+
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUpRight,

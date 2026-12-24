@@ -1,5 +1,7 @@
 // 搜画面（FTS5 + 宽松 OR + 符号兜底秒搜）+ ✦ 问记忆（跨历史视觉召回流）。
 
+import '../styles/ai-recall.css';
+
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Bot,

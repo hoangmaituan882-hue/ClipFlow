@@ -1972,32 +1972,27 @@ body.is-shelf-dragging * {
   transition-behavior: allow-discrete;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .ns-folder-menu {
-    transform: translate3d(0, -4px, 0) scale(0.97, 0.94);
-  }
-}
-
 .ns-folder-menu:popover-open {
   display: flex;
   opacity: 1;
   pointer-events: auto;
   transition-duration: 180ms;
   transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+
+  @starting-style {
+    opacity: 0;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .ns-folder-menu {
+    transform: translate3d(0, -4px, 0) scale(0.97, 0.94);
+  }
+
   .ns-folder-menu:popover-open {
     transform: translate3d(0, 0, 0) scale(1);
-  }
-}
 
-@starting-style {
-  .ns-folder-menu:popover-open {
-    opacity: 0;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .ns-folder-menu:popover-open {
+    @starting-style {
       transform: translate3d(0, -4px, 0) scale(0.97, 0.94);
     }
   }

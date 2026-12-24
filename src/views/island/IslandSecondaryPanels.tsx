@@ -1,5 +1,7 @@
 // 灵动岛展开态轻量统计面板（年度进度 / 今日输入，按需懒加载）。
 
+import './styles/panel-secondary.css';
+
 import { motion } from 'framer-motion';
 import { Keyboard } from 'lucide-react';
 import { useMemo, useState } from 'react';

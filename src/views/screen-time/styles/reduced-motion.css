@@ -1,0 +1,138 @@
+/* ── Reduced Motion 双轨守护：归零位移与弹性，保留轻柔的 opacity / 底色状态过渡 ── */
+@media (prefers-reduced-motion: reduce) {
+  .st-sidebar,
+  .st-window__aside,
+  .sidebar.sidebar--screen-time,
+  .st-today-bar__seg,
+  .st-bar-fill,
+  .st-mini-meter > span,
+  .st-drifty__popover,
+  .st-drifty__tooltip,
+  .st-ctx-menu,
+  .st-dy-drawer,
+  .st-lightbox,
+  .st-modal--fluid,
+  .st-modal-backdrop--fluid,
+  .st-cal-cell,
+  .st-heat-cell,
+  .st-app-card,
+  .st-apps-row,
+  .st-apps-row__chev,
+  .st-apps-view-btn,
+  .st-life-row,
+  .st-life-proj-card,
+  .st-lb-thumb,
+  .st-ai-moment-card,
+  .st-df-card,
+  .st-df-pill,
+  .st-df-meter__track > span,
+  .st-df-heat-cell,
+  .st-df-tm-cell,
+  .st-frame-tile,
+  .st-frame-star,
+  .st-vtl__cal-hint,
+  .st-color-dot,
+  .st-vtl__block,
+  .st-drifty__block,
+  .st-drifty__card,
+  .st-dy-strip__seg,
+  .st-dy-card,
+  .st-dy-progress__fill,
+  .st-dy-caret,
+  .st-ai-starter,
+  .st-fav-card,
+  .st-fav-card__btn,
+  .st-minical__day,
+  .st-skel-card,
+  .st-flow-stage__stat,
+  .st-range-pill {
+    transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease, border-color 120ms ease !important;
+    animation: none !important;
+  }
+
+  .st-dy-drawer[data-state='entering'],
+  .st-dy-drawer[data-state='closing'],
+  .st-drifty__popover[data-state='entering'],
+  .st-drifty__popover[data-state='closing'],
+  .st-ctx-menu[data-state='entering'],
+  .st-ctx-menu[data-state='closing'],
+  .st-modal--fluid[data-state='entering'],
+  .st-modal--fluid[data-state='closing'],
+  .st-lightbox[data-state='entering'],
+  .st-lightbox[data-state='closing'] {
+    transform: none !important;
+  }
+}
+
+[data-reduced-motion='true'] .st-sidebar,
+[data-reduced-motion='true'] .st-window__aside,
+[data-reduced-motion='true'] .sidebar.sidebar--screen-time,
+[data-reduced-motion='true'] .st-today-bar__seg,
+[data-reduced-motion='true'] .st-bar-fill,
+[data-reduced-motion='true'] .st-mini-meter > span,
+[data-reduced-motion='true'] .st-drifty__popover,
+[data-reduced-motion='true'] .st-drifty__tooltip,
+[data-reduced-motion='true'] .st-ctx-menu,
+[data-reduced-motion='true'] .st-dy-drawer,
+[data-reduced-motion='true'] .st-lightbox,
+[data-reduced-motion='true'] .st-modal--fluid,
+[data-reduced-motion='true'] .st-modal-backdrop--fluid,
+[data-reduced-motion='true'] .st-cal-cell,
+[data-reduced-motion='true'] .st-heat-cell,
+[data-reduced-motion='true'] .st-app-card,
+[data-reduced-motion='true'] .st-apps-row,
+[data-reduced-motion='true'] .st-apps-row__chev,
+[data-reduced-motion='true'] .st-apps-view-btn,
+[data-reduced-motion='true'] .st-life-row,
+[data-reduced-motion='true'] .st-life-proj-card,
+[data-reduced-motion='true'] .st-lb-thumb,
+[data-reduced-motion='true'] .st-ai-moment-card,
+[data-reduced-motion='true'] .st-df-card,
+[data-reduced-motion='true'] .st-df-pill,
+[data-reduced-motion='true'] .st-df-meter__track > span,
+[data-reduced-motion='true'] .st-df-heat-cell,
+[data-reduced-motion='true'] .st-df-tm-cell,
+[data-reduced-motion='true'] .st-frame-tile,
+[data-reduced-motion='true'] .st-frame-star,
+[data-reduced-motion='true'] .st-vtl__cal-hint,
+[data-reduced-motion='true'] .st-color-dot,
+[data-reduced-motion='true'] .st-vtl__block,
+[data-reduced-motion='true'] .st-drifty__block,
+[data-reduced-motion='true'] .st-drifty__card,
+[data-reduced-motion='true'] .st-dy-strip__seg,
+[data-reduced-motion='true'] .st-dy-card,
+[data-reduced-motion='true'] .st-dy-progress__fill,
+[data-reduced-motion='true'] .st-dy-caret,
+[data-reduced-motion='true'] .st-ai-starter,
+[data-reduced-motion='true'] .st-fav-card,
+[data-reduced-motion='true'] .st-fav-card__btn,
+[data-reduced-motion='true'] .st-minical__day,
+[data-reduced-motion='true'] .st-skel-card,
+[data-reduced-motion='true'] .st-flow-stage__stat,
+[data-reduced-motion='true'] .st-range-pill {
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease, border-color 120ms ease !important;
+  animation: none !important;
+}
+
+[data-reduced-motion='true'] .st-dy-drawer[data-state='entering'],
+[data-reduced-motion='true'] .st-dy-drawer[data-state='closing'],
+[data-reduced-motion='true'] .st-drifty__popover[data-state='entering'],
+[data-reduced-motion='true'] .st-drifty__popover[data-state='closing'],
+[data-reduced-motion='true'] .st-ctx-menu[data-state='entering'],
+[data-reduced-motion='true'] .st-ctx-menu[data-state='closing'],
+[data-reduced-motion='true'] .st-modal--fluid[data-state='entering'],
+[data-reduced-motion='true'] .st-modal--fluid[data-state='closing'],
+[data-reduced-motion='true'] .st-lightbox[data-state='entering'],
+[data-reduced-motion='true'] .st-lightbox[data-state='closing'] {
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-spin {
+    animation: none;
+  }
+}
+
+[data-reduced-motion='true'] .st-spin {
+  animation: none;
+}

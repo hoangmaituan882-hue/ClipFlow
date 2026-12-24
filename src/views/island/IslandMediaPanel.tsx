@@ -1,6 +1,8 @@
 // 灵动岛展开态媒体播放卡片（按需懒加载，收起态/微卡不解析此模块）。
 // 封面、歌名/歌手、实时音频声波、可拖拽进度条、播控与同页展宽实时歌词栏。
 
+import './styles/panel-media.css';
+
 import { AnimatePresence, motion } from 'framer-motion';
 import { Layers, MonitorSpeaker, Volume1, Volume2, VolumeX } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';

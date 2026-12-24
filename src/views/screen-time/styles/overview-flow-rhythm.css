@@ -1,0 +1,482 @@
+/* ── 参考图 1：Apple Health「心流分期」阶梯圆角胶囊主卡 ── */
+.st-flow-stage-card {
+  padding: 18px 20px 16px;
+  gap: 10px;
+}
+
+.st-flow-stage__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.st-flow-stage__title {
+  margin: 0;
+  font: 600 14.5px/1.2 var(--cn-font-sans);
+  color: var(--st-ink);
+  letter-spacing: -0.015em;
+}
+
+.st-flow-stage__head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.st-stage-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font: 500 11px/1 var(--cn-font-sans);
+  color: var(--st-ink);
+  background: var(--st-hover);
+  border: 0.5px solid var(--st-line-strong);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.st-stage-filter-chip:hover {
+  background: var(--st-active);
+}
+
+.st-flow-stage__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.st-range-trigger-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.st-range-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font: 500 12px/1 var(--cn-font-sans);
+  color: var(--st-ink-2);
+  background: var(--st-hover);
+  border: 0.5px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 150ms var(--st-ease-out);
+}
+
+.st-range-pill:hover {
+  background: var(--st-active);
+  color: var(--st-ink);
+}
+
+.st-range-pill:active {
+  transform: scale(0.97);
+}
+
+.st-range-pill.is-scoped {
+  background: var(--st-accent-soft);
+  color: var(--st-accent);
+  border-color: color-mix(in srgb, var(--st-accent) 32%, transparent);
+  font-weight: 600;
+}
+
+/* 单层液态玻璃显示范围与选项 Popover */
+.st-range-pop {
+  width: 248px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.st-range-pop__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 600 12px/1.2 var(--cn-font-sans);
+  color: var(--st-ink-2);
+}
+
+.st-range-pop__reset {
+  font: 600 11.5px/1 var(--cn-font-sans);
+  color: var(--st-accent);
+  cursor: pointer;
+}
+
+.st-range-pop__reset:hover {
+  text-decoration: underline;
+}
+
+.st-range-pop__presets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.st-range-pop__preset {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font: 500 12px/1 var(--cn-font-sans);
+  color: var(--st-ink-2);
+  background: var(--st-hover);
+  cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, transform 150ms var(--st-ease-out);
+}
+
+.st-range-pop__preset:hover {
+  background: var(--st-active);
+  color: var(--st-ink);
+}
+
+.st-range-pop__preset:active {
+  transform: scale(0.97);
+}
+
+.st-range-pop__preset.is-active {
+  background: var(--st-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.st-range-pop__custom {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.st-range-pop__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: 500 11px/1.2 var(--cn-font-sans);
+  color: var(--st-ink-3);
+}
+
+.st-range-pop__sep {
+  height: 0.5px;
+  background: var(--st-line);
+}
+
+.st-range-pop__switches {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.st-range-pop__swrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font: 500 12px/1.2 var(--cn-font-sans);
+  color: var(--st-ink);
+}
+
+/* Apple Charts Scrub-to-Replace 实时抬头 */
+.st-flow-stage__readout {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  font: 500 12.5px/1.3 var(--cn-font-sans);
+  color: var(--st-ink);
+}
+
+.st-flow-stage__readout-tag {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--st-accent-soft);
+  color: var(--st-accent);
+  font: 600 11px/1.2 var(--cn-font-sans);
+}
+
+.st-flow-stage__ylabel.is-clickable {
+  cursor: pointer;
+  transition: fill 120ms ease;
+}
+
+.st-flow-stage__ylabel.is-clickable:hover {
+  fill: var(--st-ink);
+}
+
+.st-flow-stage__brush {
+  fill: color-mix(in srgb, var(--st-accent) 16%, transparent);
+  stroke: color-mix(in srgb, var(--st-accent) 68%, transparent);
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.st-flow-stage__plot {
+  position: relative;
+  width: 100%;
+  user-select: none;
+}
+
+.st-flow-stage__svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.st-flow-stage__ylabel {
+  font: 500 11px/1 var(--cn-font-sans);
+  fill: var(--st-ink-2);
+}
+
+.st-flow-stage__ylabel.is-muted {
+  font-size: 10px;
+  fill: var(--st-ink-3);
+}
+
+.st-flow-stage__xlabel {
+  font: 500 10.5px/1 var(--cn-font-sans);
+  fill: var(--st-ink-3);
+}
+
+.st-flow-stage__hline {
+  stroke: var(--st-line);
+  stroke-width: 1;
+}
+
+.st-flow-stage__hline.is-faint {
+  stroke: var(--st-line);
+  opacity: 0.65;
+}
+
+.st-flow-stage__vline {
+  stroke: var(--st-line);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.st-flow-stage__connector {
+  stroke: var(--st-line-strong);
+  stroke-width: 1.1;
+}
+
+.st-flow-stage__pill {
+  transition: opacity 140ms ease;
+}
+
+.st-flow-stage__cursor {
+  stroke: var(--st-ink);
+  stroke-opacity: 0.48;
+  stroke-width: 1.25;
+  pointer-events: none;
+}
+
+.st-scrub-thumb {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  z-index: 25;
+  width: 196px;
+  border-radius: 12px;
+  padding: 5px;
+  background: var(--st-card);
+  box-shadow: var(--st-shadow-float);
+  border: 0.5px solid var(--st-line-strong);
+  pointer-events: none;
+}
+
+.st-scrub-thumb img {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border-radius: 8px;
+  display: block;
+  background: var(--st-hover);
+}
+
+.st-scrub-thumb__meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 3px 1px;
+  font-size: 10.5px;
+  color: var(--st-ink-2);
+}
+
+.st-flow-stage__footer {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding-top: 12px;
+  border-top: 0.5px solid var(--st-line);
+}
+
+.st-flow-stage__stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: transparent;
+  border: 0.5px solid transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, opacity 140ms ease;
+}
+
+.st-flow-stage__stat:hover {
+  background: var(--st-hover);
+}
+
+.st-flow-stage__stat.is-active {
+  background: var(--st-accent-soft);
+  border-color: color-mix(in srgb, var(--st-accent) 34%, transparent);
+}
+
+.st-flow-stage__stat.is-dim {
+  opacity: 0.42;
+}
+
+.st-flow-stage__stat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 600 12.5px/1.2 var(--cn-font-sans);
+  white-space: nowrap;
+}
+
+.st-flow-stage__stat-val {
+  font: 700 clamp(15px, 1.8cqi, 19px)/1.15 var(--cn-font-sans);
+  letter-spacing: -0.02em;
+  color: var(--st-ink);
+  white-space: nowrap;
+}
+
+/* ── 迷你指标条 & 分心诱因占比行 ── */
+.st-mini-meter {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--st-hover);
+  overflow: hidden;
+}
+
+.st-mini-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 220ms var(--st-ease-out);
+}
+
+.st-drift-row--bar {
+  position: relative;
+  overflow: hidden;
+}
+
+.st-drift-row__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--st-distract-soft);
+  border-radius: 9px;
+  pointer-events: none;
+  opacity: 0.72;
+}
+
+/* ── 24 小时双模活动节律可视化 ── */
+.st-rhythm-readout {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 22px;
+  font-size: 11.5px;
+  color: var(--st-ink-2);
+  flex-wrap: wrap;
+}
+
+.st-rhythm-stage {
+  position: relative;
+  height: 124px;
+  padding-top: 6px;
+}
+
+.st-rhythm-avg {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed var(--st-line-strong);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.st-rhythm-avg > span {
+  position: absolute;
+  right: 0;
+  top: -14px;
+  font: 600 9.5px/1 var(--cn-font-sans);
+  color: var(--st-ink-3);
+  background: var(--st-card);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.st-rhythm-bars {
+  height: 100%;
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 3px;
+  align-items: end;
+}
+
+.st-rhythm-col {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: stretch;
+  border-radius: 4px;
+  padding: 0 0.5px;
+  transition: background-color 120ms ease;
+}
+
+.st-rhythm-col.is-hover {
+  background: var(--st-hover);
+}
+
+.st-rhythm-stack {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 1px;
+}
+
+.st-rhythm-seg {
+  width: 100%;
+  border-radius: 2.5px;
+  min-height: 2px;
+}
+
+.st-rhythm-swbar {
+  width: 100%;
+  border-radius: 3px 3px 1.5px 1.5px;
+  min-height: 3px;
+  transition: opacity 140ms ease;
+}
+
+.st-rhythm-empty-tick {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--st-hover);
+}

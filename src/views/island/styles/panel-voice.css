@@ -1,0 +1,125 @@
+/* ── 10. 岛内一键语音速记胶囊（包 C） ── */
+.isl-vbar {
+  height: 100%;
+  padding: 0 12px 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  box-sizing: border-box;
+}
+
+.isl-vbar__lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.isl-vbar__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff453a;
+  box-shadow: 0 0 8px rgba(255, 69, 58, 0.8);
+}
+
+.isl-vbar__dot.is-paused {
+  background: rgba(255, 255, 255, 0.45);
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .isl-vbar__dot:not(.is-paused) {
+    animation: isl-rec-pulse 1.3s ease-in-out infinite;
+  }
+}
+
+.isl-vbar__time {
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  min-width: 34px;
+}
+
+.isl-vbar__wave {
+  flex: 1;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2.5px;
+  min-width: 0;
+}
+
+.isl-vbar__wave i {
+  flex: 1;
+  min-height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ff6961, #ff375f);
+  transition: height 75ms linear, opacity 180ms ease;
+}
+
+.isl-vbar__wave.is-paused i {
+  background: rgba(255, 255, 255, 0.34);
+}
+
+.isl-vbar__acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.isl-vbar__btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 150ms cubic-bezier(0.2, 1.45, 0.35, 1);
+}
+
+.isl-vbar__btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.isl-vbar__btn:active {
+  transform: scale(0.9);
+}
+
+.isl-vbar__btn.is-commit {
+  background: rgba(48, 209, 88, 0.28);
+  color: #86efac;
+}
+
+.isl-vbar__btn.is-commit:hover {
+  background: rgba(48, 209, 88, 0.44);
+  color: #fff;
+}
+
+.isl-vbar__saving,
+.isl-vbar__err {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.isl-vbar__err span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #ff6961;
+}

@@ -2,6 +2,8 @@
 // 一眼看清两张 176×102 精致圆角小卡（本周日程 · 专注统计 · 今日输入 · 系统监控 · 年度倒数），
 // 每张卡可独立点击右上角轻箭头切换种类，带 Nusa 错峰弹性换卡动效，减少滚轮翻页次数。
 
+import './styles/panel-bento.css';
+
 import { AnimatePresence, motion } from 'framer-motion';
 import { Keyboard, Play, RefreshCw, Timer } from 'lucide-react';
 import { useMemo, useState } from 'react';

@@ -1,0 +1,592 @@
+/* ── 周视图：Dayflow 5 卡每周回顾 ── */
+.st-week-top {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 14px;
+}
+
+.st-week-bottom {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 14px;
+}
+
+.st-week-left-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.st-heatmap-grid {
+  display: grid;
+  grid-template-columns: 36px repeat(24, minmax(0, 1fr));
+  gap: 3px;
+  align-items: center;
+}
+
+.st-heat-day {
+  font: 600 10.5px/1 var(--cn-font-sans);
+  color: var(--st-ink-3);
+}
+
+.st-heat-cell {
+  aspect-ratio: 1 / 1;
+  min-height: 12px;
+  border-radius: 3px;
+  background: var(--st-hover);
+  transition: transform 140ms var(--st-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-heat-cell:hover {
+    transform: scale(1.22);
+    z-index: 2;
+  }
+}
+
+.st-week-dist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.st-week-dist-row {
+  display: grid;
+  grid-template-columns: 44px 1fr 56px;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.st-week-dist-row:hover {
+  background: var(--st-hover);
+}
+
+.st-week-dist-row--rich {
+  grid-template-columns: 64px 1fr 82px 48px;
+}
+
+/* 周度 7 日堆叠柱趋势 + 黄金心流窗 + 应用环比 */
+.st-week-trend-stage {
+  position: relative;
+  height: 158px;
+  padding-top: 8px;
+}
+
+.st-week-trend-cols {
+  height: 100%;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+.st-week-trend-col {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px 2px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.st-week-trend-col.is-hover,
+.st-week-trend-col:hover {
+  background: var(--st-hover);
+}
+
+.st-week-trend-barwrap {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.st-week-trend-stack {
+  width: min(26px, 76%);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 1.5px;
+}
+
+.st-week-trend-stack > span {
+  width: 100%;
+  border-radius: 4px;
+  min-height: 2px;
+}
+
+.st-week-trend-day {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: 600 10.5px/1 var(--cn-font-sans);
+  color: var(--st-ink-3);
+  white-space: nowrap;
+}
+
+.st-goal-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--st-good);
+  display: inline-block;
+}
+
+.st-week-app-wow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 5px;
+  border-radius: 7px;
+  font: 500 12px/1.2 var(--cn-font-sans);
+  color: var(--st-ink);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.st-week-app-wow:hover {
+  background: var(--st-hover);
+}
+
+.st-bipolar-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 10.5px/1 var(--cn-font-sans);
+  color: var(--st-ink-3);
+}
+
+.st-bipolar-bar {
+  width: 68px;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--st-flow), var(--st-hover), var(--st-distract));
+}
+
+.st-heatmap-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.st-rhythm-col.is-golden {
+  background: var(--st-flow-soft);
+}
+
+.st-week-dist-bar {
+  height: 14px;
+  border-radius: 999px;
+  background: var(--st-hover);
+  overflow: hidden;
+  display: flex;
+  gap: 1px;
+}
+
+/* Dayflow 分类嵌套 Treemap */
+.st-treemap {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.st-treemap-group {
+  border-radius: 12px;
+  padding: 10px;
+  border: 1px solid var(--st-line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.st-treemap-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.st-treemap-tile {
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: var(--st-card);
+  box-shadow: var(--st-shadow-card);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 150ms var(--st-ease-out), box-shadow 150ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-treemap-tile:hover {
+    transform: translateY(-1px);
+    box-shadow: var(--st-shadow-float);
+  }
+}
+
+.st-treemap-tile:active {
+  transform: scale(0.985);
+}
+
+.st-treemap-tile.is-lead {
+  grid-column: span 2;
+  padding: 10px 12px;
+}
+
+/* ── 月视图：三环 / 热力日历 + 右侧选中日速览复合栏 ── */
+.st-month-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.st-month-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(260px, 0.85fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.st-month-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.st-month-legend,
+.st-month-heat-scale {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 10.5px/1 var(--cn-font-sans);
+  color: var(--st-ink-3);
+}
+
+.st-month-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.st-month-legend i,
+.st-month-heat-scale i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2.5px;
+  display: inline-block;
+}
+
+.st-month-legend i {
+  border-radius: 50%;
+}
+
+.st-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.st-cal-wd {
+  text-align: center;
+  font: 600 11.5px/1.4 var(--cn-font-sans);
+  color: var(--st-ink-3);
+  padding-bottom: 4px;
+}
+
+.st-cal-cell {
+  min-height: 86px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: var(--st-card-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--st-line);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 150ms var(--st-ease-out), box-shadow 150ms ease, background-color 140ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-cal-cell:hover {
+    background: var(--st-card);
+    box-shadow: var(--st-shadow-card);
+    transform: translateY(-1px);
+  }
+}
+
+.st-cal-cell:active {
+  transform: scale(0.98);
+}
+
+.st-cal-cell.is-today {
+  box-shadow: inset 0 0 0 1.5px var(--st-accent);
+}
+
+.st-cal-cell.is-selected {
+  background: var(--st-card);
+  box-shadow: inset 0 0 0 1.5px var(--st-accent), var(--st-shadow-card);
+}
+
+.st-cal-cell__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 600 12px/1 var(--cn-font-sans);
+}
+
+/* ── 应用墙 & 活动明细 & 规则子页 ── */
+.st-apps-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.st-app-card {
+  transition: transform 150ms var(--st-ease-out), box-shadow 160ms ease, background-color 140ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-app-card:hover {
+    background: var(--st-card) !important;
+    box-shadow: var(--st-shadow-float);
+    transform: translateY(-1px);
+  }
+}
+
+.st-app-card:active {
+  transform: scale(0.985);
+}
+
+.st-sparkline {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 26px;
+}
+
+.st-spark-bar {
+  flex: 1;
+  border-radius: 2px;
+  min-height: 2px;
+  background: var(--st-flow-soft);
+}
+
+.st-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 500 12.5px/1.4 var(--cn-font-sans);
+}
+
+.st-table th {
+  text-align: left;
+  padding: 8px 10px;
+  font: 600 11px/1.2 var(--cn-font-sans);
+  color: var(--st-ink-3);
+  border-bottom: 0.5px solid var(--st-line);
+}
+
+.st-table td {
+  padding: 9px 10px;
+  border-bottom: 0.5px solid var(--st-line);
+  vertical-align: middle;
+}
+
+.st-stage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font: 600 11px/1.2 var(--cn-font-sans);
+  white-space: nowrap;
+}
+
+/* ── 空状态 ── */
+.st-empty {
+  padding: 48px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--st-ink-2);
+}
+
+.st-empty__title {
+  margin: 0;
+  font: 600 15px/1.3 var(--cn-font-sans);
+  color: var(--st-ink);
+}
+
+.st-empty__sub {
+  margin: 0;
+  font: 400 13px/1.5 var(--cn-font-sans);
+  color: var(--st-ink-3);
+  max-width: 34em;
+}
+
+/* ── 弹窗（Portal 到 body 脱离 .cn-recede-root，匹配 Tier 1 2c 弹簧落位） ── */
+.st-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1400;
+  background: rgba(0, 0, 0, 0.24);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  animation: st-fade-in var(--cn-m-recede-dur, 260ms) var(--cn-m-ease-recede, ease-out) both;
+}
+
+.st-modal {
+  width: min(440px, 100%);
+  border-radius: 18px;
+  padding: 20px 22px;
+  background: var(--st-card);
+  box-shadow: var(--st-shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overscroll-behavior: contain;
+  transform-origin: center center;
+  animation: st-modal-pop var(--cn-m-panel-dur, 320ms) var(--cn-m-panel-fallback-curve, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+/* 可打断 CSS transition 弹窗（用于 SearchRecallModal：键盘 Ctrl+K data-instant 直出，鼠标点击非对称 180ms/130ms） */
+.st-modal-backdrop--fluid {
+  animation: none;
+  opacity: 1;
+  transition: opacity 160ms ease-out;
+}
+
+.st-modal-backdrop--fluid[data-state='entering'],
+.st-modal-backdrop--fluid[data-state='closing'] {
+  opacity: 0;
+}
+
+.st-modal-backdrop--fluid[data-state='closing'] {
+  transition-duration: 120ms;
+  pointer-events: none;
+}
+
+.st-modal--fluid {
+  animation: none;
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 180ms var(--st-ease-out),
+    opacity 140ms ease-out;
+}
+
+.st-modal--fluid[data-state='entering'] {
+  opacity: 0;
+  transform: translate3d(0, 6px, 0) scale(0.97);
+}
+
+.st-modal--fluid[data-state='closing'] {
+  opacity: 0;
+  transform: translate3d(0, 4px, 0) scale(0.98);
+  transition:
+    transform 125ms ease-out,
+    opacity 110ms ease-out;
+}
+
+.st-modal-backdrop--fluid[data-instant='true'],
+.st-modal--fluid[data-instant='true'] {
+  transition-duration: 0ms !important;
+}
+
+.st-lightbox {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity 200ms var(--st-ease-out),
+    transform 200ms var(--st-ease-out);
+}
+
+.st-lightbox[data-state='entering'] {
+  opacity: 0;
+  transform: scale(0.985);
+}
+
+.st-lightbox[data-state='closing'] {
+  opacity: 0;
+  transform: scale(0.99);
+  transition:
+    opacity 140ms ease-out,
+    transform 140ms ease-out;
+  pointer-events: none;
+}
+
+@keyframes st-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes st-modal-pop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--cn-m-panel-offset, 8px), 0) scale(var(--cn-m-panel-scale, 0.96));
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-modal-backdrop,
+  .st-modal {
+    animation: none;
+  }
+}
+
+[data-reduced-motion='true'] .st-modal-backdrop,
+[data-reduced-motion='true'] .st-modal {
+  animation: none;
+}
+
+.st-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.st-field label {
+  font: 600 12px/1.2 var(--cn-font-sans);
+  color: var(--st-ink-2);
+}
+
+.st-input {
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 0.5px solid var(--st-line-strong);
+  background: var(--st-card-subtle);
+  color: var(--st-ink);
+  font: 400 13px/1 var(--cn-font-sans);
+}
+
+.st-input:focus {
+  outline: none;
+  border-color: var(--st-accent);
+  box-shadow: 0 0 0 3px var(--st-accent-soft);
+}

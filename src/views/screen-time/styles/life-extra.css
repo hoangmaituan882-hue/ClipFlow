@@ -1,0 +1,340 @@
+/* Life Projects Tab */
+.st-life-proj-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.st-life-proj-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--st-card-subtle);
+  border: 0.5px solid var(--st-line);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.st-life-proj-card:hover {
+  border-color: var(--st-accent);
+  transform: translateY(-1px);
+}
+
+.st-life-proj-card__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--st-ink);
+}
+
+.st-life-proj-card__grp {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--st-hover);
+  color: var(--st-ink-3);
+}
+
+.st-life-proj-card__stats {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--st-ink-2);
+}
+
+.st-life-proj-card__apps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.st-life-proj-app {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--st-card);
+  border: 0.5px solid var(--st-line);
+  color: var(--st-ink-2);
+}
+
+/* LUCI Visual Redaction Privacy Card */
+.st-life-privacy-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 14px;
+}
+
+.st-life-redact-card {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.st-life-redact-preview {
+  border-radius: 12px;
+  border: 0.5px solid var(--st-line-strong);
+  background: var(--st-card-subtle);
+  overflow: hidden;
+}
+
+.st-life-redact-preview__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 13px;
+  border-bottom: 0.5px solid var(--st-line);
+  font-size: 12px;
+  color: var(--st-ink);
+}
+
+.st-life-redact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 13px;
+  border-bottom: 0.5px solid var(--st-line);
+  font-size: 12.5px;
+}
+
+.st-life-redact-row:last-child {
+  border-bottom: none;
+}
+
+.st-life-redact-lbl {
+  color: var(--st-ink-3);
+}
+
+.st-life-redact-val {
+  color: var(--st-ink);
+  font-weight: 500;
+}
+
+.st-life-blackout {
+  display: inline-block;
+  height: 13px;
+  border-radius: 4px;
+  background: #141416;
+}
+
+[data-theme='dark'] .st-life-blackout {
+  background: #000;
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+}
+
+.st-life-redact-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.st-life-toggle-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--st-card-subtle);
+  border: 0.5px solid var(--st-line);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.st-life-toggle-row:hover:not(.is-static) {
+  border-color: var(--st-line-strong);
+  background: var(--st-hover);
+}
+
+.st-life-toggle-row.is-static {
+  cursor: default;
+}
+
+.st-life-toggle-row__info {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.st-life-toggle-row__info > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.st-life-toggle-row__info strong {
+  font-size: 12.5px;
+  color: var(--st-ink);
+}
+
+.st-life-toggle-row__info span {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--st-ink-3);
+}
+
+.st-life-check {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1.5px solid var(--st-line-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.st-life-check.is-on {
+  background: #22c55e;
+  border-color: #22c55e;
+}
+
+/* Life Right Markdown Drawer */
+.st-life-drawer {
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - 110px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: var(--st-card);
+  border: 0.5px solid var(--st-line-strong);
+  box-shadow: var(--st-shadow-float);
+  overflow: hidden;
+}
+
+.st-life-drawer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 0.5px solid var(--st-line);
+}
+
+.st-life-drawer__path {
+  font: 600 12.5px/1.25 var(--cn-font-mono, ui-monospace, monospace);
+  color: var(--st-ink);
+}
+
+.st-life-drawer__by {
+  font-size: 11px;
+  color: var(--st-ink-3);
+  margin-top: 2px;
+}
+
+.st-life-drawer__body {
+  flex: 1;
+  min-height: 260px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 16px;
+}
+
+.st-life-drawer__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 0.5px solid var(--st-line);
+  background: var(--st-card-subtle);
+}
+
+.st-life-md {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.st-life-md__h1 {
+  margin: 0 0 4px;
+  font-family: var(--cn-font-serif);
+  font-size: 18px;
+  color: var(--st-ink);
+}
+
+.st-life-md__h2 {
+  margin: 10px 0 2px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--st-ink-2);
+}
+
+.st-life-md__h3 {
+  margin: 6px 0 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--st-ink-2);
+}
+
+.st-life-md__p {
+  margin: 0;
+  font-family: var(--cn-font-serif);
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--st-ink);
+}
+
+.st-life-md__li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--st-ink);
+}
+
+.st-life-md__dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--st-accent);
+  margin-top: 8px;
+}
+
+.st-life-editor {
+  width: 100%;
+  min-height: 360px;
+  border: 0.5px solid var(--st-line-strong);
+  border-radius: 10px;
+  background: var(--st-card-subtle);
+  color: var(--st-ink);
+  padding: 12px;
+  font: 400 12.5px/1.6 var(--cn-font-mono, ui-monospace, monospace);
+  resize: vertical;
+  outline: none;
+}
+
+.st-life-editor:focus {
+  border-color: var(--st-accent);
+}
+
+@container st-stage (max-width: 960px) {
+  .st-life-shell.has-drawer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .st-life-privacy-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container st-stage (max-width: 680px) {
+  .st-life-row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 10px;
+  }
+  .st-life-row__activity {
+    align-items: flex-start;
+  }
+}

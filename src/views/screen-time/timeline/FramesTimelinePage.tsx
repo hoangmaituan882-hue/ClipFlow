@@ -3,6 +3,8 @@
 // - 筛选与统计条：全部 / 收藏 / 有备注 + 叠层应用图标下拉（默认全部应用混排）+ 记录时段 / 本机存储与今日占用 / 时段数与排序
 // - 按小时分组的自适应缩略图网格：跨应用连续浏览、右键原生菜单、悬停标星、单帧备注行内可读预览、详情定位高亮回跳
 
+import '../styles/frames-timeline.css';
+
 import { keepPreviousData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {

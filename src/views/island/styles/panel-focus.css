@@ -1,0 +1,673 @@
+/* ───────────────────────── 专注计时 ───────────────────────── */
+.isl-focus {
+  height: 100%;
+  padding: 0 22px 8px 18px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  box-sizing: border-box;
+}
+
+.isl-focus__dots {
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.isl-focus__ring {
+  transform-origin: 0 0;
+}
+
+.isl-focus__core {
+  filter: drop-shadow(0 0 5px rgba(64, 200, 224, 0.85));
+  transform-origin: 0 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .isl-focus__ring {
+    animation: isl-spin 14s linear infinite;
+  }
+
+  .isl-focus__ring--1 {
+    animation-duration: 20s;
+    animation-direction: reverse;
+  }
+
+  .isl-focus__ring--2 {
+    animation-duration: 28s;
+  }
+
+  .isl-focus__core {
+    animation: isl-breathe 2.4s ease-in-out infinite;
+  }
+}
+
+.isl-focus__dots.is-paused .isl-focus__ring,
+.isl-focus__dots.is-paused .isl-focus__core {
+  animation-play-state: paused;
+  opacity: 0.5;
+}
+
+@keyframes isl-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.22);
+  }
+}
+
+.isl-focus__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.isl-focus__digits {
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 34px;
+  font-variant-numeric: tabular-nums;
+  transition: color 200ms ease;
+}
+
+.isl-focus__digits.is-paused {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.isl-focus__sub-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin-top: 3px;
+}
+
+.isl-focus__label {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.54);
+}
+
+.isl-focus__mini {
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.isl-focus__mini:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+
+.isl-focus__mini:active {
+  transform: scale(0.92);
+}
+
+.isl-focus__mini.is-stop {
+  width: 20px;
+  padding: 0;
+  justify-content: center;
+  color: rgba(255, 110, 102, 0.9);
+  background: rgba(255, 69, 58, 0.16);
+}
+
+.isl-focus__mini.is-stop:hover {
+  background: rgba(255, 69, 58, 0.28);
+  color: #ff6961;
+}
+
+.isl-focus__empty-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.88);
+  margin-bottom: 5px;
+}
+
+.isl-focus__presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.isl-focus__preset {
+  height: 24px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(64, 200, 224, 0.16);
+  color: #5ce1f6;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 160ms cubic-bezier(0.2, 1.45, 0.35, 1);
+}
+
+.isl-focus__preset:hover {
+  background: rgba(64, 200, 224, 0.28);
+  color: #fff;
+}
+
+.isl-focus__preset:active {
+  transform: scale(0.92);
+}
+
+.isl-focus.is-empty .isl-focus__text {
+  align-items: flex-start;
+}
+
+.isl-focus.is-empty .isl-focus__label {
+  max-width: 260px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.42);
+  white-space: nowrap;
+}
+
+.isl-focus__btn {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  flex-shrink: 0;
+  color: #40c8e0;
+  cursor: pointer;
+  transition: transform 160ms cubic-bezier(0.2, 1.45, 0.35, 1);
+}
+
+.isl-focus__btn:hover {
+  transform: scale(1.06);
+}
+
+.isl-focus__btn:active {
+  transform: scale(0.92);
+}
+
+.isl-focus__btn-ring {
+  position: absolute;
+  inset: 0;
+}
+
+.isl-focus__btn-icon {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   博朗精密标尺番茄钟（Braun × Apple Precision Dial Pomodoro）
+   ═══════════════════════════════════════════════════════════════════════════ */
+.isl-pomo {
+  --pomo-accent: #ff9f0a;
+  --pomo-rgb: 255, 159, 10;
+  height: 100%;
+  padding: 8px 18px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  box-sizing: border-box;
+  transition: color 240ms ease;
+}
+
+.isl-pomo.is-mode-break {
+  --pomo-accent: #88e3c2;
+  --pomo-rgb: 136, 227, 194;
+}
+
+.isl-pomo.is-mode-stopwatch {
+  --pomo-accent: #38bdf8;
+  --pomo-rgb: 56, 189, 248;
+}
+
+/* 第 1 行：模式切换胶囊 + 今日番茄点阵 */
+.isl-pomo__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.isl-pomo__pill {
+  position: relative;
+  height: 24px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.11);
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 180ms ease,
+    color 180ms ease,
+    transform 160ms cubic-bezier(0.2, 1.45, 0.35, 1);
+}
+
+.isl-pomo__pill:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.isl-pomo__pill:active {
+  transform: scale(0.93);
+}
+
+.isl-pomo__pill.is-active {
+  background: transparent;
+  color: var(--pomo-accent);
+}
+
+.isl-pomo__pill.is-active:hover {
+  background: transparent;
+}
+
+.isl-pomo__pill-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgba(var(--pomo-rgb), 0.22);
+  box-shadow: inset 0 0 0 0.5px rgba(var(--pomo-rgb), 0.3);
+  z-index: 0;
+}
+
+.isl-pomo__pill-txt,
+.isl-pomo__live-dot {
+  position: relative;
+  z-index: 1;
+}
+
+.isl-pomo__pill.is-live {
+  max-width: 240px;
+  cursor: default;
+}
+
+.isl-pomo__pill.is-live span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.isl-pomo__pill.is-ext {
+  height: 24px;
+  padding: 0 9px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.isl-pomo__pill.is-ext:hover {
+  background: rgba(var(--pomo-rgb), 0.24);
+  color: var(--pomo-accent);
+}
+
+.isl-pomo__pill.is-muted {
+  cursor: default;
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.isl-pomo__live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pomo-accent);
+  box-shadow: 0 0 8px rgba(var(--pomo-rgb), 0.8);
+  flex-shrink: 0;
+}
+
+.isl-pomo.is-paused .isl-pomo__live-dot {
+  opacity: 0.4;
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .isl-pomo.is-running:not(.is-paused) .isl-pomo__live-dot {
+    animation: isl-rec-pulse 1.6s ease-in-out infinite;
+  }
+}
+
+.isl-pomo__pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.46);
+}
+
+.isl-pomo__pips i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.isl-pomo__pips i.is-filled {
+  background: var(--pomo-accent);
+  box-shadow: 0 0 6px rgba(var(--pomo-rgb), 0.55);
+}
+
+/* 第 2 行：精密机械刻度标尺（与参考图 1:1 构图比例） */
+.isl-pomo__ruler {
+  position: relative;
+  width: 100%;
+  height: 62px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  touch-action: none;
+  user-select: none;
+}
+
+.isl-pomo__ruler.is-scrubbable {
+  cursor: grab;
+}
+
+.isl-pomo__ruler.is-dragging {
+  cursor: grabbing;
+}
+
+.isl-pomo__viewport {
+  position: relative;
+  width: 100%;
+  height: 48px;
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 16%, #000 84%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 16%, #000 84%, transparent 100%);
+}
+
+.isl-pomo__track {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+}
+
+.isl-pomo__tick {
+  position: absolute;
+  bottom: 2px;
+  width: 10px;
+  height: 44px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.isl-pomo__num {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 14px;
+  letter-spacing: -0.01em;
+  color: rgba(var(--pomo-rgb), 0.42);
+  transition: color 140ms ease, transform 160ms ease;
+  pointer-events: none;
+}
+
+.isl-pomo__tick.is-lit .isl-pomo__num {
+  color: rgba(var(--pomo-rgb), 0.78);
+}
+
+.isl-pomo__tick.is-center .isl-pomo__num {
+  color: #fff;
+  transform: scale(1.06);
+}
+
+.isl-pomo__tick i {
+  display: block;
+  width: 2.2px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(var(--pomo-rgb), 0.25);
+  transition: background-color 120ms ease, height 140ms ease, box-shadow 140ms ease;
+}
+
+.isl-pomo__tick.is-major i {
+  height: 21px;
+}
+
+.isl-pomo__tick.is-lit i {
+  background: var(--pomo-accent);
+  opacity: 0.9;
+}
+
+.isl-pomo__tick.is-center i {
+  width: 2.4px;
+  height: 22px;
+  background: #fff9ed;
+  opacity: 1;
+  box-shadow: 0 0 8px rgba(255, 244, 214, 0.65);
+}
+
+.isl-pomo__needle {
+  color: var(--pomo-accent);
+  margin-top: 2px;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 4px rgba(var(--pomo-rgb), 0.55));
+  transition: color 200ms ease, transform 150ms ease;
+}
+
+.isl-pomo__ruler.is-dragging .isl-pomo__needle {
+  transform: translateY(-1px) scale(1.12);
+}
+
+/* 第 3 行：主操作胶囊 + 声音圆钮 + 秒表/停止圆钮 + 大号表盘数字 */
+.isl-pomo__bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.isl-pomo__btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.isl-pomo__cta {
+  height: 36px;
+  min-width: 108px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(var(--pomo-rgb), 0.22);
+  box-shadow: inset 0 0 0 0.75px rgba(var(--pomo-rgb), 0.26);
+  color: var(--pomo-accent);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms cubic-bezier(0.2, 1.45, 0.35, 1);
+}
+
+.isl-pomo__cta:hover {
+  background: rgba(var(--pomo-rgb), 0.32);
+  color: #fff;
+}
+
+.isl-pomo__cta:active {
+  transform: scale(0.94);
+}
+
+.isl-pomo__cta.is-resume {
+  background: var(--pomo-accent);
+  color: #0b0c10;
+  box-shadow: 0 4px 16px rgba(var(--pomo-rgb), 0.35);
+}
+
+.isl-pomo__cta.is-resume:hover {
+  filter: brightness(1.08);
+  color: #0b0c10;
+}
+
+.isl-pomo__cta.is-next-break {
+  background: rgba(136, 227, 194, 0.2);
+  box-shadow: inset 0 0 0 0.75px rgba(136, 227, 194, 0.3);
+  color: #88e3c2;
+}
+
+.isl-pomo__cta.is-next-break:hover {
+  background: rgba(136, 227, 194, 0.3);
+  color: #fff;
+}
+
+.isl-pomo__cta.is-next-focus {
+  background: rgba(255, 159, 10, 0.24);
+  box-shadow: inset 0 0 0 0.75px rgba(255, 159, 10, 0.42);
+  color: #ff9f0a;
+}
+
+.isl-pomo__cta-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.isl-pomo__cbtn {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.13);
+  color: rgba(255, 255, 255, 0.74);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease,
+    transform 160ms cubic-bezier(0.2, 1.45, 0.35, 1);
+}
+
+.isl-pomo__cbtn:hover {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.isl-pomo__cbtn:active {
+  transform: scale(0.91);
+}
+
+.isl-pomo__cbtn.is-lit {
+  background: rgba(var(--pomo-rgb), 0.22);
+  color: var(--pomo-accent);
+  box-shadow: inset 0 0 0 0.5px rgba(var(--pomo-rgb), 0.26);
+}
+
+.isl-pomo__cbtn.is-lit:hover {
+  background: rgba(var(--pomo-rgb), 0.34);
+  color: #fff;
+}
+
+.isl-pomo__cbtn.is-stopwatch.is-lit {
+  background: rgba(56, 189, 248, 0.24);
+  color: #38bdf8;
+  box-shadow: inset 0 0 0 0.75px rgba(56, 189, 248, 0.4);
+}
+
+.isl-pomo__cbtn.is-stop:hover {
+  background: rgba(255, 69, 58, 0.26);
+  color: #ff6961;
+}
+
+.isl-pomo__clock {
+  font-size: 31px;
+  font-weight: 800;
+  line-height: 34px;
+  letter-spacing: -0.025em;
+  color: var(--pomo-accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: color 200ms ease, opacity 200ms ease;
+}
+
+.isl-pomo.is-paused .isl-pomo__clock {
+  opacity: 0.52;
+}
+
+/* 完成庆祝态 */
+.isl-pomo__done-mid {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.isl-pomo__done-bar {
+  width: 100%;
+  height: 24px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 4px;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 14%, #000 86%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 14%, #000 86%, transparent 100%);
+}
+
+.isl-pomo__done-bar i {
+  flex: 1;
+  max-width: 2.4px;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--pomo-accent);
+  transform-origin: bottom center;
+}
+
+.isl-pomo__done-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.68);
+}
+
+.isl-pill.is-glass .isl-pomo__pill:not(.is-active),
+.isl-pill.is-glass .isl-pomo__cbtn:not(.is-lit) {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+}

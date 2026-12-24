@@ -103,6 +103,7 @@
    * Windows 上 Segoe UI Variable + 微软雅黑 UI 是最接近的组合。 */
   --cn-font-sans: -apple-system, 'SF Pro Text', 'MiSans VF', 'MiSans', 'HarmonyOS Sans SC', 'PingFang SC',
     'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --cn-font-serif: Georgia, 'Noto Serif SC', 'Songti SC', 'STSong', serif;
   --cn-font-mono: 'SF Mono', 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
 
   /* ── 字号（对齐 Apple macOS 中文 HIG：13px 正文 / 1.45–1.5 倍行高，干净透气且高信息密度） ── */
@@ -309,6 +310,7 @@
 :root:lang(ja) {
   --cn-font-sans: -apple-system, 'SF Pro Text', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Segoe UI Variable Text', 'Segoe UI',
     'Yu Gothic UI', 'Meiryo UI', 'Meiryo', system-ui, sans-serif;
+  --cn-font-serif: Georgia, 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', serif;
   text-autospace: normal;
   text-spacing-trim: trim-start;
 }

@@ -1,0 +1,315 @@
+/* ── 总览 · 日视图布局 ── */
+.st-day-bento {
+  display: grid;
+  grid-template-columns: minmax(270px, 1.05fr) minmax(260px, 1fr) minmax(280px, 1.15fr);
+  gap: 14px;
+}
+
+.st-rings-card {
+  display: grid;
+  grid-template-columns: 124px 1fr;
+  align-items: center;
+  gap: 14px;
+}
+
+.st-rings-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.st-hero-value {
+  font: 700 28px/1.05 var(--cn-font-sans);
+  letter-spacing: -0.03em;
+  color: var(--st-ink);
+}
+
+.st-delta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font: 600 11.5px/1.2 var(--cn-font-sans);
+  background: var(--st-good-soft);
+  color: var(--st-good);
+}
+
+.st-delta-chip.is-down {
+  background: var(--st-distract-soft);
+  color: var(--st-distract);
+}
+
+.st-stage-legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+  margin-top: 4px;
+}
+
+.st-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 11.5px/1.2 var(--cn-font-sans);
+  color: var(--st-ink-2);
+  min-width: 0;
+}
+
+.st-legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+/* 中间 2×2 指标格 */
+.st-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  height: 100%;
+}
+
+.st-kpi-tile {
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: var(--st-card);
+  box-shadow: var(--st-shadow-card);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.st-kpi-tile__label {
+  font: 500 11.5px/1.2 var(--cn-font-sans);
+  color: var(--st-ink-3);
+}
+
+.st-kpi-tile__val {
+  font: 700 21px/1.1 var(--cn-font-sans);
+  letter-spacing: -0.02em;
+  color: var(--st-ink);
+}
+
+.st-kpi-tile__sub {
+  font: 500 11px/1.2 var(--cn-font-sans);
+  color: var(--st-ink-3);
+}
+
+/* 应用占比列表 */
+.st-app-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.st-app-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.st-app-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  font: 700 12px/1 var(--cn-font-sans);
+  color: #ffffff;
+  overflow: hidden;
+  background: var(--st-flow);
+}
+
+.st-app-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.st-app-bar-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.st-app-bar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.st-app-name {
+  font: 500 12.5px/1.2 var(--cn-font-sans);
+  color: var(--st-ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-app-dur {
+  font: 600 12px/1 var(--cn-font-sans);
+  color: var(--st-ink-2);
+  flex: none;
+}
+
+.st-bar-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--st-hover);
+  overflow: hidden;
+}
+
+.st-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 220ms var(--st-ease-out);
+}
+
+/* ── 完整一日心流甘特 + Trace 5 层泳道放大器 ── */
+.st-timeline-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.st-gantt-track {
+  position: relative;
+  height: 44px;
+  border-radius: 10px;
+  background: var(--st-card-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--st-line);
+  overflow: hidden;
+  cursor: crosshair;
+}
+
+.st-gantt-seg {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  border-radius: 4px;
+  min-width: 2px;
+  transition: opacity 120ms ease, filter 120ms ease;
+}
+
+.st-gantt-seg:hover {
+  filter: brightness(1.1);
+}
+
+.st-gantt-cursor {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--st-ink);
+  pointer-events: none;
+  opacity: 0;
+}
+
+.st-gantt-hours {
+  display: flex;
+  justify-content: space-between;
+  font: 500 10.5px/1 var(--cn-font-sans);
+  color: var(--st-ink-3);
+  padding: 0 2px;
+}
+
+.st-hover-readout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--st-card-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--st-line);
+  font: 500 12px/1.3 var(--cn-font-sans);
+  min-height: 36px;
+}
+
+.st-lanes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+}
+
+.st-lane-row {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  align-items: center;
+  gap: 10px;
+}
+
+.st-lane-label {
+  font: 500 11px/1.2 var(--cn-font-sans);
+  color: var(--st-ink-3);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.st-lane-bar {
+  position: relative;
+  height: 18px;
+  border-radius: 6px;
+  background: var(--st-card-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--st-line);
+  overflow: hidden;
+}
+
+.st-lane-block {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 4px;
+  min-width: 2px;
+}
+
+/* ── Row 3: 诊断 + 切屏节奏双列 ── */
+.st-day-bottom {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.st-drift-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--st-card-subtle);
+  font: 500 12.5px/1.2 var(--cn-font-sans);
+}
+
+.st-switch-bars {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  align-items: end;
+  gap: 4px;
+  height: 92px;
+  padding-top: 10px;
+}
+
+.st-switch-bar {
+  border-radius: 4px 4px 2px 2px;
+  background: var(--st-flow-soft);
+  min-height: 3px;
+  transition: height 200ms var(--st-ease-out), background-color 120ms ease;
+}
+
+.st-switch-bar:hover {
+  background: var(--st-flow);
+}

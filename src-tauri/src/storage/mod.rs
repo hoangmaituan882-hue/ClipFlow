@@ -132,6 +132,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         24,
         "CREATE INDEX IF NOT EXISTS idx_sr_sessions_end_start_stage\n  ON sr_sessions(end_ms, start_ms, stage);\n",
     ),
+    (25, ""),
 ];
 
 pub struct Db {
@@ -299,6 +300,21 @@ fn ensure_sr_frames_v21_columns(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+fn ensure_ocr_records_v25_columns(conn: &Connection) -> AppResult<()> {
+    let mut existing = std::collections::HashSet::<String>::new();
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(ocr_records)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for r in rows {
+            existing.insert(r?);
+        }
+    }
+    if !existing.contains("thumb_path") {
+        conn.execute_batch("ALTER TABLE ocr_records ADD COLUMN thumb_path TEXT;")?;
+    }
+    Ok(())
+}
+
 /// 逐个应用未执行的迁移。升级 schema 前先把旧库备份一份（只保留最近一份）。
 fn migrate(conn: &Connection, existing_file: Option<&Path>) -> AppResult<()> {
     conn.execute_batch(
@@ -354,6 +370,9 @@ fn migrate(conn: &Connection, existing_file: Option<&Path>) -> AppResult<()> {
                     tx.execute_batch(&format!("ALTER TABLE notes ADD COLUMN {name} {definition}"))?;
                 }
             }
+        }
+        if *version == 25 {
+            ensure_ocr_records_v25_columns(&tx)?;
         }
         tx.execute_batch(sql)?;
         if *version == 14 {
@@ -607,6 +626,15 @@ mod tests {
                 )?;
                 assert_eq!(exists, 1, "expected upgraded index {expected_idx}");
             }
+
+            let has_ocr_thumb: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ocr_records') WHERE name = 'thumb_path')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!(has_ocr_thumb, "migration 25 must add ocr_records.thumb_path");
+            // 再次调用应保持幂等
+            ensure_ocr_records_v25_columns(c)?;
 
             let day = screen_record::query_day_overview(c, day_key)?;
             assert_eq!(day.totals.flow_ms, 1_800_000);

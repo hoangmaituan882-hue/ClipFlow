@@ -1,0 +1,327 @@
+/* ── 每周回顾画布（Apple 中性分组面 + 系统无衬线字体统一） ── */
+.st-df-week-canvas {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 18px;
+  background: var(--st-card-subtle);
+  border: 0.5px solid var(--st-line);
+}
+
+.st-df-wcard {
+  background: var(--st-card);
+  border-radius: 15px;
+  border: 0.5px solid var(--st-line);
+  box-shadow: var(--st-shadow-card);
+}
+
+.st-df-wcard__title {
+  margin: 0;
+  font: 600 14.5px/1.3 var(--cn-font-sans);
+  letter-spacing: -0.01em;
+  color: var(--st-ink);
+}
+
+.st-df-heat-legend {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  width: 146px;
+}
+
+.st-df-heat-bar {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #4f76f6 0%, #c7d4fc 45%, #fde8e2 60%, #f66d44 100%);
+}
+
+.st-df-heat-labels {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  font-size: 9.5px;
+  color: var(--st-ink-3);
+}
+
+.st-df-heat-grid {
+  display: grid;
+  gap: 2px;
+  align-items: center;
+}
+
+.st-df-heat-cell {
+  width: 100%;
+  aspect-ratio: 1.15 / 1;
+  min-height: 11px;
+  border-radius: 2.5px;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 110ms ease, filter 110ms ease;
+}
+
+.st-df-heat-cell:hover {
+  transform: scale(1.16);
+  filter: brightness(0.96);
+  z-index: 2;
+}
+
+.st-df-heat-axis {
+  display: grid;
+  gap: 2px;
+  margin-top: 4px;
+  font-size: 9.5px;
+  color: var(--st-ink-3);
+  text-align: center;
+}
+
+/* Dayflow Time distribution（时钟对齐连续彩色条） */
+.st-df-dist-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.st-df-dist-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.st-df-dist-row:hover {
+  background: var(--st-hover);
+}
+
+.st-df-dist-track {
+  position: relative;
+  flex: 1;
+  height: 12px;
+  border-radius: 4px;
+  background: var(--st-df-heat-empty);
+  overflow: hidden;
+}
+
+.st-df-dist-seg {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  border-radius: 3px;
+  opacity: 0.92;
+}
+
+.st-df-dist-axis {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+  font-size: 9.5px;
+  color: var(--st-ink-3);
+}
+
+.st-df-dist-ticks {
+  flex: 1;
+  display: flex;
+  justify-content: space-between;
+}
+
+/* Dayflow Squarified 双级面积比例 Treemap */
+.st-df-tm-stage {
+  position: relative;
+  width: 100%;
+  height: 332px;
+}
+
+.st-df-tm-group {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px solid;
+  border-radius: 10px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.st-df-tm-group__head {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font: 700 10.5px/1.15 var(--cn-font-sans);
+  padding: 0 2px;
+}
+
+.st-df-tm-group__body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.st-df-tm-cell {
+  position: absolute;
+  box-sizing: border-box;
+  border: 0.5px solid;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--st-card) 82%, transparent);
+  padding: 4px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  text-align: center;
+  overflow: hidden;
+  cursor: pointer;
+  transition: background-color 120ms ease, transform 120ms ease;
+}
+
+.st-df-tm-cell:hover {
+  background: var(--st-card);
+  z-index: 3;
+}
+
+.st-df-tm-cell__name {
+  max-width: 100%;
+  font: 600 11.5px/1.2 var(--cn-font-sans);
+  color: var(--st-ink);
+}
+
+.st-df-tm-cell.is-compact .st-df-tm-cell__name {
+  font-size: 10px;
+}
+
+.st-df-tm-cell__dur {
+  font: 500 10px/1.1 var(--cn-font-sans);
+  color: var(--st-ink-2);
+}
+
+.st-df-tm-cell__delta {
+  font: 600 9.5px/1 var(--cn-font-sans);
+}
+
+@container st-stage (max-width: 880px) {
+  .st-df-stage {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .st-df-inspector {
+    position: static;
+  }
+}
+
+/* ── 单层液态玻璃迷你月历 Popover（.cn-popover.cn-glass-thick.st-minical） ── */
+.st-minical {
+  width: 248px;
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.st-minical__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.st-minical__title {
+  font: 600 12.5px/1 var(--cn-font-sans);
+  color: var(--st-ink);
+}
+
+.st-minical__wds {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font: 600 10.5px/1.4 var(--cn-font-sans);
+  color: var(--st-ink-3);
+}
+
+.st-minical__grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+
+.st-minical__day {
+  height: 28px;
+  border-radius: 8px;
+  font: 500 12px/1 var(--cn-font-sans);
+  color: var(--st-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, transform 150ms var(--st-ease-out);
+}
+
+.st-minical__day:hover {
+  background: var(--st-hover);
+}
+
+.st-minical__day:active {
+  transform: scale(0.95);
+}
+
+.st-minical__day.is-future {
+  color: var(--st-ink-3);
+  opacity: 0.65;
+}
+
+.st-minical__day.is-today:not(.is-selected) {
+  color: var(--st-accent);
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st-accent) 45%, transparent);
+}
+
+.st-minical__day.is-selected {
+  background: var(--st-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.st-minical__foot {
+  padding-top: 6px;
+  border-top: 0.5px solid var(--st-line);
+  display: flex;
+  justify-content: center;
+}
+
+.st-minical__today {
+  width: 100%;
+  height: 26px;
+  border-radius: 7px;
+  font: 600 12px/1 var(--cn-font-sans);
+  color: var(--st-accent);
+  cursor: pointer;
+  transition: background-color 110ms ease, transform 150ms var(--st-ease-out);
+}
+
+.st-minical__today:hover {
+  background: var(--st-accent-soft);
+}
+
+.st-minical__today:active {
+  transform: scale(0.98);
+}
+
+.st-modal-dialog {
+  width: min(440px, calc(100vw - 40px));
+  padding: 20px 22px;
+}
+
+.st-modal-dialog__form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}

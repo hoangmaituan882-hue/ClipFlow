@@ -1,5 +1,6 @@
 // 识字记录：所有识字结果都在这里，可搜索、重新打开、删除。
 
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { Copy, ScanText, Trash2 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -9,8 +10,9 @@ import { capture, ocr } from '@/lib/ipc';
 import { captureFlipRects, playFlipRects, useMotionStore } from '@/lib/motion';
 import { assetUrl, modKey } from '@/lib/platform';
 import { useOcrHistory } from '@/lib/queries';
+import type { OcrRecordSummary } from '@/lib/types';
 import { EmptyState, SearchField, Spinner } from '@/ui/controls';
-import { ContextMenu, confirmDialog, notify } from '@/ui/overlays';
+import { FloatingContextMenu, confirmDialog, notify, type MenuItemSpec } from '@/ui/overlays';
 import { useCardDrag, useKeyHeld, useMultiPick } from '@/views/clipboard-panel/cardGestures';
 import { ghostItem, PickBar, PickCheck, usePickKeys } from '@/views/clipboard-panel/PickBar';
 
@@ -18,7 +20,7 @@ export function OcrHistoryPage() {
   const { t } = useTranslation();
   const [keyword, setKeyword] = useState('');
   const [debounced, setDebounced] = useState('');
-  const sentinel = useRef<HTMLDivElement>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ record: OcrRecordSummary; x: number; y: number } | null>(null);
 
   useEffect(() => {
     const id = window.setTimeout(() => setDebounced(keyword.trim()), 250);
@@ -31,20 +33,56 @@ export function OcrHistoryPage() {
 
   // 多选（按住 Ctrl 点选 / 框选）、复制、拖出窗口粘贴，和剪贴板一样（见 cardGestures）
   const bodyRef = useRef<HTMLDivElement>(null);
-  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
   const { picked, toggle: togglePick, clear: clearPicks } = useMultiPick(bodyRef, true);
+
+  const virt = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => bodyRef.current,
+    estimateSize: () => 104,
+    getItemKey: (index) => items[index]?.id ?? index,
+    overscan: 6,
+  });
+
+  const vItems = virt.getVirtualItems();
+  const lastVirtualIndex = vItems[vItems.length - 1]?.index ?? -1;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  useEffect(() => {
+    if (items.length > 0 && lastVirtualIndex >= items.length - 6 && hasNextPage && !isFetchingNextPage) {
+      void fetchNextPage();
+    }
+  }, [lastVirtualIndex, items.length, hasNextPage, isFetchingNextPage, fetchNextPage]);
+
+  // 仅在记录 ID 列表发生真实增删变更时播放 FLIP（滚动与虚拟窗口移动不触发）
+  const itemIdsKey = useMemo(() => items.map((r) => r.id).join(','), [items]);
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const prevScrollTopRef = useRef(0);
+  const prevIdsKeyRef = useRef('');
+
+  useLayoutEffect(() => {
+    prevRectsRef.current = new Map();
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [debounced]);
 
   useLayoutEffect(() => {
     const el = bodyRef.current;
-    if (prevRectsRef.current.size > 0 && el) {
+    if (!el) return;
+    if (
+      prevIdsKeyRef.current !== '' &&
+      prevIdsKeyRef.current !== itemIdsKey &&
+      prevRectsRef.current.size > 0 &&
+      Math.abs(el.scrollTop - prevScrollTopRef.current) < 1
+    ) {
       const { config, playbackRate } = useMotionStore.getState();
       playFlipRects(el, prevRectsRef.current, {
         duration: Math.round((config.listDuration * config.listSpeed) / playbackRate),
         easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
       });
     }
+    prevIdsKeyRef.current = itemIdsKey;
+    prevScrollTopRef.current = el.scrollTop;
     prevRectsRef.current = captureFlipRects(el);
-  }, [items]);
+  }, [itemIdsKey]);
+
   const ctrlHeld = useKeyHeld('Control');
   const pickMode = ctrlHeld || picked.size > 0;
   useEffect(() => clearPicks(), [debounced, clearPicks]);
@@ -69,15 +107,39 @@ export function OcrHistoryPage() {
   });
   const draggingIds = new Set(dragging ?? []);
 
-  useEffect(() => {
-    const el = sentinel.current;
-    if (!el) return;
-    const io = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting) && query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
-    });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [query]);
+  const ctxMenuItems = useMemo<MenuItemSpec[]>(() => {
+    if (!ctxMenu) return [];
+    const r = ctxMenu.record;
+    return [
+      { label: t('ocrHistory.open'), icon: ScanText, onSelect: () => void ocr.openRecord(r.id).catch(notify.error) },
+      {
+        label: t('ocrHistory.copy'),
+        icon: Copy,
+        onSelect: () =>
+          void capture
+            .writeText(r.preview)
+            .then(() => notify.success(t('ocr.copied')))
+            .catch(notify.error),
+      },
+      { separator: true },
+      {
+        label: t('common.delete'),
+        icon: Trash2,
+        danger: true,
+        onSelect: () =>
+          void confirmDialog({ title: t('ocrHistory.deleteTitle'), confirmLabel: t('common.delete'), danger: true }).then((ok) => {
+            if (ok) {
+              const el = bodyRef.current;
+              if (el) {
+                prevScrollTopRef.current = el.scrollTop;
+                prevRectsRef.current = captureFlipRects(el);
+              }
+              void ocr.deleteRecord(r.id).catch(notify.error);
+            }
+          }),
+      },
+    ];
+  }, [ctxMenu, t]);
 
   return (
     <section className="page">
@@ -98,60 +160,66 @@ export function OcrHistoryPage() {
         ) : items.length === 0 ? (
           <EmptyState icon={ScanText} title={debounced ? t('ocrHistory.noMatch') : t('ocrHistory.empty')} description={debounced ? undefined : t('ocrHistory.emptyDesc')} />
         ) : (
-          <div className="ocr-list">
-            {items.map((r, i) => (
-              <ContextMenu
-                key={r.id}
-                items={[
-                  { label: t('ocrHistory.open'), icon: ScanText, onSelect: () => void ocr.openRecord(r.id).catch(notify.error) },
-                  {
-                    label: t('ocrHistory.copy'),
-                    icon: Copy,
-                    onSelect: () =>
-                      void capture
-                        .writeText(r.preview)
-                        .then(() => notify.success(t('ocr.copied')))
-                        .catch(notify.error),
-                  },
-                  { separator: true },
-                  {
-                    label: t('common.delete'),
-                    icon: Trash2,
-                    danger: true,
-                    onSelect: () =>
-                      void confirmDialog({ title: t('ocrHistory.deleteTitle'), confirmLabel: t('common.delete'), danger: true }).then((ok) => {
-                        if (ok) void ocr.deleteRecord(r.id).catch(notify.error);
-                      }),
-                  },
-                ]}
-              >
+          <div className="ocr-list" data-marquee-origin style={{ height: virt.getTotalSize(), position: 'relative', display: 'block' }}>
+            {vItems.map((v) => {
+              const r = items[v.index];
+              if (!r) return null;
+              const thumbSrc = r.thumbPath ?? r.imagePath;
+              return (
                 <div
-                  className="ocr-item"
-                  data-flip-key={String(r.id)}
-                  data-clip-id={r.id}
-                  data-picked={picked.has(r.id)}
-                  data-dragging={draggingIds.has(r.id)}
-                  style={{ '--list-i': Math.min(i, 8) } as React.CSSProperties}
-                  onClick={(e) => !modKey(e) && void ocr.openRecord(r.id).catch(notify.error)}
-                  onPointerDown={(e) => onPointerDown(e, r.id)}
+                  key={r.id}
+                  data-index={v.index}
+                  ref={virt.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${v.start}px)`,
+                    paddingBottom: 8,
+                  }}
                 >
-                  {pickMode && <PickCheck checked={picked.has(r.id)} onToggle={() => togglePick(r.id)} />}
-                  <div className="ocr-item__thumb">{r.imagePath && <img src={assetUrl(r.imagePath)} alt="" loading="lazy" decoding="async" />}</div>
-                  <div className="ocr-item__main">
-                    <div className="ocr-item__text">{r.preview || t('ocr.nothing')}</div>
-                    <div className="ocr-item__meta">
-                      {formatDateTime(r.createdAt)} · {r.engine} · {t('ocrHistory.chars', { count: r.charCount })}
+                  <div
+                    className="ocr-item"
+                    data-flip-key={String(r.id)}
+                    data-clip-id={r.id}
+                    data-picked={picked.has(r.id)}
+                    data-dragging={draggingIds.has(r.id)}
+                    style={{ '--list-i': v.index < 8 ? v.index : 0 } as React.CSSProperties}
+                    onClick={(e) => !modKey(e) && void ocr.openRecord(r.id).catch(notify.error)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setCtxMenu({ record: r, x: e.clientX, y: e.clientY });
+                    }}
+                    onPointerDown={(e) => onPointerDown(e, r.id)}
+                  >
+                    {pickMode && <PickCheck checked={picked.has(r.id)} onToggle={() => togglePick(r.id)} />}
+                    <div className="ocr-item__thumb">{thumbSrc && <img src={assetUrl(thumbSrc)} alt="" loading="lazy" decoding="async" />}</div>
+                    <div className="ocr-item__main">
+                      <div className="ocr-item__text">{r.preview || t('ocr.nothing')}</div>
+                      <div className="ocr-item__meta">
+                        {formatDateTime(r.createdAt)} · {r.engine} · {t('ocrHistory.chars', { count: r.charCount })}
+                      </div>
                     </div>
                   </div>
                 </div>
-              </ContextMenu>
-            ))}
+              );
+            })}
           </div>
         )}
-        <div ref={sentinel} className="load-more">
+        <div className="load-more">
           {query.isFetchingNextPage && <Spinner size={16} />}
         </div>
       </div>
+      <FloatingContextMenu
+        open={ctxMenu !== null}
+        position={ctxMenu ? { x: ctxMenu.x, y: ctxMenu.y } : null}
+        items={ctxMenuItems}
+        onOpenChange={(open) => {
+          if (!open) setCtxMenu(null);
+        }}
+      />
     </section>
   );
 }

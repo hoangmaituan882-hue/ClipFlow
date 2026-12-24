@@ -1,0 +1,555 @@
+/* ───────────────────────── 天气面板（经典左右双栏核心版） ───────────────────────── */
+.isl-weather {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(228px, 0.94fr) 1px minmax(304px, 1.24fr);
+  column-gap: 14px;
+  padding: 8px 18px 16px;
+  box-sizing: border-box;
+  color: #fff;
+}
+
+.isl-weather.is-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.isl-w__vdiv {
+  width: 1px;
+  align-self: stretch;
+  margin: 4px 0;
+  background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.11) 18%, rgba(255, 255, 255, 0.11) 82%, transparent);
+}
+
+/* 左栏：当下实况 */
+.isl-w__left {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+}
+
+.isl-w__place-row {
+  display: flex;
+  align-items: center;
+}
+
+.isl-w__place-btn {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 7px 3px 6px;
+  margin-left: -6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+  transition: background 150ms ease, transform 140ms ease;
+}
+
+.isl-w__place-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.isl-w__place-btn:active {
+  transform: scale(0.97);
+}
+
+.isl-w__place-btn:focus-visible {
+  outline: 1.5px solid rgba(255, 255, 255, 0.65);
+  outline-offset: 1px;
+}
+
+.isl-w__loc-ico {
+  color: #38bdf8;
+  flex-shrink: 0;
+  align-self: center;
+}
+
+.isl-w__place-name {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: rgba(255, 255, 255, 0.96);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.isl-w__place-parent {
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.48);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.isl-w__place-caret {
+  color: rgba(255, 255, 255, 0.42);
+  flex-shrink: 0;
+  align-self: center;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.isl-w__place-caret.is-open {
+  transform: rotate(180deg);
+}
+
+.isl-w__hero {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-top: 3px;
+  transition: opacity 200ms ease;
+}
+
+.isl-w__hero.is-stale {
+  opacity: 0.62;
+}
+
+.isl-w__temp-wrap {
+  display: inline-flex;
+  align-items: flex-start;
+  line-height: 1;
+}
+
+.isl-w__temp {
+  font-size: 40px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  color: #fff;
+}
+
+.isl-w__temp.is-long {
+  font-size: 34px;
+}
+
+.isl-w__unit {
+  font-size: 14px;
+  font-weight: 600;
+  margin-top: 4px;
+  margin-left: 1px;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.isl-w__cond {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.isl-w__cond-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.94);
+  white-space: nowrap;
+}
+
+.isl-w__range {
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.54);
+  white-space: nowrap;
+}
+
+.isl-w__mid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  margin: 5px 0 4px;
+}
+
+.isl-w__warn-pill {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 159, 10, 0.45);
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.isl-w__warn-pill:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.isl-w__warn-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.isl-w__summary {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.74);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.isl-w__minutely {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.isl-w__min-bars {
+  height: 20px;
+  display: flex;
+  align-items: flex-end;
+  gap: 2.5px;
+}
+
+.isl-w__min-bars i {
+  flex: 1;
+  border-radius: 2px;
+  min-height: 2px;
+  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.isl-w__min-bars i.is-wet {
+  background: linear-gradient(180deg, #64d2ff, #0a84ff);
+}
+
+.isl-w__min-bars i.is-dry {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.isl-w__min-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.isl-w__metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.isl-w__m {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.isl-w__m > span {
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.44);
+  white-space: nowrap;
+}
+
+.isl-w__m > strong {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.9);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.isl-w__aqi-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.isl-w__aqi-val i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.isl-w__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.isl-w__meta {
+  font-size: 9.5px;
+  color: rgba(255, 255, 255, 0.36);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.isl-w__refresh {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.46);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.isl-w__refresh:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.isl-w__refresh:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+/* 右栏：小时 / 多日 / 详情 */
+.isl-w__right {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  gap: 6px;
+}
+
+.isl-w__seg {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
+.isl-w__seg-btn {
+  position: relative;
+  border: 0;
+  background: transparent;
+  padding: 3px 10px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.56);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 160ms ease;
+}
+
+.isl-w__seg-btn > span:last-child {
+  position: relative;
+  z-index: 1;
+}
+
+.isl-w__seg-btn:hover {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.isl-w__seg-btn.is-active {
+  color: #fff;
+}
+
+.isl-w__seg-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.15);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+}
+
+.isl-w__pane {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+/* 小时横向滚动曲线 */
+.isl-w__hscroll {
+  width: 100%;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  cursor: grab;
+  user-select: none;
+  scrollbar-width: none;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 3%, #000 88%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 3%, #000 88%, transparent 100%);
+}
+
+.isl-w__hscroll::-webkit-scrollbar {
+  display: none;
+}
+
+.isl-w__hscroll:active {
+  cursor: grabbing;
+}
+
+.isl-w__hscroll:focus-visible {
+  outline: 1.5px solid rgba(255, 255, 255, 0.5);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+
+.isl-w__hcanvas {
+  position: relative;
+}
+
+.isl-w__hsvg {
+  display: block;
+}
+
+.isl-w__hcol {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.isl-w__hico {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.isl-w__htime {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.48);
+  padding-bottom: 1px;
+  white-space: nowrap;
+}
+
+.isl-w__hcol.is-now .isl-w__htime {
+  color: #fff;
+  font-weight: 700;
+}
+
+.isl-w__hcol.is-day .isl-w__htime {
+  color: #64d2ff;
+  font-weight: 600;
+}
+
+/* 多日温差条 */
+.isl-w__dlist {
+  height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.isl-w__dlist::-webkit-scrollbar {
+  width: 3px;
+}
+
+.isl-w__dlist::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+}
+
+.isl-w__drow {
+  display: grid;
+  grid-template-columns: 36px 46px 26px 1fr 26px;
+  align-items: center;
+  gap: 6px;
+  padding: 2.5px 6px;
+  border-radius: 7px;
+  font-size: 11px;
+}
+
+.isl-w__drow.is-today {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.isl-w__dday {
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.86);
+  white-space: nowrap;
+}
+
+.isl-w__drow.is-today .isl-w__dday {
+  color: #fff;
+}
+
+.isl-w__dico {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.isl-w__drain {
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 600;
+  color: #64d2ff;
+}
+
+.isl-w__dlo {
+  text-align: right;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.isl-w__dhi {
+  text-align: right;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.94);
+}
+
+.isl-w__dbar-track {
+  position: relative;
+  height: 4.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.isl-w__dbar-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+}
+
+.isl-w__dbar-dot {
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.72);
+  transform: translate(-50%, -50%);
+}

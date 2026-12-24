@@ -2,6 +2,8 @@
 // 复用边缘便签的纯 WebAudio 16kHz PCM/WAV 录制引擎（VoiceRecorderSession），
 // 停止后自动落盘并按设置调用 SenseVoice 离线/云端转录，一键生成带语音条的边缘便签。
 
+import './styles/panel-voice.css';
+
 import { Check, Loader2, Mic, Pause, Play, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';

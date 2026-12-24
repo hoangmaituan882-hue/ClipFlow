@@ -1,0 +1,94 @@
+/* ── 容器查询：860px 半屏至 4K 自适应（遵循 modern-web-guidance size-aware-styling） ── */
+@container st-stage (max-width: 1080px) {
+  .st-scroll:has(.st-drifty) {
+    overflow-y: auto;
+  }
+  .st-container:has(> .st-drifty),
+  .st-drifty,
+  .st-drifty__main,
+  .st-drifty__details {
+    height: auto;
+  }
+  .st-drifty__scroll {
+    height: min(560px, 68vh);
+  }
+  .st-activities-split,
+  .st-drifty.has-details,
+  .st-month-main,
+  .st-rules-split {
+    grid-template-columns: 1fr;
+  }
+  .st-stream-card {
+    grid-template-columns: 74px minmax(0, 1fr);
+  }
+  .st-stream-card__frames {
+    grid-column: 2;
+    max-width: 260px;
+  }
+}
+
+@container st-stage (max-width: 1040px) {
+  .st-facets-narrow-tabs {
+    display: flex;
+  }
+  .st-facets-grid {
+    grid-template-columns: 1fr;
+  }
+  .st-facets-grid[data-narrow-tab='sites'] .st-facet-slot:not([data-facet='sites']),
+  .st-facets-grid[data-narrow-tab='apps'] .st-facet-slot:not([data-facet='apps']),
+  .st-facets-grid[data-narrow-tab='paths'] .st-facet-slot:not([data-facet='paths']),
+  .st-facets-grid[data-narrow-tab='keywords'] .st-facet-slot:not([data-facet='keywords']) {
+    display: none;
+  }
+}
+
+@container st-stage (max-width: 1020px) {
+  .st-day-bento {
+    grid-template-columns: 1fr 1fr;
+  }
+  .st-week-top,
+  .st-week-bottom {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container st-stage (max-width: 760px) {
+  .st-toolbar {
+    grid-template-columns: auto 1fr auto;
+    padding: 5px 8px;
+  }
+  .st-toolbar__label-hide {
+    display: none;
+  }
+  .st-search-box {
+    width: 120px;
+  }
+  .st-day-bento,
+  .st-day-bottom,
+  .st-treemap,
+  .st-month-kpis,
+  .st-facets-grid {
+    grid-template-columns: 1fr;
+  }
+  .st-flow-stage__footer {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .st-vtl__blocks-col {
+    right: 44px;
+  }
+  .st-vtl__cal-col {
+    display: none;
+  }
+  .st-drifty__colhead,
+  .st-drifty__grid-body {
+    grid-template-columns: 34px minmax(0, 1fr);
+  }
+  .st-drifty__log-head,
+  .st-drifty__log-col {
+    display: none;
+  }
+  .st-rings-card {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+}

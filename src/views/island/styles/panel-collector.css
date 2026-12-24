@@ -1,0 +1,64 @@
+/* ==================== 灵动岛剪贴板收集模式常驻状态条 ==================== */
+
+.isl-collector-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  margin: 0 10px 4px;
+  border-radius: 999px;
+  background: rgba(48, 209, 88, 0.16);
+  border: 0.5px solid rgba(48, 209, 88, 0.34);
+  color: #dfffe8;
+  font-size: 11px;
+}
+
+.isl-collector-bar__target {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.isl-collector-bar__target span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.isl-collector-bar__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.isl-collector-bar__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.14);
+  color: inherit;
+  cursor: pointer;
+}
+
+.isl-collector-bar__btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.isl-collector-bar__btn.is-stop {
+  background: rgba(255, 69, 58, 0.28);
+  color: #ffd6d4;
+}

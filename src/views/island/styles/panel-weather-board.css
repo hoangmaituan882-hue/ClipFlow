@@ -1,0 +1,642 @@
+/* ───────────────────────── 天气面板（瑞士博朗三档容器查询自适应双板） ───────────────────────── */
+.isl-wboard {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 6px 10px 10px;
+  box-sizing: border-box;
+  container-name: weather;
+  container-type: size;
+  color: #fff;
+}
+
+.isl-wboard.is-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.isl-wb__shell {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1.07fr) minmax(0, 0.93fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 8px;
+}
+
+/* 板块 A：语义色块实况主卡（晴日博朗黄 #ffd400 / 多云雾蓝 #a9c3ce / 夜间深靛蓝） */
+.isl-wb__hero {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 20px;
+  padding: 12px 14px 12px;
+  box-sizing: border-box;
+  background: var(--w-bg, #a9c3ce);
+  color: var(--w-ink, #0a0a0c);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  transition:
+    background-color 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 240ms ease,
+    opacity 200ms ease;
+}
+
+.isl-wb__hero.is-stale .isl-wb__temp {
+  opacity: 0.72;
+}
+
+/* 右上角极轻操作组：平时隐匿保持纯正瑞士平面质感，悬停 / 聚焦流畅浮现 */
+.isl-wb__tools {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--w-bg, #a9c3ce) 92%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+.isl-wb__hero:hover .isl-wb__tools,
+.isl-wb__hero:focus-within .isl-wb__tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .isl-wb__tools {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.isl-wb__tool {
+  width: 21px;
+  height: 21px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--w-subtle, rgba(10, 10, 12, 0.08));
+  color: var(--w-ink, #0a0a0c);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 130ms ease, transform 130ms ease;
+}
+
+.isl-wb__tool:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--w-ink, #0a0a0c) 16%, transparent);
+}
+
+.isl-wb__tool:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.isl-wb__tool:focus-visible {
+  outline: 1.5px solid var(--w-ink, #0a0a0c);
+  outline-offset: 1px;
+}
+
+.isl-wb__tool.is-warn {
+  background: rgba(255, 69, 58, 0.9);
+  color: #fff;
+}
+
+/* 默认（图 1 横向紧凑态）：左卡上下排布（顶部图标+天气词 · 中部巨型 24° · 底部城市名） */
+.isl-wb__hero-head {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.isl-wb__cond-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.15;
+  color: var(--w-ink, #0a0a0c);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.isl-wb__temp {
+  display: inline-flex;
+  align-items: flex-start;
+  font-size: 50px;
+  font-weight: 400;
+  line-height: 0.94;
+  letter-spacing: -0.045em;
+  color: var(--w-ink, #0a0a0c);
+}
+
+.isl-wb__deg {
+  font-size: 0.84em;
+  line-height: 0.96;
+  margin-left: 1px;
+}
+
+.isl-wb__big-ico {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--w-ink, #0a0a0c);
+  flex-shrink: 0;
+}
+
+.isl-wb__place-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.isl-wb__city-btn {
+  align-self: flex-start;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--w-ink, #0a0a0c);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 140ms ease, transform 130ms ease;
+}
+
+.isl-wb__city-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.isl-wb__city-btn:hover {
+  background: var(--w-subtle, rgba(10, 10, 12, 0.08));
+}
+
+.isl-wb__city-btn:active {
+  transform: scale(0.97);
+}
+
+.isl-wb__city-btn:focus-visible {
+  outline: 1.5px solid var(--w-ink, #0a0a0c);
+  outline-offset: 1px;
+}
+
+.isl-wb__city-nav {
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+
+.isl-wb__hl {
+  display: none;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--w-muted, rgba(10, 10, 12, 0.72));
+  white-space: nowrap;
+}
+
+.isl-wb__wind-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.isl-wb__wind-inline i {
+  font-style: normal;
+  font-size: 11px;
+}
+
+/* 逐时条：图 1 隐藏，图 2 / 图 3 显示于彩色实况卡底部 */
+.isl-wb__hourly {
+  display: none;
+  align-items: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  margin: 0 -4px;
+  padding: 2px 4px 0;
+}
+
+.isl-wb__hourly::-webkit-scrollbar {
+  display: none;
+}
+
+.isl-wb__hourly:focus-visible {
+  outline: 1.5px solid var(--w-ink, #0a0a0c);
+  outline-offset: 1px;
+  border-radius: 10px;
+}
+
+.isl-wb__hslot {
+  flex: 0 0 calc(100% / 6);
+  min-width: 48px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--w-ink, #0a0a0c);
+}
+
+.isl-wb__hhr {
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.1;
+  opacity: 0.86;
+}
+
+.isl-wb__hico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+}
+
+.isl-wb__htmp {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.1;
+}
+
+/* 板块 B：深炭灰多日预报板 */
+.isl-wb__forecast {
+  min-width: 0;
+  min-height: 0;
+  border-radius: 20px;
+  padding: 10px 13px;
+  box-sizing: border-box;
+  background: #141517;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.isl-pill.is-glass .isl-wb__forecast {
+  background: rgba(255, 255, 255, 0.075);
+  box-shadow: inset 0 0 0 0.75px rgba(255, 255, 255, 0.12);
+}
+
+.isl-wb__days {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 2px;
+  scrollbar-width: none;
+}
+
+.isl-wb__days::-webkit-scrollbar {
+  display: none;
+}
+
+.isl-wb__drow {
+  display: grid;
+  grid-template-columns: 36px 22px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-height: 25px;
+  padding: 0 2px;
+  font-size: 13px;
+}
+
+.isl-wb__dname {
+  color: rgba(255, 255, 255, 0.92);
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.isl-wb__dname.is-long {
+  display: none;
+}
+
+.isl-wb__dico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.isl-wb__dwind {
+  display: none;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.8);
+  white-space: nowrap;
+}
+
+.isl-wb__dwind i {
+  font-style: normal;
+  font-size: 11px;
+  opacity: 0.74;
+}
+
+.isl-wb__dtemps {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.isl-wb__dlo {
+  font-style: normal;
+  min-width: 22px;
+  text-align: right;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.isl-wb__dhi {
+  min-width: 22px;
+  text-align: right;
+  font-weight: 500;
+  color: #fff;
+}
+
+.isl-wb__deg-opt {
+  display: none;
+  font-weight: inherit;
+}
+
+/* ── 容器查询档位 2：中型方正上下堆叠（对应图 2，展开约 428×352） ── */
+@container weather (min-height: 236px) {
+  .isl-wb__shell {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .isl-wb__hero {
+    flex: 0 0 144px;
+    padding: 12px 16px 11px;
+  }
+
+  .isl-wb__hero-head {
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 10px;
+  }
+
+  .isl-wb__cond-row {
+    display: none;
+  }
+
+  .isl-wb__temp {
+    font-size: 46px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .isl-wb__big-ico {
+    display: inline-flex;
+  }
+
+  .isl-wb__big-ico svg {
+    width: 38px;
+    height: 38px;
+  }
+
+  .isl-wb__place-block {
+    flex: 1;
+    min-width: 0;
+    margin-left: 6px;
+    gap: 3px;
+  }
+
+  .isl-wb__city-btn {
+    font-size: 15px;
+  }
+
+  .isl-wb__hl {
+    display: inline-flex;
+  }
+
+  .isl-wb__hourly {
+    display: flex;
+    justify-content: space-between;
+  }
+
+  .isl-wb__forecast {
+    flex: 1;
+    padding: 10px 16px;
+  }
+
+  .isl-wb__days {
+    justify-content: flex-start;
+    gap: 5px;
+  }
+
+  .isl-wb__drow {
+    grid-template-columns: minmax(0, 1fr) 30px 46px 68px;
+    gap: 10px;
+    min-height: 30px;
+    font-size: 13.5px;
+  }
+
+  .isl-wb__dname.is-short {
+    display: none;
+  }
+
+  .isl-wb__dname.is-long {
+    display: block;
+  }
+
+  .isl-wb__dwind {
+    display: inline-flex;
+  }
+
+  .isl-wb__dtemps {
+    gap: 8px;
+    font-size: 13.5px;
+  }
+
+  .isl-wb__dlo,
+  .isl-wb__dhi {
+    min-width: 28px;
+  }
+
+  .isl-wb__deg-opt {
+    display: inline;
+  }
+}
+
+/* ── 容器查询档位 3：纵向编辑大卡（对应图 3，展开约 396×438） ── */
+@container weather (min-height: 344px) {
+  .isl-wb__shell {
+    gap: 9px;
+  }
+
+  .isl-wb__hero {
+    flex: 0 0 184px;
+    padding: 14px 18px 12px;
+  }
+
+  .isl-wb__hero-head {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-rows: auto auto;
+    align-items: start;
+    row-gap: 4px;
+    column-gap: 12px;
+  }
+
+  .isl-wb__temp {
+    grid-column: 1;
+    grid-row: 1;
+    font-size: 54px;
+    line-height: 0.94;
+  }
+
+  .isl-wb__big-ico {
+    grid-column: 2;
+    grid-row: 1;
+    padding-top: 2px;
+  }
+
+  .isl-wb__big-ico svg {
+    width: 46px;
+    height: 46px;
+  }
+
+  .isl-wb__place-block {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin-left: 0;
+    gap: 2px;
+  }
+
+  .isl-wb__city-btn {
+    font-size: 15.5px;
+  }
+
+  .isl-wb__hl {
+    font-size: 12px;
+  }
+
+  .isl-wb__forecast {
+    padding: 10px 18px;
+  }
+
+  .isl-wb__days {
+    gap: 2px;
+  }
+
+  .isl-wb__drow {
+    min-height: 28px;
+  }
+}
+
+/* 城市切换浮层 & 详情抽屉（覆盖于双板上方，圆角与外壳同心） */
+.isl-wb__overlay {
+  position: absolute;
+  inset: 6px 10px 10px;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  background: rgba(20, 21, 24, 0.98);
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.65),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.isl-wb__picker {
+  max-width: 280px;
+  transform-origin: top left;
+}
+
+.isl-wb__drawer {
+  transform-origin: top right;
+}
+
+.isl-wb__drawer-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.isl-wb__drawer-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.isl-wb__drawer-title strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.isl-wb__drawer-title em {
+  font-style: normal;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.isl-wb__drawer-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.isl-wb__drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 9px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.isl-wb__drawer-sum {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.isl-wb__drawer-foot {
+  margin-top: auto;
+  padding-top: 2px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.38);
+}

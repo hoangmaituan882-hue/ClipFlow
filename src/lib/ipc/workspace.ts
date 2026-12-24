@@ -77,6 +77,7 @@ export const notes = {
   setDeckRects: (rects: LogicalRect[]) => call<void>('notes_deck_set_rects', { rects }),
   setDeckDragging: (dragging: boolean) => call<void>('notes_deck_set_dragging', { dragging }),
   setDockY: (ratio: number) => call<void>('notes_deck_set_dock_y', { ratio }),
+  setDeckResting: (resting: boolean) => call<void>('notes_deck_set_resting', { resting }),
   exportNotes: (ids: string[], format: NotesExportFormat) => call<number>('notes_export', { ids, format }),
   importNotes: () => call<NoteImportResult>('notes_import'),
   listTriggers: (noteId?: string) => call<NoteTrigger[]>('notes_triggers_list', { noteId: noteId ?? null }),

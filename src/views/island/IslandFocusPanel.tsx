@@ -3,6 +3,7 @@
 // - 存在运行/暂停计时器时（≥ 1 条）自动升级为双列并发计时器工作台（对齐 live-timer.webm Frame 001）：
 //   左列随时新建第 2~6 条独立主题色倒计时或秒表；右列卡片展示每条计时器专属色彩边框、结束时刻、暂停/+1m/停止与快捷并开预设。
 
+import './styles/panel-focus.css';
 import './island-multitimer.css';
 
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';

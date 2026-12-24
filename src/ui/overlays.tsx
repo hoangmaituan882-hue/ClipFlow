@@ -4,7 +4,7 @@ import * as RadixContext from '@radix-ui/react-context-menu';
 import * as RadixDropdown from '@radix-ui/react-dropdown-menu';
 import clsx from 'clsx';
 import { Check, type LucideIcon } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 
 import { shortcutLabel } from '@/lib/platform';
 
@@ -106,6 +106,77 @@ export function ContextMenu({
         </RadixContext.Content>
       </RadixContext.Portal>
     </RadixContext.Root>
+  );
+}
+
+export function FloatingContextMenu({
+  open,
+  position,
+  items,
+  onOpenChange,
+  onClosed,
+  className,
+}: {
+  open: boolean;
+  position: { x: number; y: number } | null;
+  items: MenuItemSpec[];
+  onOpenChange: (open: boolean) => void;
+  /** 菜单收起后焦点交给调用方放（默认阻止焦点跳回 1×1 隐藏锚点） */
+  onClosed?: () => void;
+  className?: string;
+}) {
+  const lastPosRef = useRef({ x: 0, y: 0 });
+  const lastItemsRef = useRef<MenuItemSpec[]>([]);
+  if (open && position) {
+    lastPosRef.current = position;
+  }
+  if (open && items.length > 0) {
+    lastItemsRef.current = items;
+  }
+  const activePos = open && position ? position : lastPosRef.current;
+  const activeItems = open ? items : lastItemsRef.current;
+
+  return (
+    <RadixDropdown.Root open={open && activeItems.length > 0} onOpenChange={onOpenChange} modal={false}>
+      <RadixDropdown.Trigger
+        type="button"
+        aria-hidden="true"
+        tabIndex={-1}
+        style={{
+          position: 'fixed',
+          left: activePos.x,
+          top: activePos.y,
+          width: 1,
+          height: 1,
+          minWidth: 0,
+          minHeight: 0,
+          padding: 0,
+          margin: 0,
+          border: 0,
+          background: 'transparent',
+          overflow: 'hidden',
+          opacity: 0,
+          pointerEvents: 'none',
+        }}
+      />
+      <RadixDropdown.Portal>
+        <RadixDropdown.Content
+          key={`${activePos.x},${activePos.y}`}
+          className={clsx('cn-menu', className)}
+          align="start"
+          side="bottom"
+          sideOffset={0}
+          collisionPadding={8}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            onClosed?.();
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div className="cn-menu__content">{renderItems(RadixDropdown, activeItems)}</div>
+        </RadixDropdown.Content>
+      </RadixDropdown.Portal>
+    </RadixDropdown.Root>
   );
 }
 

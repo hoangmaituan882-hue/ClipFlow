@@ -4,6 +4,10 @@
 // 2. 中型方正态（Medium，~428×346，图 2）：上彩色实况卡（大温+大图标+城市与 H/L/风向 + 6 格逐时条）+ 下深炭灰 4 日含风力预报；
 // 3. 纵向大卡态（Tall，~392×432，图 3）：上编辑感大温左/大图标右 + 城市与 H/L/风向 + 逐时条 + 下深炭灰 6 日+ 完整预报列表。
 
+import './styles/panel-weather-core.css';
+import './styles/panel-weather-detail.css';
+import './styles/panel-weather-board.css';
+
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertTriangle,

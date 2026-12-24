@@ -1,6 +1,8 @@
 // 脱离式悬浮快捷胶囊：快捷 AI 问答 · 离线即时速算 · 双栏即时翻译（参考 Nusa Ask / Quick Math / Translate）。
 // 直接复用 ClipFlow 现有的 ai.chat 流式通道、translate.text（默认 B 站翻译）与安全本地数学解析器。
 
+import './styles/panel-ask.css';
+
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeftRight,

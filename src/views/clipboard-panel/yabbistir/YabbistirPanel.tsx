@@ -13,7 +13,7 @@ import './yabbistir.css';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import clsx from 'clsx';
-import { ArrowUpToLine, ChevronDown, ChevronRight, Smartphone, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -28,15 +28,22 @@ import { notify } from '@/ui/host';
 
 import { CategoryEditorView } from './YabbistirCategoryEditor';
 import {
+  YabColumnList,
+  type YabColumn,
+  type YabColumnListHandle,
+  type YabItemMeta,
+  type YabRow,
+  type YabSection,
+  type YabStackDrag,
+} from './YabColumnList';
+import {
   ActionMenuView,
   CategoryMenuView,
-  CommandRowIcon,
   ContextMenuView,
   Keycap,
   Keycaps,
   MOD_KEY,
   PinPopoverView,
-  RowIcon,
   TransformPanelView,
   type PinOption,
   type YabActionEntry,
@@ -47,15 +54,12 @@ import {
   classifyItem,
   dayBucket,
   detectTags,
-  highlightMatches,
   loadDefaultTransforms,
   matchGeneratorCommands,
   saveDefaultTransform,
   ShiftTapDetector,
-  shortRelativeTime,
   yabCategoryDotColor,
   yabTypeDotColor,
-  type YabCommandItem,
   type YabItemKind,
   type YabTargetKind,
   type YabTransform,
@@ -63,10 +67,8 @@ import {
 } from './yabTransforms';
 import {
   FLUID_SPRING_PILL,
-  FLUID_SPRING_SNAPPY,
   prefersReducedMotion,
   useFluidPresence,
-  useSpring1D,
   useSpring2D,
 } from './yabSpring';
 
@@ -88,17 +90,6 @@ function dbKindsForTypeFilter(kind: YabItemKind): ClipType[] {
     case 'text':
       return ['text'];
   }
-}
-
-/** 弹簧驱动的列表滑动选中条：连续按方向键或快扫鼠标时保持当前速度向量，零急停零跳变 */
-function FluidSelectionPill({ y, still }: { y: number; still: boolean }) {
-  const pillRef = useRef<HTMLDivElement>(null);
-  useSpring1D(y, FLUID_SPRING_SNAPPY, !still && !prefersReducedMotion(), (val) => {
-    if (pillRef.current) {
-      pillRef.current.style.transform = `translate3d(0, ${val.toFixed(2)}px, 0)`;
-    }
-  });
-  return <div ref={pillRef} className="yab-sel-pill" />;
 }
 
 /** 历史记录列头：默认只显示「历史记录」，点击后以模糊垂直过渡切换为类型分类条（2D 弹簧滑动胶囊），点「全部」收回 */
@@ -251,31 +242,6 @@ const COL_W = 360;
 
 type Layer = 'none' | 'categoryMenu' | 'categoryEditor' | 'actions' | 'pin' | 'transforms' | 'contextMenu';
 
-interface YabRow {
-  key: string;
-  item?: ClipItem;
-  command?: YabCommandItem;
-  stackNum?: number;
-}
-
-interface YabSection {
-  id: string;
-  title: string;
-  rows: YabRow[];
-}
-
-interface YabColumn {
-  id: string;
-  kind: 'stack' | 'history' | 'type' | 'category';
-  groupId?: number;
-  typeKind?: YabItemKind;
-  title: string;
-  dotColor?: string;
-  sections: YabSection[];
-  rows: YabRow[];
-  emptyMessage?: string;
-}
-
 function loadIdList(key: string): number[] {
   try {
     const raw = localStorage.getItem(key);
@@ -340,7 +306,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
   const [catOrder, setCatOrder] = useState<number[]>(loadCategoryOrder);
   const [editorSelId, setEditorSelId] = useState<number | null>(null);
   const [stackIds, setStackIds] = useState<number[]>([]);
-  const [stackDrag, setStackDrag] = useState<{ index: number; offsetY: number } | null>(null);
+  const [stackDrag, setStackDrag] = useState<YabStackDrag | null>(null);
   const [typeBarOpen, setTypeBarOpen] = useState(false);
   const [activeTypeKind, setActiveTypeKind] = useState<YabItemKind | null>(null);
   const [nudge, setNudge] = useState<'left' | 'right' | null>(null);
@@ -371,7 +337,8 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
 
   const searchRef = useRef<HTMLInputElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
-  const rowDomRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const colListHandlesRef = useRef<Map<string, YabColumnListHandle>>(new Map());
+  const keyboardScrollRef = useRef(false);
   const hidingRef = useRef(false);
   const stackDidDragRef = useRef(false);
   const shiftTap = useRef(new ShiftTapDetector());
@@ -529,10 +496,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
 
   // 预计算每条记录的分类与标签，避免每次按键/悬停/切换选中时在 120–480 行 JSX 渲染循环里重复跑正则
   const itemMetaById = useMemo(() => {
-    const map = new Map<
-      number,
-      { kind: ReturnType<typeof classifyItem>; tags: ReturnType<typeof detectTags> }
-    >();
+    const map = new Map<number, YabItemMeta>();
     for (const [id, it] of itemById) {
       map.set(id, { kind: classifyItem(it), tags: detectTags(it) });
     }
@@ -869,14 +833,13 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
   // 打开 Ctrl+P 或转换面板时，捕获当前选中行相对主面板卡片的精确锚点（关闭动效期间保持不变，防止跳动）
   useEffect(() => {
     if (layer !== 'pin' && layer !== 'transforms') return;
-    if (!selectedRow) return;
-    const el = rowDomRefs.current.get(selectedRow.key);
+    if (!activeCol || !selectedRow) return;
+    const rr = colListHandlesRef.current.get(activeCol.id)?.getRowRect(selectedIndexOf(activeCol));
     const sheet = sheetRef.current;
-    if (!el || !sheet) {
+    if (!rr || !sheet) {
       setOverlayAnchor(null);
       return;
     }
-    const rr = el.getBoundingClientRect();
     const sr = sheet.getBoundingClientRect();
     setOverlayAnchor({
       top: rr.top - sr.top,
@@ -884,7 +847,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
       left: rr.left - sr.left,
       right: rr.right - sr.left,
     });
-  }, [layer, selectedRow, firstVisibleCol, visibleCols]);
+  }, [layer, activeCol, selectedRow, selectedIndexOf, firstVisibleCol, visibleCols]);
 
   // 拉取当前选中项的完整文本（用于转换面板与 Shift+Enter 精准变换）
   const detailQ = useQuery({
@@ -928,15 +891,14 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
 
   // ── 侧边 400px 预览联动（同时支持剪贴板条目与生成器命令行） ──
   const showSidePreview = useCallback(
-    (row: YabRow | undefined, colIdx: number, showsHints: boolean) => {
+    (row: YabRow | undefined, colIdx: number, colId: string, flatIdx: number, showsHints: boolean) => {
       if (!row?.item && !row?.command) {
         void clipboard.peekHide().catch(() => undefined);
         return;
       }
-      const el = rowDomRefs.current.get(row.key);
+      const rr = colListHandlesRef.current.get(colId)?.getRowRect(flatIdx);
       const sheet = sheetRef.current;
-      if (!el || !sheet) return;
-      const rr = el.getBoundingClientRect();
+      if (!rr || !sheet) return;
       const sr = sheet.getBoundingClientRect();
       const visCol = Math.max(0, colIdx - firstVisibleCol);
       if (row.command) {
@@ -986,13 +948,13 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
       }
       return;
     }
-    if (spacePreview) {
+    if (spacePreview && activeCol) {
       window.clearTimeout(hoverTimerRef.current);
       window.clearTimeout(hoverLeaveTimerRef.current);
       hoverPreviewOpenRef.current = false;
-      showSidePreview(selectedRow, safeFocusedCol, true);
+      showSidePreview(selectedRow, safeFocusedCol, activeCol.id, selectedIndexOf(activeCol), true);
     }
-  }, [visible, layer, spacePreview, selectedRow, safeFocusedCol, showSidePreview]);
+  }, [visible, layer, spacePreview, activeCol, selectedRow, safeFocusedCol, selectedIndexOf, showSidePreview]);
 
   // ── 隐藏与弹出生命周期 ──
   const hide = useCallback(() => {
@@ -1069,6 +1031,8 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
       setNowMs(Date.now());
       shiftTap.current.reset();
       hoverLockedRef.current = false;
+      keyboardScrollRef.current = false;
+      for (const h of colListHandlesRef.current.values()) h.scrollToTop();
       void clipboard.peekHide().catch(() => undefined);
       void qc.invalidateQueries({ queryKey: ['yab-clips'] });
       void qc.invalidateQueries({ queryKey: ['clip-groups'] });
@@ -1260,6 +1224,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
 
   const moveStackItemToTop = useCallback((idx: number) => {
     if (idx <= 0) return;
+    keyboardScrollRef.current = true;
     setStackIds((prev) => {
       if (idx >= prev.length) return prev;
       const next = [...prev];
@@ -1947,6 +1912,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
     (delta: number) => {
       if (!activeCol || !activeCol.rows.length) return;
       hoverLockedRef.current = true;
+      keyboardScrollRef.current = true;
       window.clearTimeout(hoverTimerRef.current);
       window.clearTimeout(hoverLeaveTimerRef.current);
       if (hoverPreviewOpenRef.current && !spacePreview) {
@@ -1956,10 +1922,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
       setColSelections((prev) => {
         const cur = prev[activeCol.id] ?? 0;
         const next = Math.min(Math.max(0, cur + delta), activeCol.rows.length - 1);
-        const row = activeCol.rows[next];
-        if (row) {
-          requestAnimationFrame(() => rowDomRefs.current.get(row.key)?.scrollIntoView({ block: 'nearest' }));
-        }
+        if (next === cur) return prev;
         return { ...prev, [activeCol.id]: next };
       });
     },
@@ -1994,6 +1957,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
       const idx = selectedIndexOf(activeCol);
       const target = idx + delta;
       if (target < 0 || target >= stackIds.length) return;
+      keyboardScrollRef.current = true;
       setStackIds((prev) => {
         const next = [...prev];
         const [moved] = next.splice(idx, 1);
@@ -2426,6 +2390,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
       setSpacePreview(false);
       setStackDrag(null);
       stackDidDragRef.current = false;
+      keyboardScrollRef.current = false;
       void clipboard.peekHide().catch(() => undefined);
       setFocusedCol(colIdx);
       setColSelections((p) => ({ ...p, [colId]: flatIdx }));
@@ -2437,6 +2402,53 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
       openLayer('contextMenu');
     },
     [openLayer],
+  );
+
+  const handleRowMouseEnter = useCallback(
+    (colIdx: number, colId: string, flatIdx: number, row: YabRow) => {
+      pointerOnRowRef.current = true;
+      window.clearTimeout(hoverLeaveTimerRef.current);
+      if ((!row.command && stackDrag !== null) || !acceptsHover()) return;
+      keyboardScrollRef.current = false;
+      setFocusedCol(colIdx);
+      setColSelections((p) => (p[colId] === flatIdx ? p : { ...p, [colId]: flatIdx }));
+      window.clearTimeout(hoverTimerRef.current);
+      if (layer === 'none' && !spacePreview) {
+        const delay = hoverPreviewOpenRef.current ? 24 : 300;
+        hoverTimerRef.current = window.setTimeout(() => {
+          hoverPreviewOpenRef.current = true;
+          showSidePreview(row, colIdx, colId, flatIdx, false);
+        }, delay);
+      }
+    },
+    [stackDrag, acceptsHover, layer, spacePreview, showSidePreview],
+  );
+
+  const handleRowMouseLeave = useCallback(() => {
+    pointerOnRowRef.current = false;
+    window.clearTimeout(hoverTimerRef.current);
+    if (hoverPreviewOpenRef.current && !spacePreview && layer === 'none') {
+      window.clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = window.setTimeout(() => {
+        if (pointerInPreviewRef.current || pointerOnRowRef.current) return;
+        hoverPreviewOpenRef.current = false;
+        void clipboard.peekHide().catch(() => undefined);
+      }, 180);
+    }
+  }, [spacePreview, layer]);
+
+  const handleRowClick = useCallback(
+    (e: React.MouseEvent, colIdx: number, colId: string, flatIdx: number, row: YabRow) => {
+      if (row.stackNum !== undefined && stackDidDragRef.current) {
+        stackDidDragRef.current = false;
+        return;
+      }
+      keyboardScrollRef.current = false;
+      setFocusedCol(colIdx);
+      setColSelections((p) => ({ ...p, [colId]: flatIdx }));
+      pasteRow(row, e.shiftKey);
+    },
+    [pasteRow],
   );
 
   // 搜索结果总数（聚焦列）
@@ -2451,29 +2463,6 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
   // 底栏当前层（1:1 复刻 ActionBarView.swift）
   const footerLayer: 'actions' | 'shift' | 'ctrl' =
     ctrlHeld && layer !== 'transforms' ? 'ctrl' : shiftHeld && layer === 'none' && shiftReturnTarget ? 'shift' : 'actions';
-
-  // 计算每列滑动选中条的精确 Y 坐标
-  const pillTopFor = (col: YabColumn): number | null => {
-    if (!col.rows.length) return null;
-    const selIdx = selectedIndexOf(col);
-    const row = col.rows[selIdx];
-    if (!row) return null;
-    const dom = rowDomRefs.current.get(row.key);
-    if (dom) return dom.offsetTop;
-    // 首次未测量时的精确理论值：paddingTop 2 + 之前各分节标题(首节 21px，后续 29px) + 行(40px)
-    let y = 2;
-    let seen = 0;
-    for (let sIdx = 0; sIdx < col.sections.length; sIdx++) {
-      const sec = col.sections[sIdx]!;
-      if (sec.title) y += sIdx === 0 ? 21 : 29;
-      if (selIdx < seen + sec.rows.length) {
-        return y + (selIdx - seen) * 40;
-      }
-      y += sec.rows.length * 40;
-      seen += sec.rows.length;
-    }
-    return 2;
-  };
 
   // 列展示列表（含收窄期退场列）
   const displayedColumns = leavingCols.length ? [...columns, ...leavingCols] : columns;
@@ -2543,7 +2532,9 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
             autoComplete="off"
             onChange={(e) => {
               setQuery(e.target.value);
+              keyboardScrollRef.current = false;
               setColSelections({});
+              for (const h of colListHandlesRef.current.values()) h.scrollToTop();
               if (layer !== 'none') closeLayer(false);
             }}
             onCompositionStart={() => setComposing(true)}
@@ -2589,8 +2580,6 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
               const isEntering = !isLeaving && enteringColSet.has(col.id);
               const isFocused = !isLeaving && colIdx === safeFocusedCol;
               const selIdx = selectedIndexOf(col);
-              const pillY = pillTopFor(col);
-              let rowCounter = 0;
 
               return (
                 <section
@@ -2663,286 +2652,31 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
                       </>
                     )}
                   </div>
-                  <div className="yab-col__list">
-                    <div
-                      key={col.kind === 'type' ? `rows-${col.typeKind}` : 'rows'}
-                      className={clsx('yab-col__rows', col.kind === 'type' && 'yab-col__rows--swap')}
-                    >
-                      {pillY !== null && !(col.kind === 'stack' && stackDrag !== null) && (
-                        <FluidSelectionPill y={pillY} still={still} />
-                      )}
-                      {col.sections.map((sec, secIdx) => (
-                        <div key={sec.id}>
-                          {sec.title && (
-                            <div className={clsx('yab-section-title', secIdx === 0 && 'yab-section-title--first')}>
-                              {sec.title}
-                            </div>
-                          )}
-                          {sec.rows.map((row) => {
-                            const flatIdx = rowCounter++;
-                            const showIdxKey = isFocused && ctrlHeld && layer !== 'transforms' && flatIdx < 9;
-                            const isSelected = flatIdx === selIdx;
-
-                            if (row.command) {
-                              const cmd = row.command;
-                              return (
-                                <div
-                                  key={row.key}
-                                  ref={(el) => {
-                                    if (el) rowDomRefs.current.set(row.key, el);
-                                    else rowDomRefs.current.delete(row.key);
-                                  }}
-                                  className="yab-row"
-                                  aria-selected={isSelected}
-                                  onMouseEnter={() => {
-                                    pointerOnRowRef.current = true;
-                                    window.clearTimeout(hoverLeaveTimerRef.current);
-                                    if (!acceptsHover()) return;
-                                    setFocusedCol(colIdx);
-                                    setColSelections((p) => ({ ...p, [col.id]: flatIdx }));
-                                    window.clearTimeout(hoverTimerRef.current);
-                                    if (layer === 'none' && !spacePreview) {
-                                      const delay = hoverPreviewOpenRef.current ? 24 : 300;
-                                      hoverTimerRef.current = window.setTimeout(() => {
-                                        hoverPreviewOpenRef.current = true;
-                                        showSidePreview(row, colIdx, false);
-                                      }, delay);
-                                    }
-                                  }}
-                                  onMouseLeave={() => {
-                                    pointerOnRowRef.current = false;
-                                    window.clearTimeout(hoverTimerRef.current);
-                                    if (hoverPreviewOpenRef.current && !spacePreview && layer === 'none') {
-                                      window.clearTimeout(hoverLeaveTimerRef.current);
-                                      hoverLeaveTimerRef.current = window.setTimeout(() => {
-                                        if (pointerInPreviewRef.current || pointerOnRowRef.current) return;
-                                        hoverPreviewOpenRef.current = false;
-                                        void clipboard.peekHide().catch(() => undefined);
-                                      }, 180);
-                                    }
-                                  }}
-                                  onClick={(e) => {
-                                    setFocusedCol(colIdx);
-                                    setColSelections((p) => ({ ...p, [col.id]: flatIdx }));
-                                    pasteRow(row, e.shiftKey);
-                                  }}
-                                  onContextMenu={(e) => openContextMenu(e, colIdx, col.id, flatIdx)}
-                                >
-                                  <span className="yab-row__slot">
-                                    <span className={clsx('yab-row__icon-wrap', showIdxKey && 'yab-row__icon-wrap--hidden')}>
-                                      <CommandRowIcon icon={cmd.icon} />
-                                    </span>
-                                    <span className={clsx('yab-row__idx-wrap', showIdxKey && 'yab-row__idx-wrap--show')}>
-                                      <Keycap label={String(flatIdx + 1)} />
-                                    </span>
-                                  </span>
-                                  <span className="yab-cmd-body">
-                                    <span className="yab-cmd-title">{cmd.title}</span>
-                                    {cmd.hint && (
-                                      <span
-                                        className={clsx(
-                                          'yab-cmd-inline-hint',
-                                          cmd.hintIsMono && 'yab-cmd-inline-hint--mono',
-                                        )}
-                                      >
-                                        {cmd.hint}
-                                      </span>
-                                    )}
-                                  </span>
-                                  <span className="yab-tag-chip">{cmd.extensionName}</span>
-                                </div>
-                              );
-                            }
-
-                            const it = row.item!;
-                            const cachedMeta = itemMetaById.get(it.id);
-                            const kind = cachedMeta ? cachedMeta.kind : classifyItem(it);
-                            const tags = cachedMeta ? cachedMeta.tags : detectTags(it);
-                            const rawTitle =
-                              kind === 'otp' && otpMask
-                                ? '••••••'
-                                : kind === 'image'
-                                  ? it.width && it.height
-                                    ? `${t('yab.kind.image')} ${it.width}×${it.height}`
-                                    : t('yab.kind.image')
-                                  : kind === 'files'
-                                    ? (it.files[0]?.split(/[\\/]/).pop() ?? t('yab.kind.files')) +
-                                      (it.files.length > 1 ? ` +${it.files.length - 1}` : '')
-                                    : (it.preview ?? '').replace(/\s+/g, ' ').trim() || t(`yab.kind.${kind}`);
-                            const parts = highlightMatches(rawTitle.slice(0, 160), query);
-                            const isStackRow = row.stackNum !== undefined;
-                            const stackIdx = isStackRow ? row.stackNum! - 1 : -1;
-                            const isDraggingThis = isStackRow && stackDrag !== null && stackDrag.index === stackIdx;
-                            let stackRowStyle: React.CSSProperties | undefined;
-                            if (isStackRow && stackDrag !== null) {
-                              if (isDraggingThis) {
-                                stackRowStyle = {
-                                  transform: `translateY(${stackDrag.offsetY}px) scale(1.015)`,
-                                  zIndex: 10,
-                                };
-                              } else {
-                                const targetIdx = Math.max(
-                                  0,
-                                  Math.min(
-                                    stackIds.length - 1,
-                                    stackDrag.index + Math.round(stackDrag.offsetY / 40),
-                                  ),
-                                );
-                                let shiftY = 0;
-                                if (stackDrag.index < targetIdx && stackIdx > stackDrag.index && stackIdx <= targetIdx) {
-                                  shiftY = -40;
-                                } else if (
-                                  stackDrag.index > targetIdx &&
-                                  stackIdx >= targetIdx &&
-                                  stackIdx < stackDrag.index
-                                ) {
-                                  shiftY = 40;
-                                }
-                                stackRowStyle = { transform: `translateY(${shiftY}px)` };
-                              }
-                            }
-
-                            return (
-                              <div
-                                key={row.key}
-                                ref={(el) => {
-                                  if (el) rowDomRefs.current.set(row.key, el);
-                                  else rowDomRefs.current.delete(row.key);
-                                }}
-                                className={clsx(
-                                  'yab-row',
-                                  isStackRow && 'yab-row--stack',
-                                  isDraggingThis && 'yab-row--stack-drag',
-                                  isStackRow && stackDrag !== null && !isDraggingThis && 'yab-row--stack-sibling',
-                                )}
-                                style={stackRowStyle}
-                                aria-selected={isSelected}
-                                onPointerDown={isStackRow ? (e) => startStackDrag(e, stackIdx) : undefined}
-                                onMouseEnter={() => {
-                                  pointerOnRowRef.current = true;
-                                  window.clearTimeout(hoverLeaveTimerRef.current);
-                                  if (stackDrag !== null || !acceptsHover()) return;
-                                  setFocusedCol(colIdx);
-                                  setColSelections((p) => ({ ...p, [col.id]: flatIdx }));
-                                  window.clearTimeout(hoverTimerRef.current);
-                                  if (layer === 'none' && !spacePreview) {
-                                    const delay = hoverPreviewOpenRef.current ? 24 : 300;
-                                    hoverTimerRef.current = window.setTimeout(() => {
-                                      hoverPreviewOpenRef.current = true;
-                                      showSidePreview(row, colIdx, false);
-                                    }, delay);
-                                  }
-                                }}
-                                onMouseLeave={() => {
-                                  pointerOnRowRef.current = false;
-                                  window.clearTimeout(hoverTimerRef.current);
-                                  if (hoverPreviewOpenRef.current && !spacePreview && layer === 'none') {
-                                    window.clearTimeout(hoverLeaveTimerRef.current);
-                                    hoverLeaveTimerRef.current = window.setTimeout(() => {
-                                      if (pointerInPreviewRef.current || pointerOnRowRef.current) return;
-                                      hoverPreviewOpenRef.current = false;
-                                      void clipboard.peekHide().catch(() => undefined);
-                                    }, 180);
-                                  }
-                                }}
-                                onClick={(e) => {
-                                  if (isStackRow && stackDidDragRef.current) {
-                                    stackDidDragRef.current = false;
-                                    return;
-                                  }
-                                  setFocusedCol(colIdx);
-                                  setColSelections((p) => ({ ...p, [col.id]: flatIdx }));
-                                  pasteRow(row, e.shiftKey);
-                                }}
-                                onContextMenu={(e) => openContextMenu(e, colIdx, col.id, flatIdx)}
-                              >
-                                <span className="yab-row__slot">
-                                  <span className={clsx('yab-row__icon-wrap', showIdxKey && 'yab-row__icon-wrap--hidden')}>
-                                    {isStackRow ? (
-                                      <span className={clsx('yab-stack-num', row.stackNum === 1 && 'yab-stack-num--next')}>
-                                        {row.stackNum}
-                                      </span>
-                                    ) : (
-                                      <RowIcon item={it} />
-                                    )}
-                                  </span>
-                                  <span className={clsx('yab-row__idx-wrap', showIdxKey && 'yab-row__idx-wrap--show')}>
-                                    <Keycap label={String(flatIdx + 1)} />
-                                  </span>
-                                </span>
-                                <span className={clsx('yab-row__title', kind === 'code' && 'yab-row__title--mono')}>
-                                  {parts.map((pt, i) =>
-                                    pt.hit ? (
-                                      <mark key={i} className="yab-mark">
-                                        {pt.text}
-                                      </mark>
-                                    ) : (
-                                      <span key={i}>{pt.text}</span>
-                                    ),
-                                  )}
-                                </span>
-                                {isStackRow ? (
-                                  <span className="yab-row__meta yab-stack-meta">
-                                    <span className="yab-stack-time">
-                                      {tags.map((tag) => (
-                                        <span key={tag} className="yab-tag-chip">
-                                          {tag}
-                                        </span>
-                                      ))}
-                                      <span>{shortRelativeTime(it.lastUsedAt, nowMs, isZh)}</span>
-                                    </span>
-                                    {stackDrag === null && (
-                                      <span className="yab-stack-actions">
-                                        {stackIdx > 0 && (
-                                          <button
-                                            type="button"
-                                            className="yab-stack-icon-btn"
-                                            title={t('yab.stackToTop')}
-                                            onPointerDown={(e) => e.stopPropagation()}
-                                            onMouseDown={(e) => e.preventDefault()}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              moveStackItemToTop(stackIdx);
-                                            }}
-                                          >
-                                            <ArrowUpToLine size={12} strokeWidth={2} />
-                                          </button>
-                                        )}
-                                        <button
-                                          type="button"
-                                          className="yab-stack-icon-btn yab-stack-icon-btn--danger"
-                                          title={t('yab.stackRemove')}
-                                          onPointerDown={(e) => e.stopPropagation()}
-                                          onMouseDown={(e) => e.preventDefault()}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            removeStackItem(stackIdx);
-                                          }}
-                                        >
-                                          <X size={12} strokeWidth={2} />
-                                        </button>
-                                      </span>
-                                    )}
-                                  </span>
-                                ) : (
-                                  <span className="yab-row__meta">
-                                    {tags.map((tag) => (
-                                      <span key={tag} className="yab-tag-chip">
-                                        {tag}
-                                      </span>
-                                    ))}
-                                    {it.remote && <Smartphone size={11} strokeWidth={1.8} />}
-                                    <span>{shortRelativeTime(it.lastUsedAt, nowMs, isZh)}</span>
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ))}
-                      {col.emptyMessage && <div className="yab-col__empty">{col.emptyMessage}</div>}
-                    </div>
-                  </div>
+                  <YabColumnList
+                    col={col}
+                    colIdx={colIdx}
+                    isFocused={isFocused}
+                    isLeaving={isLeaving}
+                    selIdx={selIdx}
+                    still={still}
+                    showKeycaps={isFocused && ctrlHeld && layer !== 'transforms'}
+                    query={query}
+                    otpMask={otpMask}
+                    nowMs={nowMs}
+                    isZh={isZh}
+                    itemMetaById={itemMetaById}
+                    stackDrag={col.kind === 'stack' ? stackDrag : null}
+                    stackCount={col.kind === 'stack' ? stackIds.length : 0}
+                    keyboardScrollRef={keyboardScrollRef}
+                    colHandlesRef={colListHandlesRef}
+                    onRowMouseEnter={handleRowMouseEnter}
+                    onRowMouseLeave={handleRowMouseLeave}
+                    onRowClick={handleRowClick}
+                    onRowContextMenu={openContextMenu}
+                    onStartStackDrag={startStackDrag}
+                    onMoveStackItemToTop={moveStackItemToTop}
+                    onRemoveStackItem={removeStackItem}
+                  />
                 </section>
               );
             })}

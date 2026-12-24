@@ -1,0 +1,394 @@
+/* ───────────────────────── 双卡并排轻组件（2-Slot Bento） ───────────────────────── */
+.isl-bento {
+  height: 100%;
+  padding: 8px 18px 14px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  box-sizing: border-box;
+}
+
+.isl-bento__slot {
+  position: relative;
+  min-width: 0;
+  height: 100%;
+}
+
+.isl-bento__wrap {
+  width: 100%;
+  height: 100%;
+}
+
+.isl-bento__swap {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 4;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.45);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.72;
+  transition:
+    opacity 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease,
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.isl-bento__slot:hover .isl-bento__swap {
+  opacity: 1;
+}
+
+.isl-bento__swap:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+  transform: rotate(90deg);
+}
+
+.isl-bcard {
+  height: 100%;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-sizing: border-box;
+  cursor: pointer;
+  transition: background-color 150ms ease, transform 160ms ease;
+}
+
+.isl-bcard:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.isl-bcard:active {
+  transform: scale(0.975);
+}
+
+.isl-bcard__kicker {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: rgba(255, 255, 255, 0.5);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.isl-bcard__week-row {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+  text-align: center;
+}
+
+.isl-bcard__wday {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 0;
+  border-radius: 7px;
+}
+
+.isl-bcard__wday em {
+  font-style: normal;
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.isl-bcard__wday b {
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.isl-bcard__wday i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+}
+
+.isl-bcard__wday.is-today {
+  background: #ff375f;
+}
+
+.isl-bcard__wday.is-today em,
+.isl-bcard__wday.is-today b {
+  color: #fff;
+}
+
+.isl-bcard__foot {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.isl-bcard__fdot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.isl-bcard__ftext {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.7);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.isl-bcard__mid,
+.isl-bcard__input-row,
+.isl-bcard__year-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.isl-bcard__ring-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.isl-bcard__ring-box > svg:last-child {
+  position: absolute;
+}
+
+.isl-bcard__kv {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.isl-bcard__kv strong {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 21px;
+  letter-spacing: -0.02em;
+  color: #fff;
+  white-space: nowrap;
+}
+
+.isl-bcard__kv span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.5);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.isl-bcard__go {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 159, 10, 0.22);
+  color: #ff9f0a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease, transform 150ms cubic-bezier(0.2, 1.45, 0.35, 1);
+}
+
+.isl-bcard__go:hover {
+  background: rgba(255, 159, 10, 0.36);
+  color: #fff;
+}
+
+.isl-bcard__go:active {
+  transform: scale(0.9);
+}
+
+/* Bento 番茄钟迷你精密刻度预览 */
+.isl-bcard__pdial {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 4px;
+  height: 16px;
+  padding: 2px 2px 0;
+}
+
+.isl-bcard__pdial i {
+  flex: 1;
+  max-width: 2.5px;
+  height: 11px;
+  border-radius: 999px;
+  background: rgba(255, 159, 10, 0.25);
+}
+
+.isl-bcard__pdial i:nth-child(5n + 1),
+.isl-bcard__pdial i.is-mid {
+  height: 14px;
+}
+
+.isl-bcard__pdial i.is-lit {
+  background: #ff9f0a;
+}
+
+.isl-bcard__pdial i.is-mid {
+  background: #fff7e6;
+  box-shadow: 0 0 6px rgba(255, 236, 190, 0.65);
+}
+
+.isl-bcard__mbars {
+  height: 34px;
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 3.5px;
+  flex-shrink: 0;
+}
+
+.isl-bcard__mbars i {
+  width: 4.5px;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #60a5fa, #3b82f6);
+  transform-origin: bottom center;
+}
+
+.isl-bcard__flip {
+  min-width: 42px;
+  height: 36px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  font-weight: 800;
+  color: #fff;
+  flex-shrink: 0;
+}
+
+.isl-bcard__ybar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.isl-bcard__ybar i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff9f0a, #ff375f);
+  transform-origin: left center;
+}
+
+/* ── 5. BentoPanel 输入卡片重构（顶部元信息 + 大字数 + 全宽琥珀金 9 柱图） ── */
+.isl-bcard__top-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-right: 22px;
+}
+
+.isl-bcard__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 214, 10, 0.14);
+  color: #ffd60a;
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.isl-bcard__hero-num {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.isl-bcard__hero-num strong {
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 25px;
+  letter-spacing: -0.02em;
+  color: #fff;
+}
+
+.isl-bcard__hero-num span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.isl-bcard--input .isl-bcard__mbars {
+  width: 100%;
+  height: 32px;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.isl-bcard--input .isl-bcard__mbars i {
+  flex: 1;
+  width: auto;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffd60a, #ff9f0a);
+}
+
+.isl-bcard--weather {
+  background: var(--wb-bg, #a9c3ce);
+  color: var(--wb-ink, #0a0a0c);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+}
+
+.isl-bcard--weather .isl-bcard__kicker,
+.isl-bcard--weather .isl-bcard__ftext {
+  color: var(--wb-muted, rgba(10, 10, 12, 0.7));
+}
+
+.isl-bcard__wmid {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.isl-bcard__wtemp {
+  font-size: 28px;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: var(--wb-ink, #0a0a0c);
+}
+
+.isl-pill.is-glass .isl-bcard {
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}

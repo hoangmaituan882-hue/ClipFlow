@@ -1,5 +1,6 @@
 // 截图库：每次截图都会存一份，按日期分组浏览；双击用编辑器打开。
 
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { Copy, Download, FolderOpen, Images, PenLine, Pin, ScanText, Star, Trash2 } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -11,11 +12,22 @@ import { assetUrl, modKey } from '@/lib/platform';
 import { useShots } from '@/lib/queries';
 import type { Shot } from '@/lib/types';
 import { Button, EmptyState, SearchField, Spinner } from '@/ui/controls';
-import { ContextMenu, confirmDialog, notify, Tooltip } from '@/ui/overlays';
+import { FloatingContextMenu, confirmDialog, notify, type MenuItemSpec } from '@/ui/overlays';
 import { useCardDrag, useKeyHeld, useMultiPick } from '@/views/clipboard-panel/cardGestures';
 import { ghostItem, PickBar, PickCheck, usePickKeys } from '@/views/clipboard-panel/PickBar';
 
 type Filter = 'all' | 'favorite' | 'longshot' | 'gif';
+
+/** 与 main.css `.lib-grid` (`minmax(196px, 1fr)`, `gap: var(--cn-space-4)` = 16px) 对齐 */
+const LIB_MIN_COL = 196;
+const LIB_GAP = 16;
+const LIB_GROUP_GAP = 24;
+const LIB_HEADER_H = 32;
+const LIB_META_H = 32;
+
+type LibRow =
+  | { kind: 'header'; key: string; title: string }
+  | { kind: 'row'; key: string; items: Shot[]; startIdx: number; isLastInGroup: boolean };
 
 export function LibraryPage() {
   const { t } = useTranslation();
@@ -28,7 +40,8 @@ export function LibraryPage() {
   const openingTimerRef = useRef<number | null>(null);
   /** 鼠标停在上面、正在播放的那张 GIF */
   const [playing, setPlaying] = useState<number | null>(null);
-  const sentinel = useRef<HTMLDivElement>(null);
+  /** 页面共享单一右键菜单状态 */
+  const [ctxMenu, setCtxMenu] = useState<{ shot: Shot; x: number; y: number } | null>(null);
 
   useEffect(() => {
     return () => {
@@ -71,34 +84,111 @@ export function LibraryPage() {
     return out;
   }, [shots]);
 
-  useEffect(() => {
-    const el = sentinel.current;
-    if (!el) return;
-    const io = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting) && query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
-    });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [query]);
-
   const run = (p: Promise<unknown>) => void p.catch(notify.error);
 
   // 多选（按住 Ctrl 点选 / 框选）、复制、拖出窗口粘贴，和剪贴板一样（见 cardGestures）
   const bodyRef = useRef<HTMLDivElement>(null);
-  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
   const { picked, toggle: togglePick, clear: clearPicks } = useMultiPick(bodyRef, true);
+
+  // 监听滚动容器内容区宽度，按 .lib-grid (minmax(196px, 1fr), gap: 16px) 精确算列数与行高
+  const [gridWidth, setGridWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const readWidth = () => {
+      const cs = window.getComputedStyle(el);
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      return Math.max(0, el.clientWidth - padX);
+    };
+    setGridWidth(readWidth());
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const w = entry ? entry.contentRect.width : readWidth();
+      setGridWidth((prev) => (Math.abs(prev - w) >= 1 ? w : prev));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const effectiveWidth = gridWidth > 0 ? gridWidth : 848;
+  const cols = Math.max(1, Math.floor((effectiveWidth + LIB_GAP) / (LIB_MIN_COL + LIB_GAP)));
+  const cardWidth = (effectiveWidth - (cols - 1) * LIB_GAP) / cols;
+  const cardHeight = Math.round(cardWidth * (10 / 16) + LIB_META_H);
+
+  const rows = useMemo<LibRow[]>(() => {
+    const out: LibRow[] = [];
+    for (const g of groups) {
+      out.push({ kind: 'header', key: `h:${g.title}`, title: g.title });
+      for (let i = 0; i < g.items.length; i += cols) {
+        const slice = g.items.slice(i, i + cols);
+        out.push({
+          kind: 'row',
+          key: `r:${g.title}:${i}`,
+          items: slice,
+          startIdx: i,
+          isLastInGroup: i + cols >= g.items.length,
+        });
+      }
+    }
+    return out;
+  }, [groups, cols]);
+
+  const virt = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => bodyRef.current,
+    estimateSize: (i) => {
+      const row = rows[i];
+      if (!row || row.kind === 'header') return LIB_HEADER_H;
+      return cardHeight + (row.isLastInGroup ? LIB_GROUP_GAP : LIB_GAP);
+    },
+    getItemKey: (i) => rows[i]?.key ?? i,
+    overscan: 4,
+  });
+
+  useLayoutEffect(() => {
+    virt.measure();
+  }, [virt, cols, cardHeight]);
+
+  const vItems = virt.getVirtualItems();
+  const lastVirtualIndex = vItems[vItems.length - 1]?.index ?? -1;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  useEffect(() => {
+    if (rows.length > 0 && lastVirtualIndex >= rows.length - 5 && hasNextPage && !isFetchingNextPage) {
+      void fetchNextPage();
+    }
+  }, [lastVirtualIndex, rows.length, hasNextPage, isFetchingNextPage, fetchNextPage]);
+
+  // 仅在真实截图 ID 列表发生增删变更时播放 FLIP（滚动与虚拟窗口移动绝不触发）
+  const shotIdsKey = useMemo(() => shots.map((s) => s.id).join(','), [shots]);
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const prevScrollTopRef = useRef(0);
+  const prevIdsKeyRef = useRef('');
+
+  useLayoutEffect(() => {
+    prevRectsRef.current = new Map();
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [filter, debounced]);
 
   useLayoutEffect(() => {
     const el = bodyRef.current;
-    if (prevRectsRef.current.size > 0 && el) {
+    if (!el) return;
+    if (
+      prevIdsKeyRef.current !== '' &&
+      prevIdsKeyRef.current !== shotIdsKey &&
+      prevRectsRef.current.size > 0 &&
+      Math.abs(el.scrollTop - prevScrollTopRef.current) < 1
+    ) {
       const { config, playbackRate } = useMotionStore.getState();
       playFlipRects(el, prevRectsRef.current, {
         duration: Math.round((config.listDuration * config.listSpeed) / playbackRate),
         easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
       });
     }
+    prevIdsKeyRef.current = shotIdsKey;
+    prevScrollTopRef.current = el.scrollTop;
     prevRectsRef.current = captureFlipRects(el);
-  }, [shots]);
+  }, [shotIdsKey]);
+
   const ctrlHeld = useKeyHeld('Control');
   const pickMode = ctrlHeld || picked.size > 0;
   useEffect(() => clearPicks(), [filter, debounced, clearPicks]);
@@ -123,14 +213,25 @@ export function LibraryPage() {
 
   const remove = async (shot: Shot) => {
     if (await confirmDialog({ title: t('library.deleteTitle'), body: t('library.deleteBody'), confirmLabel: t('common.delete'), danger: true })) {
+      const el = bodyRef.current;
+      if (el) {
+        prevScrollTopRef.current = el.scrollTop;
+        prevRectsRef.current = captureFlipRects(el);
+      }
       run(library.remove([shot.id]));
     }
   };
 
+  const openContextMenu = (e: React.MouseEvent, shot: Shot) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu({ shot, x: e.clientX, y: e.clientY });
+  };
+
   // 卡片的回调都走这个不变的对象（里面转给每次渲染的最新版本），卡片才能 memo：
   // 鼠标移到一张 GIF 上、选中一张、按住 Ctrl 时，只有变了的那几张重新渲染，不是整页
-  const latest = useRef({ run, remove, setSelected, setPlaying, togglePick, onPointerDown, openShotEditor });
-  latest.current = { run, remove, setSelected, setPlaying, togglePick, onPointerDown, openShotEditor };
+  const latest = useRef({ run, remove, setSelected, setPlaying, togglePick, onPointerDown, openShotEditor, openContextMenu });
+  latest.current = { run, remove, setSelected, setPlaying, togglePick, onPointerDown, openShotEditor, openContextMenu };
   const actions = useMemo<ShotActions>(
     () => ({
       run: (p) => latest.current.run(p),
@@ -140,9 +241,28 @@ export function LibraryPage() {
       togglePick: (id) => latest.current.togglePick(id),
       pointerDown: (e, id) => latest.current.onPointerDown(e, id),
       openEditor: (shot) => latest.current.openShotEditor(shot),
+      contextMenu: (e, shot) => latest.current.openContextMenu(e, shot),
     }),
     [],
   );
+
+  // GIF 是动图：不能进编辑器、不能另存成图片；复制是按文件复制，贴图、识字用第一帧
+  const ctxMenuItems = useMemo<MenuItemSpec[]>(() => {
+    if (!ctxMenu) return [];
+    const s = shots.find((x) => x.id === ctxMenu.shot.id) ?? ctxMenu.shot;
+    return [
+      ...(s.kind === 'gif' ? [] : [{ label: t('library.edit'), icon: PenLine, onSelect: () => actions.openEditor(s) }]),
+      { label: t('library.copy'), icon: Copy, onSelect: () => actions.run(library.copy(s.id)) },
+      { label: t('library.pin'), icon: Pin, onSelect: () => actions.run(library.pin(s.id)) },
+      { label: t('library.ocr'), icon: ScanText, onSelect: () => actions.run(library.ocr(s.id)) },
+      { separator: true },
+      ...(s.kind === 'gif' ? [] : [{ label: t('library.saveAs'), icon: Download, onSelect: () => actions.run(library.saveAs(s.id)) }]),
+      { label: t('library.reveal'), icon: FolderOpen, onSelect: () => actions.run(library.reveal(s.id)) },
+      { label: s.favorite ? t('library.unfavorite') : t('library.favorite'), icon: Star, onSelect: () => actions.run(library.setFavorite(s.id, !s.favorite)) },
+      { separator: true },
+      { label: t('common.delete'), icon: Trash2, danger: true, onSelect: () => actions.remove(s) },
+    ];
+  }, [ctxMenu, shots, t, actions]);
 
   return (
     <section className="page">
@@ -174,33 +294,79 @@ export function LibraryPage() {
             description={debounced ? t('library.noMatchDesc') : t('library.emptyDesc')}
           />
         ) : (
-          groups.map((g) => (
-            <div key={g.title} className="lib-group">
-              <div className="lib-group__title">{g.title}</div>
-              <div className="lib-grid">
-                {g.items.map((s, i) => (
-                  <ShotCard
-                    key={s.id}
-                    shot={s}
-                    index={i}
-                    selected={selected === s.id}
-                    opening={openingId === s.id}
-                    picked={picked.has(s.id)}
-                    dragging={draggingIds.has(s.id)}
-                    pickMode={pickMode}
-                    playing={playing === s.id}
-                    actions={actions}
-                  />
-                ))}
-              </div>
-            </div>
-          ))
+          <div data-marquee-origin style={{ height: virt.getTotalSize(), position: 'relative' }}>
+            {vItems.map((v) => {
+              const row = rows[v.index];
+              if (!row) return null;
+              if (row.kind === 'header') {
+                return (
+                  <div
+                    key={row.key}
+                    data-index={v.index}
+                    ref={virt.measureElement}
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      width: '100%',
+                      transform: `translateY(${v.start}px)`,
+                      paddingBottom: 8,
+                    }}
+                  >
+                    <div className="lib-group__title" style={{ position: 'static', marginBottom: 0 }}>
+                      {row.title}
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <div
+                  key={row.key}
+                  data-index={v.index}
+                  ref={virt.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${v.start}px)`,
+                    paddingBottom: row.isLastInGroup ? LIB_GROUP_GAP : LIB_GAP,
+                  }}
+                >
+                  <div className="lib-grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+                    {row.items.map((s, i) => (
+                      <ShotCard
+                        key={s.id}
+                        shot={s}
+                        index={row.startIdx + i}
+                        selected={selected === s.id}
+                        opening={openingId === s.id}
+                        picked={picked.has(s.id)}
+                        dragging={draggingIds.has(s.id)}
+                        pickMode={pickMode}
+                        playing={playing === s.id}
+                        actions={actions}
+                      />
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
-        <div ref={sentinel} className="load-more">
+        <div className="load-more">
           {query.isFetchingNextPage && <Spinner size={16} />}
           {!query.hasNextPage && shots.length > 30 && <Button variant="ghost" size="sm" disabled>{t('library.end')}</Button>}
         </div>
       </div>
+      <FloatingContextMenu
+        open={ctxMenu !== null}
+        position={ctxMenu ? { x: ctxMenu.x, y: ctxMenu.y } : null}
+        items={ctxMenuItems}
+        onOpenChange={(open) => {
+          if (!open) setCtxMenu(null);
+        }}
+      />
     </section>
   );
 }
@@ -215,6 +381,7 @@ type ShotActions = {
   togglePick: (id: number) => void;
   pointerDown: (e: React.PointerEvent<HTMLElement>, id: number) => void;
   openEditor: (shot: Shot) => void;
+  contextMenu: (e: React.MouseEvent, shot: Shot) => void;
 };
 
 const ShotCard = memo(function ShotCard({
@@ -240,80 +407,60 @@ const ShotCard = memo(function ShotCard({
   actions: ShotActions;
 }) {
   const { t } = useTranslation();
-  // GIF 是动图：不能进编辑器、不能另存成图片；复制是按文件复制，贴图、识字用第一帧
-  const menu = [
-    ...(s.kind === 'gif' ? [] : [{ label: t('library.edit'), icon: PenLine, onSelect: () => actions.openEditor(s) }]),
-    { label: t('library.copy'), icon: Copy, onSelect: () => actions.run(library.copy(s.id)) },
-    { label: t('library.pin'), icon: Pin, onSelect: () => actions.run(library.pin(s.id)) },
-    { label: t('library.ocr'), icon: ScanText, onSelect: () => actions.run(library.ocr(s.id)) },
-    { separator: true },
-    ...(s.kind === 'gif' ? [] : [{ label: t('library.saveAs'), icon: Download, onSelect: () => actions.run(library.saveAs(s.id)) }]),
-    { label: t('library.reveal'), icon: FolderOpen, onSelect: () => actions.run(library.reveal(s.id)) },
-    { label: s.favorite ? t('library.unfavorite') : t('library.favorite'), icon: Star, onSelect: () => actions.run(library.setFavorite(s.id, !s.favorite)) },
-    { separator: true },
-    { label: t('common.delete'), icon: Trash2, danger: true, onSelect: () => actions.remove(s) },
-  ];
 
   return (
-    <ContextMenu items={menu}>
-      <div
-        className="shot"
-        data-flip-key={String(s.id)}
-        data-clip-id={s.id}
-        data-selected={selected}
-        data-opening={opening || undefined}
-        data-picked={picked}
-        data-dragging={dragging}
-        style={{ '--shot-i': Math.min(index, 8) } as React.CSSProperties}
-        onClick={(e) => {
-          e.stopPropagation();
-          if (!modKey(e)) actions.select(s.id);
-        }}
-        onDoubleClick={(e) => !modKey(e) && actions.openEditor(s)}
-        onPointerDown={(e) => actions.pointerDown(e, s.id)}
-        onMouseEnter={s.kind === 'gif' ? () => actions.hover(s.id, true) : undefined}
-        onMouseLeave={s.kind === 'gif' ? () => actions.hover(s.id, false) : undefined}
-        title={formatDateTime(s.createdAt)}
-      >
-        {pickMode && <PickCheck checked={picked} onToggle={() => actions.togglePick(s.id)} />}
-        <div className="shot__thumb">
-          {/* GIF 平时是第一帧的缩略图，鼠标移上去才播（一页动图一起播太吵，也费电） */}
-          <img src={assetUrl(playing ? s.filePath : (s.thumbPath ?? s.filePath))} alt="" loading="lazy" decoding="async" draggable={false} />
-        </div>
-        <div className="shot__meta">
-          <span>{s.sourceApp ?? formatDateTime(s.createdAt).slice(11)}</span>
-          <span className="cn-numeric">
-            {s.width}×{s.height}
-          </span>
-          <span>{formatBytes(s.sizeBytes)}</span>
-        </div>
-        <div className="shot__badge">
-          {s.kind === 'longshot' && <span>{t('library.longshot')}</span>}
-          {s.kind === 'gif' && <span>GIF</span>}
-          {s.favorite && (
-            <span>
-              <Star size={10} fill="currentColor" strokeWidth={0} />
-            </span>
-          )}
-        </div>
-        <div className="shot__hover" onClick={(e) => e.stopPropagation()}>
-          <Tooltip content={t('library.copy')}>
-            <button type="button" onClick={() => actions.run(library.copy(s.id))}>
-              <Copy size={13} strokeWidth={1.75} />
-            </button>
-          </Tooltip>
-          <Tooltip content={t('library.pin')}>
-            <button type="button" onClick={() => actions.run(library.pin(s.id))}>
-              <Pin size={13} strokeWidth={1.75} />
-            </button>
-          </Tooltip>
-          <Tooltip content={t('library.ocr')}>
-            <button type="button" onClick={() => actions.run(library.ocr(s.id))}>
-              <ScanText size={13} strokeWidth={1.75} />
-            </button>
-          </Tooltip>
-        </div>
+    <div
+      className="shot"
+      data-flip-key={String(s.id)}
+      data-clip-id={s.id}
+      data-selected={selected}
+      data-opening={opening || undefined}
+      data-picked={picked}
+      data-dragging={dragging}
+      style={{ '--shot-i': index < 8 ? index : 0 } as React.CSSProperties}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!modKey(e)) actions.select(s.id);
+      }}
+      onContextMenu={(e) => actions.contextMenu(e, s)}
+      onDoubleClick={(e) => !modKey(e) && actions.openEditor(s)}
+      onPointerDown={(e) => actions.pointerDown(e, s.id)}
+      onMouseEnter={s.kind === 'gif' ? () => actions.hover(s.id, true) : undefined}
+      onMouseLeave={s.kind === 'gif' ? () => actions.hover(s.id, false) : undefined}
+      title={formatDateTime(s.createdAt)}
+    >
+      {pickMode && <PickCheck checked={picked} onToggle={() => actions.togglePick(s.id)} />}
+      <div className="shot__thumb">
+        {/* GIF 平时是第一帧的缩略图，鼠标移上去才播（一页动图一起播太吵，也费电） */}
+        <img src={assetUrl(playing ? s.filePath : (s.thumbPath ?? s.filePath))} alt="" loading="lazy" decoding="async" draggable={false} />
       </div>
-    </ContextMenu>
+      <div className="shot__meta">
+        <span>{s.sourceApp ?? formatDateTime(s.createdAt).slice(11)}</span>
+        <span className="cn-numeric">
+          {s.width}×{s.height}
+        </span>
+        <span>{formatBytes(s.sizeBytes)}</span>
+      </div>
+      <div className="shot__badge">
+        {s.kind === 'longshot' && <span>{t('library.longshot')}</span>}
+        {s.kind === 'gif' && <span>GIF</span>}
+        {s.favorite && (
+          <span>
+            <Star size={10} fill="currentColor" strokeWidth={0} />
+          </span>
+        )}
+      </div>
+      <div className="shot__hover" onClick={(e) => e.stopPropagation()}>
+        <button type="button" data-tip={t('library.copy')} data-tip-side="bottom" onClick={() => actions.run(library.copy(s.id))}>
+          <Copy size={13} strokeWidth={1.75} />
+        </button>
+        <button type="button" data-tip={t('library.pin')} data-tip-side="bottom" onClick={() => actions.run(library.pin(s.id))}>
+          <Pin size={13} strokeWidth={1.75} />
+        </button>
+        <button type="button" data-tip={t('library.ocr')} data-tip-side="bottom" onClick={() => actions.run(library.ocr(s.id))}>
+          <ScanText size={13} strokeWidth={1.75} />
+        </button>
+      </div>
+    </div>
   );
 });

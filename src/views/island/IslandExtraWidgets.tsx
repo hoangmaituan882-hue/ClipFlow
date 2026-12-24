@@ -1,6 +1,8 @@
 // 灵动岛扩展小组件：
 // - ShelfPanel：2×2 呼吸感剪贴板卡片 + 三槽语境化拖放工作台（暂存 / 识字贴图 / 问 AI）+ 文件一键打包 ZIP / 定位 / 贴图 / 识字
 
+import './styles/panel-shelf.css';
+
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowDownToLine,

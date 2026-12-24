@@ -21,11 +21,14 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Listener, Manager, WebviewWindow};
 
 use crate::error::AppResult;
 use crate::events;
-use crate::platform::{self, FloatingKind, MonitorInfo, PhysicalRect};
+use crate::platform::{
+    self, DeckPillEvent, FloatingKind, ForegroundWatchGuard, MonitorInfo, NativeDeckPillDash,
+    NativeDeckPillSpec, PhysicalRect,
+};
 use crate::state::state;
 use crate::storage::notes::{self as store, NewNoteInput, NoteItem, UpdateNoteInput};
 use crate::wm;
@@ -146,6 +149,14 @@ struct DeckState {
     hidden_for_fullscreen: bool,
     hidden_for_capture: bool,
     memory_low: bool,
+    /// Windows 原生静息药丸接管态（为 true 时 notes-deck-watcher 挂起 0Hz，WebView2 隐藏或已销毁）
+    native_pill_active: bool,
+    /// 原生药丸是否含运行中倒计时/番茄（仅此时 watcher 按 3s 刷新进度，否则永久休眠）
+    native_has_countdown: bool,
+    /// 前端已上报进入静息态（若因点击冷却暂缓，冷却解除后自动切回原生药丸）
+    resting_requested: bool,
+    /// 静息 35s 延迟销毁 WebView2 的代际防重令牌
+    destroy_gen: u64,
     editor_cascade: u32,
 }
 
@@ -163,8 +174,19 @@ static DECK: Mutex<DeckState> = Mutex::new(DeckState {
     hidden_for_fullscreen: false,
     hidden_for_capture: false,
     memory_low: false,
+    native_pill_active: false,
+    native_has_countdown: false,
+    resting_requested: false,
+    destroy_gen: 0,
     editor_cascade: 0,
 });
+
+static NATIVE_LISTENERS_STARTED: AtomicBool = AtomicBool::new(false);
+static NATIVE_FS_GUARD: OnceLock<Mutex<Option<ForegroundWatchGuard>>> = OnceLock::new();
+
+fn native_fs_guard() -> &'static Mutex<Option<ForegroundWatchGuard>> {
+    NATIVE_FS_GUARD.get_or_init(|| Mutex::new(None))
+}
 
 static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 static WATCHER_WAKE_LOCK: Mutex<u64> = Mutex::new(0);
@@ -313,7 +335,9 @@ impl CaptureHideGuard {
         if !cfg.enabled || !cfg.exclude_from_capture {
             return None;
         }
-        if app.get_webview_window(DECK_WINDOW).is_none() {
+        let has_native = platform::is_native_deck_pill_visible();
+        let has_webview = app.get_webview_window(DECK_WINDOW).is_some();
+        if !has_native && !has_webview {
             return None;
         }
         {
@@ -326,6 +350,7 @@ impl CaptureHideGuard {
         let (tx, rx) = std::sync::mpsc::channel();
         let ui = app.clone();
         let _ = app.run_on_main_thread(move || {
+            platform::set_native_deck_pill_hidden_for_capture(true);
             if let Some(win) = ui.get_webview_window(DECK_WINDOW) {
                 platform::hide_window(&win);
             }
@@ -339,20 +364,576 @@ impl CaptureHideGuard {
 
 impl Drop for CaptureHideGuard {
     fn drop(&mut self) {
-        let should_show = {
+        let (should_show, native_active) = {
             let mut st = DECK.lock();
             st.hidden_for_capture = false;
-            !st.hidden_for_fullscreen && state(&self.app).settings.read().notes.enabled
+            (
+                !st.hidden_for_fullscreen && state(&self.app).settings.read().notes.enabled,
+                st.native_pill_active,
+            )
         };
-        if should_show {
-            let ui = self.app.clone();
-            let _ = self.app.run_on_main_thread(move || {
+        let ui = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            platform::set_native_deck_pill_hidden_for_capture(false);
+            if should_show && !native_active {
                 if let Some(win) = ui.get_webview_window(DECK_WINDOW) {
-                    let _ = platform::show_without_activate(&win);
+                    if crate::lifecycle::is_ready(DECK_WINDOW) {
+                        let _ = platform::show_without_activate(&win);
+                    }
                 }
-            });
+            }
+        });
+    }
+}
+
+// ───────────────────────── 原生静息药丸生命周期（Windows M3：零 WebView2 静息） ─────────────────────────
+
+fn parse_hex_rgb_simple(hex: &str) -> Option<(u8, u8, u8)> {
+    let s = hex.trim().strip_prefix('#')?;
+    if s.len() != 6 || !s.is_ascii() {
+        return None;
+    }
+    Some((
+        u8::from_str_radix(&s[0..2], 16).ok()?,
+        u8::from_str_radix(&s[2..4], 16).ok()?,
+        u8::from_str_radix(&s[4..6], 16).ok()?,
+    ))
+}
+
+/// 与 `src/views/notes/noteTheme.ts::paletteOf` 严格对齐的纸面 RGB 色板。
+fn note_color_rgb(color: &str) -> (u8, u8, u8) {
+    match color.trim().to_ascii_lowercase().as_str() {
+        "yellow" => (0xFD, 0xD7, 0x65),
+        "coral" | "orange" | "peach" => (0xFD, 0x9C, 0x7C),
+        "green" | "mint" => (0xA8, 0xE4, 0xCE),
+        "blue" | "sky" => (0xA7, 0xD5, 0xFD),
+        "purple" | "lavender" | "violet" => (0xD6, 0xC6, 0xFE),
+        other => parse_hex_rgb_simple(other).unwrap_or((0xA8, 0xE4, 0xCE)),
+    }
+}
+
+fn compute_deck_window_metrics(
+    monitor: &MonitorInfo,
+    edge: DockEdge,
+    dock_ratio: f64,
+) -> (i32, i32, u32, u32, LogicalRect) {
+    let s = monitor.scale_factor.max(0.5);
+    let wa = monitor.work_area;
+    let ratio = dock_ratio.clamp(0.12, 0.88);
+    match edge {
+        DockEdge::Right => {
+            let pw = (DECK_LOGICAL_WIDTH * s).round().max(1.0) as u32;
+            let ph = wa.height.max(1);
+            let px = wa.right() - pw as i32;
+            let py = wa.y;
+            let logical_h = f64::from(ph) / s;
+            let pill_y = (logical_h * ratio - 48.0).clamp(12.0, (logical_h - 96.0).max(12.0));
+            (
+                px,
+                py,
+                pw,
+                ph,
+                LogicalRect {
+                    x: DECK_LOGICAL_WIDTH - 24.0,
+                    y: pill_y,
+                    width: 24.0,
+                    height: 96.0,
+                },
+            )
+        }
+        DockEdge::Left => {
+            let pw = (DECK_LOGICAL_WIDTH * s).round().max(1.0) as u32;
+            let ph = wa.height.max(1);
+            let px = wa.x;
+            let py = wa.y;
+            let logical_h = f64::from(ph) / s;
+            let pill_y = (logical_h * ratio - 48.0).clamp(12.0, (logical_h - 96.0).max(12.0));
+            (
+                px,
+                py,
+                pw,
+                ph,
+                LogicalRect {
+                    x: 0.0,
+                    y: pill_y,
+                    width: 24.0,
+                    height: 96.0,
+                },
+            )
+        }
+        DockEdge::Bottom => {
+            let pw = wa.width.max(1);
+            let ph = (DECK_BOTTOM_HEIGHT * s).round().max(1.0) as u32;
+            let px = wa.x;
+            let py = wa.bottom() - ph as i32;
+            let logical_w = f64::from(pw) / s;
+            let pill_x = (logical_w * ratio - 48.0).clamp(12.0, (logical_w - 96.0).max(12.0));
+            (
+                px,
+                py,
+                pw,
+                ph,
+                LogicalRect {
+                    x: pill_x,
+                    y: DECK_BOTTOM_HEIGHT - 24.0,
+                    width: 96.0,
+                    height: 24.0,
+                },
+            )
         }
     }
+}
+
+fn build_native_pill_spec(
+    app: &AppHandle,
+) -> Option<(NativeDeckPillSpec, MonitorInfo, DockEdge, f64, bool)> {
+    let cfg = state(app).settings.read().notes.clone();
+    if !cfg.enabled {
+        return None;
+    }
+    let monitor = primary_monitor()?;
+    let edge = DockEdge::parse(&cfg.dock_edge);
+    let edge_u8 = match edge {
+        DockEdge::Right => 0,
+        DockEdge::Left => 1,
+        DockEdge::Bottom => 2,
+    };
+    let stack_style = cfg.dock_style.eq_ignore_ascii_case("stack");
+    let now = crate::storage::now_ms();
+
+    let (items, triggers) = state(app)
+        .db
+        .with_read(|c| {
+            let notes = store::list(
+                c,
+                &store::NoteQuery {
+                    status: Some("active".to_string()),
+                    keyword: None,
+                    folder_id: None,
+                },
+            )?;
+            let trigs = crate::storage::note_triggers::list_all(c)?;
+            Ok((notes, trigs))
+        })
+        .unwrap_or_default();
+
+    let mut countdown_by_note: HashMap<String, (i64, f32)> = HashMap::new();
+    let mut overdue_notes: HashSet<String> = HashSet::new();
+    for tr in &triggers {
+        if tr.status == "fired" {
+            overdue_notes.insert(tr.note_id.clone());
+        }
+        if (tr.kind == "countdown" || tr.kind == "pomodoro")
+            && (tr.status == "armed" || tr.status == "snoozed")
+            && !tr.paused
+        {
+            if let Some(fire_at) = tr.fire_at_ms {
+                let rem = (fire_at - now).max(0);
+                let total = tr.duration_ms.unwrap_or(rem).max(1_000);
+                let prog = (rem as f32 / total as f32).clamp(0.08, 1.0);
+                let replace = countdown_by_note
+                    .get(&tr.note_id)
+                    .is_none_or(|&(prev_rem, _)| rem < prev_rem);
+                if replace {
+                    countdown_by_note.insert(tr.note_id.clone(), (rem, prog));
+                }
+            }
+        }
+    }
+
+    let dashes: Vec<NativeDeckPillDash> = items
+        .into_iter()
+        .take(10)
+        .map(|n| NativeDeckPillDash {
+            rgb: note_color_rgb(&n.color),
+            pinned: n.pinned,
+            timer_progress: countdown_by_note.get(&n.id).map(|&(_, p)| p),
+            overdue: overdue_notes.contains(&n.id),
+        })
+        .collect();
+    let has_countdown = dashes.iter().any(|d| d.timer_progress.is_some());
+
+    let ratio = cfg.dock_y_ratio.clamp(0.12, 0.88);
+    let spec = NativeDeckPillSpec {
+        edge: edge_u8,
+        stack_style,
+        dock_ratio: ratio,
+        dashes,
+        work_area: monitor.work_area,
+        scale: monitor.scale_factor.max(0.5) as f32,
+        // 静息态保持 capturable = true 避免 Win10 HDR 黑条；抓屏瞬间改由 CaptureHideGuard 同步 SW_HIDE。
+        capturable: true,
+    };
+    Some((spec, monitor, edge, ratio, has_countdown))
+}
+
+fn sync_deck_metrics_from_monitor(monitor: &MonitorInfo, edge: DockEdge, ratio: f64) {
+    let (px, py, pw, ph, default_rect) = compute_deck_window_metrics(monitor, edge, ratio);
+    let mut st = DECK.lock();
+    let edge_changed = st.edge != edge;
+    st.edge = edge;
+    st.monitor_bounds = monitor.bounds;
+    st.origin = (px, py);
+    st.size = (pw, ph);
+    st.scale = monitor.scale_factor.max(0.5);
+    if edge_changed || st.rects.is_empty() {
+        st.rects = vec![default_rect];
+    }
+}
+
+fn sync_native_fullscreen_watch(app: &AppHandle, want: bool) {
+    if !platform::uses_native_deck_pill() {
+        return;
+    }
+    if !want {
+        let old = native_fs_guard().lock().take();
+        drop(old);
+        return;
+    }
+    let mut slot = native_fs_guard().lock();
+    if slot.is_some() {
+        return;
+    }
+    let app_cb = app.clone();
+    if let Some(guard) = platform::watch_foreground_changes(Arc::new(move |_| {
+        check_native_pill_fullscreen(&app_cb);
+    })) {
+        *slot = Some(guard);
+    }
+}
+
+fn check_native_pill_fullscreen(app: &AppHandle) {
+    let hide_in_fs = state(app).settings.read().notes.hide_in_fullscreen;
+    let (active, bounds, was_hidden, hidden_cap) = {
+        let st = DECK.lock();
+        (
+            st.native_pill_active,
+            st.monitor_bounds,
+            st.hidden_for_fullscreen,
+            st.hidden_for_capture,
+        )
+    };
+    if !active || hidden_cap || (!hide_in_fs && !was_hidden) {
+        return;
+    }
+    let should_hide =
+        hide_in_fs && !bounds.is_empty() && platform::is_fullscreen_on_monitor(bounds);
+    if should_hide == was_hidden {
+        return;
+    }
+    DECK.lock().hidden_for_fullscreen = should_hide;
+    if should_hide {
+        let _ = app.run_on_main_thread(platform::hide_native_deck_pill);
+    } else {
+        refresh_native_deck_pill(app);
+    }
+}
+
+fn make_pill_event_handler(app: AppHandle) -> Arc<dyn Fn(DeckPillEvent) + Send + Sync> {
+    Arc::new(move |ev| match ev {
+        DeckPillEvent::Hover { x, y } => {
+            if DECK.lock().suppress_until_leave {
+                return;
+            }
+            wake_deck_from_native_pill(&app, Some((x, y)), None, None);
+        }
+        DeckPillEvent::Click { x, y } => {
+            DECK.lock().suppress_until_leave = false;
+            wake_deck_from_native_pill(&app, Some((x, y)), None, None);
+        }
+        DeckPillEvent::RightClick => {
+            open_manager(&app, None);
+        }
+    })
+}
+
+fn ensure_native_deck_listeners(app: &AppHandle) {
+    if !platform::uses_native_deck_pill() {
+        return;
+    }
+    if NATIVE_LISTENERS_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let app_changed = app.clone();
+    app.listen(events::NOTES_CHANGED, move |_| {
+        if DECK.lock().native_pill_active {
+            refresh_native_deck_pill(&app_changed);
+        }
+    });
+
+    let app_trigs = app.clone();
+    app.listen(events::NOTES_TRIGGERS_CHANGED, move |_| {
+        if DECK.lock().native_pill_active {
+            refresh_native_deck_pill(&app_trigs);
+        }
+    });
+
+    let app_fired = app.clone();
+    app.listen(events::NOTES_TRIGGER_FIRED, move |ev| {
+        if !DECK.lock().native_pill_active {
+            return;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
+            return;
+        };
+        if val.get("target").and_then(|v| v.as_str()) != Some("deck") {
+            return;
+        }
+        wake_deck_from_native_pill(&app_fired, None, None, Some(val));
+    });
+}
+
+/// 刷新原生静息药丸（仅在 `native_pill_active == true` 时生效，不唤醒 WebView2）。
+pub fn refresh_native_deck_pill(app: &AppHandle) {
+    if !platform::uses_native_deck_pill() || !DECK.lock().native_pill_active {
+        return;
+    }
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        refresh_native_deck_pill_blocking(&app_bg, true);
+    });
+}
+
+fn refresh_native_deck_pill_blocking(app: &AppHandle, allow_show: bool) {
+    let Some((spec, monitor, edge, ratio, has_countdown)) = build_native_pill_spec(app) else {
+        return;
+    };
+    sync_deck_metrics_from_monitor(&monitor, edge, ratio);
+    let hide_in_fs = state(app).settings.read().notes.hide_in_fullscreen;
+    let is_fs = hide_in_fs && platform::is_fullscreen_on_monitor(monitor.bounds);
+
+    let (active, hidden_cap, countdown_changed) = {
+        let mut st = DECK.lock();
+        if !st.native_pill_active {
+            return;
+        }
+        st.hidden_for_fullscreen = is_fs;
+        let prev_cd = st.native_has_countdown;
+        st.native_has_countdown = has_countdown;
+        (st.native_pill_active, st.hidden_for_capture, prev_cd != has_countdown)
+    };
+    if !active {
+        return;
+    }
+    if countdown_changed {
+        wake_deck_watcher();
+    }
+
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !DECK.lock().native_pill_active {
+            return;
+        }
+        if is_fs {
+            platform::hide_native_deck_pill();
+            return;
+        }
+        if hidden_cap {
+            platform::update_native_deck_pill(spec);
+            return;
+        }
+        if allow_show && !platform::is_native_deck_pill_visible() {
+            let _ = platform::show_native_deck_pill(spec, make_pill_event_handler(ui));
+        } else {
+            platform::update_native_deck_pill(spec);
+        }
+    });
+}
+
+fn enter_native_pill_mode(app: &AppHandle) {
+    if !platform::uses_native_deck_pill() {
+        return;
+    }
+    let cfg = state(app).settings.read().notes.clone();
+    if !cfg.enabled {
+        return;
+    }
+    let Some((spec, monitor, edge, ratio, has_countdown)) = build_native_pill_spec(app) else {
+        return;
+    };
+    let is_fs = cfg.hide_in_fullscreen && platform::is_fullscreen_on_monitor(monitor.bounds);
+    let (px, py, pw, ph, default_rect) = compute_deck_window_metrics(&monitor, edge, ratio);
+
+    let (gen, hidden_cap) = {
+        let mut st = DECK.lock();
+        if !st.resting_requested
+            || st.dragging
+            || st.dock_hover_active
+            || st.pointer_inside
+            || st.suppress_until_leave
+        {
+            return;
+        }
+        let edge_changed = st.edge != edge;
+        st.edge = edge;
+        st.monitor_bounds = monitor.bounds;
+        st.origin = (px, py);
+        st.size = (pw, ph);
+        st.scale = monitor.scale_factor.max(0.5);
+        if edge_changed || st.rects.is_empty() {
+            st.rects = vec![default_rect];
+        }
+        st.native_pill_active = true;
+        st.native_has_countdown = has_countdown;
+        st.hidden_for_fullscreen = is_fs;
+        st.memory_low = true;
+        st.destroy_gen = st.destroy_gen.wrapping_add(1);
+        (st.destroy_gen, st.hidden_for_capture)
+    };
+
+    wake_deck_watcher();
+    sync_native_fullscreen_watch(app, cfg.hide_in_fullscreen);
+
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !DECK.lock().native_pill_active {
+            return;
+        }
+        if !is_fs && !hidden_cap {
+            let _ = platform::show_native_deck_pill(spec, make_pill_event_handler(ui.clone()));
+        } else if is_fs {
+            platform::hide_native_deck_pill();
+        }
+        if let Some(win) = ui.get_webview_window(DECK_WINDOW) {
+            platform::hide_window(&win);
+            platform::set_webview_memory_low(&win, true);
+        }
+    });
+
+    if app.get_webview_window(DECK_WINDOW).is_some() {
+        let app_destroy = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(35)).await;
+            let should_destroy = {
+                let st = DECK.lock();
+                st.native_pill_active && st.destroy_gen == gen
+            };
+            if !should_destroy {
+                return;
+            }
+            let ui = app_destroy.clone();
+            let _ = app_destroy.run_on_main_thread(move || {
+                let still_valid = {
+                    let st = DECK.lock();
+                    st.native_pill_active && st.destroy_gen == gen
+                };
+                if !still_valid {
+                    return;
+                }
+                if let Some(win) = ui.get_webview_window(DECK_WINDOW) {
+                    platform::hide_window(&win);
+                    crate::lifecycle::forget(DECK_WINDOW);
+                    crate::web_watch::clear(DECK_WINDOW);
+                    let _ = win.destroy();
+                    platform::trim_process_memory();
+                    tracing::info!("边缘便签牌组静息超 35s，已销毁 WebView2 进程释放内存");
+                }
+            });
+        });
+    }
+}
+
+/// 前端上报牌组是否进入完全静息态：Windows 切入原生分层药丸并 35s 后销毁 WebView2。
+pub fn set_deck_resting(app: &AppHandle, resting: bool) {
+    if !platform::uses_native_deck_pill() {
+        return;
+    }
+    if !resting {
+        let mut st = DECK.lock();
+        st.resting_requested = false;
+        st.destroy_gen = st.destroy_gen.wrapping_add(1);
+        return;
+    }
+    if !state(app).settings.read().notes.enabled {
+        return;
+    }
+    {
+        let mut st = DECK.lock();
+        st.resting_requested = true;
+        if st.native_pill_active
+            || st.dragging
+            || st.dock_hover_active
+            || st.pointer_inside
+            || st.suppress_until_leave
+        {
+            return;
+        }
+    }
+    enter_native_pill_mode(app);
+}
+
+fn wake_deck_from_native_pill(
+    app: &AppHandle,
+    hover_screen_pos: Option<(i32, i32)>,
+    dock_payload: Option<DeckDockHoverPayload>,
+    trigger_payload: Option<serde_json::Value>,
+) {
+    {
+        let mut st = DECK.lock();
+        if !st.native_pill_active {
+            return;
+        }
+        st.native_pill_active = false;
+        st.resting_requested = false;
+        st.memory_low = false;
+        st.destroy_gen = st.destroy_gen.wrapping_add(1);
+        if hover_screen_pos.is_some() {
+            st.pointer_inside = true;
+        }
+    }
+
+    let app_fs = app.clone();
+    tauri::async_runtime::spawn_blocking(move || sync_native_fullscreen_watch(&app_fs, false));
+    start_watcher(app);
+    wake_deck_watcher();
+
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        crate::lifecycle::when_ready(&ui, DECK_WINDOW, create_deck_window, move |app, win| {
+            let cfg = state(app).settings.read().notes.clone();
+            if !cfg.enabled || DECK.lock().native_pill_active {
+                return;
+            }
+            let edge = DockEdge::parse(&cfg.dock_edge);
+            place_deck_on_primary(&win, edge, cfg.dock_y_ratio);
+            apply_current_region(&win);
+            platform::set_webview_memory_low(&win, false);
+            let (origin, scale, hidden_fs, hidden_cap) = {
+                let mut st = DECK.lock();
+                if hover_screen_pos.is_some() {
+                    st.pointer_inside = true;
+                }
+                (
+                    st.origin,
+                    st.scale.max(0.5),
+                    st.hidden_for_fullscreen,
+                    st.hidden_for_capture,
+                )
+            };
+            if !hidden_fs && !hidden_cap {
+                let _ = platform::show_without_activate(&win);
+            }
+            if let Some((sx, sy)) = hover_screen_pos {
+                let _ = app.emit_to(
+                    DECK_WINDOW,
+                    events::NOTES_DECK_HOVER,
+                    DeckHoverPayload {
+                        inside: true,
+                        x: f64::from(sx - origin.0) / scale,
+                        y: f64::from(sy - origin.1) / scale,
+                    },
+                );
+            }
+            if let Some(dock) = dock_payload {
+                let _ = app.emit_to(DECK_WINDOW, events::NOTES_DECK_DOCK_HOVER, dock);
+            }
+            if let Some(trig) = trigger_payload {
+                let _ = app.emit_to(DECK_WINDOW, events::NOTES_TRIGGER_FIRED, trig);
+            }
+            platform::hide_native_deck_pill();
+        });
+    });
 }
 
 /// 边缘牌组静息态进入低内存目标（触发 V8 GC / Blink 缓存收缩，仍保持可见且靠近热区前即刻唤醒）。
@@ -374,16 +955,24 @@ fn set_deck_idle_memory(app: &AppHandle, low: bool) {
 
 /// 启动或按最新设置同步边缘牌组窗口（应用就绪及设置变更时调用）。
 pub fn reconfigure(app: &AppHandle) {
+    ensure_native_deck_listeners(app);
     let cfg = state(app).settings.read().notes.clone();
     let edge = DockEdge::parse(&cfg.dock_edge);
-    let ui = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if !cfg.enabled {
-            {
-                let mut st = DECK.lock();
-                st.pointer_inside = false;
-                st.memory_low = false;
-            }
+    if !cfg.enabled {
+        {
+            let mut st = DECK.lock();
+            st.pointer_inside = false;
+            st.memory_low = false;
+            st.native_pill_active = false;
+            st.resting_requested = false;
+            st.hidden_for_fullscreen = false;
+            st.destroy_gen = st.destroy_gen.wrapping_add(1);
+        }
+        let app_fs = app.clone();
+        tauri::async_runtime::spawn_blocking(move || sync_native_fullscreen_watch(&app_fs, false));
+        let ui = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            platform::hide_native_deck_pill();
             if let Some(win) = ui.get_webview_window(DECK_WINDOW) {
                 platform::hide_window(&win);
                 crate::lifecycle::forget(DECK_WINDOW);
@@ -391,17 +980,52 @@ pub fn reconfigure(app: &AppHandle) {
                 let _ = win.destroy();
                 platform::trim_process_memory();
             }
+        });
+        wake_deck_watcher();
+        folder_sync::reconfigure(app);
+        return;
+    }
+
+    if platform::uses_native_deck_pill() {
+        let keep_webview = {
+            let st = DECK.lock();
+            !st.native_pill_active && app.get_webview_window(DECK_WINDOW).is_some()
+        };
+        if !keep_webview {
+            // 冷启动或已处于原生药丸态：零 WebView2 直接渲染原生分层静息药丸
+            {
+                let mut st = DECK.lock();
+                let was_active = st.native_pill_active;
+                st.native_pill_active = true;
+                st.resting_requested = true;
+                st.pointer_inside = false;
+                st.memory_low = true;
+                if !was_active {
+                    st.destroy_gen = st.destroy_gen.wrapping_add(1);
+                }
+            }
+            let app_bg = app.clone();
+            let want_fs = cfg.hide_in_fullscreen;
+            tauri::async_runtime::spawn_blocking(move || {
+                sync_native_fullscreen_watch(&app_bg, want_fs);
+                refresh_native_deck_pill_blocking(&app_bg, true);
+            });
+            start_watcher(app);
+            wake_deck_watcher();
+            folder_sync::reconfigure(app);
             return;
         }
+    }
+
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
         ensure_deck_window(&ui, edge, cfg.dock_y_ratio);
         DECK.lock().memory_low = false;
         if let Some(win) = ui.get_webview_window(DECK_WINDOW) {
             platform::set_webview_memory_low(&win, false);
         }
     });
-    if cfg.enabled {
-        start_watcher(app);
-    }
+    start_watcher(app);
     wake_deck_watcher();
     folder_sync::reconfigure(app);
 }
@@ -410,6 +1034,10 @@ pub fn reconfigure(app: &AppHandle) {
 pub fn reposition_deck(app: &AppHandle) {
     let cfg = state(app).settings.read().notes.clone();
     if !cfg.enabled {
+        return;
+    }
+    if DECK.lock().native_pill_active {
+        refresh_native_deck_pill(app);
         return;
     }
     let edge = DockEdge::parse(&cfg.dock_edge);
@@ -492,71 +1120,7 @@ fn place_deck_on_primary(win: &WebviewWindow, edge: DockEdge, dock_ratio: f64) {
         return;
     };
     let s = monitor.scale_factor.max(0.5);
-    let wa = monitor.work_area;
-    let ratio = dock_ratio.clamp(0.12, 0.88);
-
-    let (px, py, pw, ph, default_rect) = match edge {
-        DockEdge::Right => {
-            let pw = (DECK_LOGICAL_WIDTH * s).round().max(1.0) as u32;
-            let ph = wa.height.max(1);
-            let px = wa.right() - pw as i32;
-            let py = wa.y;
-            let logical_h = f64::from(ph) / s;
-            let pill_y = (logical_h * ratio - 48.0).clamp(12.0, (logical_h - 96.0).max(12.0));
-            (
-                px,
-                py,
-                pw,
-                ph,
-                LogicalRect {
-                    x: DECK_LOGICAL_WIDTH - 24.0,
-                    y: pill_y,
-                    width: 24.0,
-                    height: 96.0,
-                },
-            )
-        }
-        DockEdge::Left => {
-            let pw = (DECK_LOGICAL_WIDTH * s).round().max(1.0) as u32;
-            let ph = wa.height.max(1);
-            let px = wa.x;
-            let py = wa.y;
-            let logical_h = f64::from(ph) / s;
-            let pill_y = (logical_h * ratio - 48.0).clamp(12.0, (logical_h - 96.0).max(12.0));
-            (
-                px,
-                py,
-                pw,
-                ph,
-                LogicalRect {
-                    x: 0.0,
-                    y: pill_y,
-                    width: 24.0,
-                    height: 96.0,
-                },
-            )
-        }
-        DockEdge::Bottom => {
-            let pw = wa.width.max(1);
-            let ph = (DECK_BOTTOM_HEIGHT * s).round().max(1.0) as u32;
-            let px = wa.x;
-            let py = wa.bottom() - ph as i32;
-            let logical_w = f64::from(pw) / s;
-            let pill_x = (logical_w * ratio - 48.0).clamp(12.0, (logical_w - 96.0).max(12.0));
-            (
-                px,
-                py,
-                pw,
-                ph,
-                LogicalRect {
-                    x: pill_x,
-                    y: DECK_BOTTOM_HEIGHT - 24.0,
-                    width: 96.0,
-                    height: 24.0,
-                },
-            )
-        }
-    };
+    let (px, py, pw, ph, default_rect) = compute_deck_window_metrics(&monitor, edge, dock_ratio);
 
     let _ = platform::place_window(win, px, py, pw, ph);
 
@@ -683,35 +1247,40 @@ fn set_deck_dock_hover(
     axis_pos: f64,
     edge: DockEdge,
 ) {
-    let changed = {
+    let (changed, was_native) = {
         let mut st = DECK.lock();
         let prev = st.dock_hover_active;
         st.dock_hover_active = active;
         if active {
             st.pointer_inside = false;
         }
-        prev != active
+        (prev != active, st.native_pill_active)
     };
+    let payload = DeckDockHoverPayload {
+        active,
+        note_id: note_id.to_string(),
+        color: color.to_string(),
+        y: axis_pos,
+        edge,
+    };
+    if active && was_native {
+        wake_deck_from_native_pill(app, None, Some(payload), None);
+        return;
+    }
     if changed {
         if active {
             set_deck_idle_memory(app, false);
         }
         refresh_deck_region(app);
     }
-    let _ = app.emit_to(
-        DECK_WINDOW,
-        events::NOTES_DECK_DOCK_HOVER,
-        DeckDockHoverPayload {
-            active,
-            note_id: note_id.to_string(),
-            color: color.to_string(),
-            y: axis_pos,
-            edge,
-        },
-    );
+    let _ = app.emit_to(DECK_WINDOW, events::NOTES_DECK_DOCK_HOVER, payload);
 }
 
 fn emit_deck_pulse(app: &AppHandle, color: &str) {
+    if DECK.lock().native_pill_active {
+        platform::pulse_native_deck_pill(note_color_rgb(color));
+        return;
+    }
     set_deck_idle_memory(app, false);
     let _ = app.emit_to(
         DECK_WINDOW,
@@ -757,11 +1326,55 @@ fn watcher_loop(app: AppHandle) {
             stuck_drag_since = None;
             last_cursor = None;
             idle_ticks = 0;
+            resting_since = None;
             // 关闭边缘便签时彻底 Condvar 休眠（0 CPU 唤醒），再次开启由 reconfigure 立刻唤醒
             let mut seq = WATCHER_WAKE_LOCK.lock();
             if *seq == seen_wake {
                 WATCHER_WAKE_CV.wait(&mut seq);
             }
+            continue;
+        }
+
+        // Windows 原生药丸接管静息态时彻底挂起轮询线程（0Hz）；仅在存在运行中倒计时/番茄时每 3s 刷新进度刻度
+        let (native_active, has_countdown) = {
+            let st = DECK.lock();
+            (st.native_pill_active, st.native_has_countdown)
+        };
+        if native_active {
+            outside_since = None;
+            suppress_clear_since = None;
+            stuck_drag_since = None;
+            last_cursor = None;
+            idle_ticks = 0;
+            resting_since = None;
+            let timed_out = {
+                let mut seq = WATCHER_WAKE_LOCK.lock();
+                if *seq == seen_wake {
+                    if has_countdown {
+                        WATCHER_WAKE_CV
+                            .wait_for(&mut seq, Duration::from_secs(3))
+                            .timed_out()
+                    } else {
+                        WATCHER_WAKE_CV.wait(&mut seq);
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if timed_out && DECK.lock().native_pill_active {
+                refresh_native_deck_pill_blocking(&app, false);
+            }
+            continue;
+        }
+
+        // 从原生药丸冷启动 WebView2 的过渡窗口内等待页面报到，避免提前误判离场
+        if platform::uses_native_deck_pill()
+            && (app.get_webview_window(DECK_WINDOW).is_none()
+                || !crate::lifecycle::is_ready(DECK_WINDOW))
+        {
+            outside_since = None;
+            std::thread::sleep(Duration::from_millis(40));
             continue;
         }
 
@@ -924,7 +1537,20 @@ fn watcher_loop(app: AppHandle) {
                 let since = *suppress_clear_since.get_or_insert_with(Instant::now);
                 if since.elapsed() >= Duration::from_millis(70) {
                     suppress_clear_since = None;
-                    DECK.lock().suppress_until_leave = false;
+                    let should_enter_native = {
+                        let mut st = DECK.lock();
+                        st.suppress_until_leave = false;
+                        platform::uses_native_deck_pill()
+                            && st.resting_requested
+                            && !st.native_pill_active
+                            && !st.dragging
+                            && !st.dock_hover_active
+                            && !st.pointer_inside
+                    };
+                    if should_enter_native {
+                        enter_native_pill_mode(&app);
+                        continue;
+                    }
                 }
             } else {
                 suppress_clear_since = None;

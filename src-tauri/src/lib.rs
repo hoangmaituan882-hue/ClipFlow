@@ -535,6 +535,7 @@ pub fn run() {
             commands::notes::notes_deck_set_rects,
             commands::notes::notes_deck_set_dragging,
             commands::notes::notes_deck_set_dock_y,
+            commands::notes::notes_deck_set_resting,
             commands::notes::notes_export,
             commands::notes::notes_import,
             commands::notes::notes_triggers_list,

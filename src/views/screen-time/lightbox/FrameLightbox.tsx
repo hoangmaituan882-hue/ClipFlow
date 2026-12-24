@@ -3,6 +3,9 @@
 // - 右检查器：应用图标与标题 + 完整时间与「在时间线中定位」+ 2×2 中性动作网格（问 AI / 收藏 / 复制文字 / 打开所在文件夹）
 //   + 「详情 | OCR 文本」双标签（支持帧内 OCR 关键词过滤高亮、逐行复制与防丢自动保存的单帧备注）+ 底部轻辅助行（复制原图 / 记为便签 / 删除）
 
+import '../styles/frames-lightbox.css';
+import '../styles/frames-lightbox-inspector.css';
+
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Bot,

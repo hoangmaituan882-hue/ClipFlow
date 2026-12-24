@@ -1,6 +1,11 @@
 // 「屏幕时间 · AI 助手」独立对话工作区（基于本机屏幕记忆 RAG 检索与多轮流式问答）。
 // 版权说明：会话栏 + 空态首页 + 范围标签 + 关联动态上下文 + 证据溯源交互设计参考 ScreenMemoDesktop (AGPL-3.0-only)。
 
+import '../styles/ai-shell.css';
+import '../styles/ai-chat.css';
+import '../styles/ai-composer.css';
+import '../styles/ai-panels.css';
+
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,

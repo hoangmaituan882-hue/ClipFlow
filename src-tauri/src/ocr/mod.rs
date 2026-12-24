@@ -932,9 +932,28 @@ fn run_job(
         let st = state(&app);
         match recognize(&app, &image, engine.as_deref(), upscale) {
             Ok(result) => {
+                // 诊断开关：自动化测试时不写识字历史、不碰剪贴板（测的是识别本身，不该留下用户看得见的记录）
+                let testing = std::env::var("CHENOCR_TEST_NO_HISTORY").is_ok_and(|v| v == "1");
+                let thumb_path = if !testing
+                    && job.record_id.is_none()
+                    && screenshot_id.is_none()
+                    && job.image_path.starts_with("ocr/")
+                {
+                    let thumb = crate::paths::thumb_rel(&job.image_path);
+                    match imaging::write_card_thumbnail(&image, &st.paths.abs(&thumb)) {
+                        Ok(()) => Some(thumb),
+                        Err(err) => {
+                            tracing::warn!("生成识字缩略图失败：{err}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 let record = repo::NewOcrRecord {
                     screenshot_id,
                     image_path: Some(job.image_path.clone()),
+                    thumb_path,
                     width: image.width(),
                     height: image.height(),
                     engine: result.engine.clone(),
@@ -944,8 +963,6 @@ fn run_job(
                     lang: None,
                     elapsed_ms: result.elapsed_ms,
                 };
-                // 诊断开关：自动化测试时不写识字历史、不碰剪贴板（测的是识别本身，不该留下用户看得见的记录）
-                let testing = std::env::var("CHENOCR_TEST_NO_HISTORY").is_ok_and(|v| v == "1");
                 let saved = match job.record_id {
                     _ if testing => Err(AppError::msg("测试中，不写识字历史")),
                     Some(id) => st
@@ -1065,7 +1082,7 @@ pub fn open_record(app: &AppHandle, record_id: i64) -> AppResult<()> {
 
 pub fn delete_record(app: &AppHandle, id: i64) -> AppResult<()> {
     let st = state(app);
-    if let Some(file) = st.db.with(|c| repo::delete(c, id))? {
+    for file in st.db.with(|c| repo::delete(c, id))? {
         let _ = std::fs::remove_file(st.paths.abs(&file));
     }
     let _ = app.emit(events::OCR_HISTORY_CHANGED, ());

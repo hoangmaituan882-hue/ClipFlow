@@ -1,0 +1,476 @@
+/* ───────────────────────── 正在播放卡片（对照图 1 + 同页同步歌词展宽） ───────────────────────── */
+.isl-media {
+  --media-accent: #ff4560;
+  position: relative;
+  height: 100%;
+  padding: 8px 20px 14px;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.isl-media__main {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  transition: flex-basis 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.isl-media.is-lyrics .isl-media__main {
+  flex: 0 0 264px;
+}
+
+.isl-media__aura {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle 130px at 14% 28%, color-mix(in srgb, var(--media-accent) 24%, transparent), transparent 72%);
+  transition: background 360ms ease;
+}
+
+.isl-media__top,
+.isl-media__progress,
+.isl-media__controls {
+  position: relative;
+}
+
+.isl-media.is-empty {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 14px;
+}
+
+.isl-media__empty-text {
+  min-width: 0;
+}
+
+.isl-media__top {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+
+.isl-media__meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.isl-media__title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.isl-media__title {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 19px;
+  color: #fff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.isl-media__badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.isl-media__artist {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 17px;
+  color: rgba(255, 255, 255, 0.52);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.isl-media__progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.isl-media__time {
+  min-width: 34px;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.48);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.isl-media__time.is-end {
+  text-align: right;
+  min-width: 38px;
+}
+
+.isl-media__track {
+  position: relative;
+  flex: 1;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.isl-media__track.is-live {
+  cursor: default;
+}
+
+.isl-media__track-bg {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+  transition: height 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.isl-media__track:hover .isl-media__track-bg,
+.isl-media__track.is-scrubbing .isl-media__track-bg {
+  height: 8px;
+}
+
+.isl-media__track-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.68);
+  transition: background-color 140ms ease;
+}
+
+.isl-media__track.is-scrubbing .isl-media__track-fill,
+.isl-media__track:hover .isl-media__track-fill {
+  background: #fff;
+}
+
+.isl-media__track.is-live .isl-media__track-fill {
+  background: #ff4560;
+}
+
+.isl-media__controls {
+  display: grid;
+  grid-template-columns: 36px 1fr 48px 1fr 36px;
+  align-items: center;
+  justify-items: center;
+  margin-bottom: 2px;
+}
+
+.isl-media__btn {
+  width: 38px;
+  height: 34px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    opacity 160ms ease,
+    transform 160ms cubic-bezier(0.2, 1.45, 0.35, 1);
+}
+
+.isl-media__btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.isl-media__btn:active:not(:disabled) {
+  transform: scale(0.88);
+}
+
+.isl-media__btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.isl-media__btn.is-primary {
+  width: 44px;
+  height: 38px;
+}
+
+.isl-media__btn.is-sub {
+  width: 32px;
+  height: 32px;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.isl-media__btn.is-sub:hover:not(:disabled) {
+  color: #fff;
+}
+
+.isl-media__play-swap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.isl-media__device-dot {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.44);
+}
+
+.isl-sys__mute {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.88);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 140ms ease,
+    transform 140ms ease;
+}
+
+.isl-sys__mute:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.isl-sys__mute:active {
+  transform: scale(0.9);
+}
+
+.isl-sys__vtrack {
+  flex: 1;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.isl-sys__vbg {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+  transition: height 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.isl-sys__vtrack:hover .isl-sys__vbg,
+.isl-sys__vtrack.is-scrubbing .isl-sys__vbg {
+  height: 8px;
+}
+
+.isl-sys__vfill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.86);
+}
+
+.isl-sys__vtrack.is-scrubbing .isl-sys__vfill {
+  background: #fff;
+}
+
+.isl-sys__vpct {
+  min-width: 34px;
+  text-align: right;
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.72);
+  white-space: nowrap;
+}
+
+/* ───────────────────────── 同页展宽实时歌词栏 ───────────────────────── */
+.isl-media__btn.is-lit {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.isl-lyr {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  padding-left: 14px;
+}
+
+.isl-lyr__divider {
+  width: 1px;
+  align-self: stretch;
+  margin: 6px 14px 6px 0;
+  background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.14) 22%, rgba(255, 255, 255, 0.14) 78%, transparent);
+  flex-shrink: 0;
+}
+
+.isl-lyr__viewport {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  position: relative;
+  mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
+}
+
+.isl-lyr__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  transition: transform 520ms cubic-bezier(0.34, 1.32, 0.5, 1);
+}
+
+.isl-lyr__list li {
+  min-height: 24px;
+  padding: 4.5px 0;
+  display: flex;
+  align-items: center;
+  transform-origin: left center;
+  transform: scale(0.92);
+  opacity: 0.34;
+  transition:
+    transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 260ms ease,
+    color 220ms ease;
+}
+
+.isl-lyr__list li.is-on {
+  transform: scale(1);
+  opacity: 1;
+}
+
+.isl-lyr__list li.is-peek {
+  transform: scale(0.97);
+  opacity: 0.78;
+}
+
+.isl-lyr__list li button {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.38;
+  text-align: left;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  word-break: break-word;
+  cursor: pointer;
+}
+
+.isl-lyr__list li:hover {
+  opacity: 0.84;
+}
+
+.isl-lyr__state {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.44);
+  text-align: center;
+  padding: 0 8px;
+}
+
+.isl-lyr__plain {
+  height: 100%;
+  overflow-y: auto;
+  padding: 12px 2px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: rgba(255, 255, 255, 0.72);
+  white-space: pre-wrap;
+  scrollbar-width: none;
+}
+
+.isl-lyr__plain::-webkit-scrollbar {
+  display: none;
+}
+
+/* ── 3. MediaPanel 进度条悬停预览气泡 + 右下角滑出快捷音量条 ── */
+.isl-media__seek-tip {
+  position: absolute;
+  bottom: calc(100% + 1px);
+  transform: translateX(-50%);
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(18, 20, 28, 0.94);
+  box-shadow:
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.18),
+    0 4px 12px rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.isl-media__vol-pop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 42px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(22, 24, 34, 0.94);
+  -webkit-backdrop-filter: blur(14px) saturate(1.5);
+  backdrop-filter: blur(14px) saturate(1.5);
+  box-shadow:
+    inset 0 0 0 0.75px rgba(255, 255, 255, 0.16),
+    0 10px 24px rgba(0, 0, 0, 0.5);
+}
+
+/* 父级毛玻璃面板已做过一次高斯模糊，嵌套子浮层免去重复 GPU 回读 */
+.isl-pill.is-glass .isl-media__vol-pop {
+  background: rgba(20, 22, 32, 0.96);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .isl-lyr__list,
+  .isl-lyr__list li {
+    transition: none;
+  }
+}

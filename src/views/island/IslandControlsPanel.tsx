@@ -4,6 +4,9 @@
 // - 中部 6 枚圆形快捷动作（勿扰模式 / 节电模式 / 闭麦 / 通知中心 / 灵动岛工作台 / 刷新）
 // - 底部双原生 <input type="range"> 音量与亮度滑块（遵循无障碍与键盘支持）
 
+import './styles/panel-controls-core.css';
+import './styles/panel-controls-mixer.css';
+
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   Battery,

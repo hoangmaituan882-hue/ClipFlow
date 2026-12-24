@@ -1,0 +1,200 @@
+/* ───────────────────────── 年度进度 ───────────────────────── */
+.isl-year {
+  height: 100%;
+  padding: 6px 22px 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+.isl-year__stage {
+  width: 100%;
+  max-width: 520px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.isl-year__svg {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 44px;
+  display: block;
+}
+
+.isl-year__months {
+  position: relative;
+  width: 100%;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.isl-year__months span {
+  position: absolute;
+  top: 0;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.4);
+  white-space: nowrap;
+}
+
+.isl-year__months span.is-current {
+  color: #fff;
+}
+
+.isl-year__today {
+  filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.9));
+}
+
+.isl-year__foot {
+  margin-top: 10px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.isl-year__yr {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.isl-year__yr em,
+.isl-year__pct em {
+  font-style: normal;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.45);
+  margin-left: 8px;
+}
+
+.isl-year__pct {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.isl-year__pct em b {
+  color: #ff375f;
+  font-weight: 800;
+}
+
+.isl-year__pct strong {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ───────────────────────── 今日输入 ───────────────────────── */
+.isl-input {
+  height: 100%;
+  padding: 14px 22px 22px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+.isl-input.is-empty {
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.isl-input__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.isl-input__head span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.isl-input__head strong {
+  font-size: 19px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.isl-input__head .is-right strong {
+  color: #ffd60a;
+  font-size: 15px;
+}
+
+.isl-input__head em {
+  font-style: normal;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.isl-input__bars {
+  flex: 1;
+  min-height: 44px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 3px;
+  margin: 8px 0 6px;
+}
+
+.isl-input__bar {
+  flex: 1;
+  min-height: 4px;
+  border-radius: 999px;
+  background: #ffd60a;
+}
+
+.isl-input__bar.is-future {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.isl-input__bar.is-current {
+  background: #fff;
+  opacity: 1 !important;
+}
+
+.isl-input__foot {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.45);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 2. YearPanel 可点击切换已过/剩余 + 悬停格高亮 ── */
+.isl-year__svg rect {
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+
+.isl-year__svg rect:hover {
+  opacity: 1;
+  stroke: rgba(255, 255, 255, 0.75);
+  stroke-width: 0.6;
+}
+
+.isl-year__pct {
+  padding: 2px 6px;
+  margin-right: -6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.isl-year__pct:hover {
+  background: rgba(255, 255, 255, 0.1);
+}

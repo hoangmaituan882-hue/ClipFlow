@@ -1,0 +1,671 @@
+/* ───────────────────────── 日历 ───────────────────────── */
+.isl-cal {
+  height: 100%;
+  padding: 16px 20px 22px 18px;
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  gap: 20px;
+  box-sizing: border-box;
+}
+
+.isl-cal__day {
+  position: relative;
+  min-width: 0;
+}
+
+.isl-cal__day-inner {
+  display: flex;
+  flex-direction: column;
+}
+
+.isl-cal__weekday {
+  color: #ff375f;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 14px;
+}
+
+.isl-cal__num {
+  font-size: 40px;
+  font-weight: 300;
+  line-height: 44px;
+  letter-spacing: -0.02em;
+  margin: 0 0 8px -1px;
+}
+
+.isl-cal__events {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.isl-cal__event {
+  --ev: #30d158;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 4px 8px 4px 11px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--ev) 15%, transparent);
+  color: var(--ev);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.isl-cal__event::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--ev);
+}
+
+.isl-cal__event:hover {
+  background: color-mix(in srgb, var(--ev) 24%, transparent);
+}
+
+.isl-cal__event-title {
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+.isl-cal__event-time {
+  font-size: 11.5px;
+  line-height: 14px;
+  opacity: 0.82;
+}
+
+.isl-cal__event.is-done .isl-cal__event-title {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.isl-cal__more {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.isl-cal__more-bars {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.isl-cal__more-bars i {
+  width: 3px;
+  height: 13px;
+  border-radius: 2px;
+}
+
+.isl-cal__empty-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.82);
+  line-height: 17px;
+}
+
+.isl-cal__empty-sub {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.4);
+  line-height: 16px;
+}
+
+.isl-cal__month {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.isl-cal__month-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  margin-bottom: 2px;
+}
+
+.isl-cal__mnav {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.44);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.isl-cal__mnav:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.isl-cal__month-name {
+  padding: 0 3px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #ff375f;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 16px;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.isl-cal__month-name:hover {
+  background: rgba(255, 55, 95, 0.14);
+}
+
+.isl-cal__grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  grid-auto-rows: 23px;
+  align-items: center;
+  justify-items: center;
+}
+
+.isl-cal__head {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.isl-cal__head.is-weekend,
+.isl-cal__cell.is-weekend {
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.isl-cal__cell {
+  position: relative;
+  width: 23px;
+  height: 23px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #fff;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    box-shadow 160ms ease,
+    transform 200ms cubic-bezier(0.2, 1.45, 0.35, 1);
+}
+
+.isl-cal__cell.is-today {
+  background: #ff375f;
+  color: #fff;
+}
+
+.isl-cal__cell.is-selected {
+  background: #fff;
+  color: #000;
+  transform: scale(1.04);
+}
+
+.isl-cal__cell.is-locked:not(.is-selected) {
+  box-shadow: inset 0 0 0 1.4px rgba(255, 255, 255, 0.72);
+}
+
+.isl-cal__dot {
+  position: absolute;
+  bottom: 1px;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  margin-left: -1.5px;
+  border-radius: 50%;
+  background: #30d158;
+}
+
+/* ───────────────────────── 两段式「待办 + 月历」面板 ───────────────────────── */
+.isl-todo {
+  height: 100%;
+  padding: 6px 18px 14px;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  box-sizing: border-box;
+}
+
+.isl-todo__left {
+  width: 108px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 2px 0;
+}
+
+.isl-todo__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.isl-todo__ratio {
+  position: relative;
+  display: inline-flex;
+  height: 36px;
+  overflow: hidden;
+  font-size: 29px;
+  font-weight: 700;
+  line-height: 36px;
+  letter-spacing: -0.02em;
+  color: #fff;
+}
+
+.isl-todo__ratio-val {
+  display: inline-block;
+}
+
+.isl-todo__caption {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.46);
+  white-space: nowrap;
+}
+
+.isl-todo__btns {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.isl-todo__pill {
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    transform 160ms cubic-bezier(0.2, 1.45, 0.35, 1);
+}
+
+.isl-todo__pill:hover {
+  background: rgba(255, 255, 255, 0.17);
+  color: #fff;
+}
+
+.isl-todo__pill.is-on {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.isl-todo__pill:active {
+  transform: scale(0.95);
+}
+
+.isl-todo__plus {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.18);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.isl-todo__list-box {
+  flex: 1;
+  min-width: 0;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.isl-todo.is-wide .isl-todo__list-box {
+  flex: 0 0 260px;
+}
+
+.isl-pill.is-custom-size .isl-todo.is-wide .isl-todo__list-box {
+  flex: 1.05 1 260px;
+}
+
+.isl-todo__add-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 4px 3px 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+  transition:
+    background-color 160ms ease,
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.isl-todo__add-row:focus-within {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 0 0 1px rgba(48, 209, 88, 0.55),
+    0 0 0 2.5px rgba(48, 209, 88, 0.14);
+}
+
+.isl-todo__input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  caret-color: #30d158;
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+}
+
+.isl-todo__input::placeholder {
+  color: rgba(255, 255, 255, 0.38);
+}
+
+.isl-todo__save {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 7px;
+  background: #30d158;
+  color: #041309;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.isl-todo__items {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  scrollbar-width: none;
+}
+
+.isl-todo__items::-webkit-scrollbar {
+  display: none;
+}
+
+.isl-todo__empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  text-align: center;
+}
+
+.isl-todo__empty span {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.isl-todo__empty em {
+  font-style: normal;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.38);
+}
+
+.isl-todo__row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 5px;
+  border-radius: 8px;
+  transition: background-color 140ms ease;
+}
+
+.isl-todo__row:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.isl-todo__chk {
+  --chk-c: #30d158;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 1.5px solid color-mix(in srgb, var(--chk-c) 72%, rgba(255, 255, 255, 0.4));
+  border-radius: 50%;
+  background: transparent;
+  color: #05130a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    transform 180ms cubic-bezier(0.2, 1.45, 0.35, 1);
+}
+
+.isl-todo__chk.is-checked {
+  background: var(--chk-c);
+  border-color: var(--chk-c);
+}
+
+.isl-todo__chk:active {
+  transform: scale(0.84);
+}
+
+.isl-todo__row-text {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.9);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.isl-todo__row-text span {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: opacity 160ms ease;
+}
+
+.isl-todo__row-text em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.42);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.isl-todo__row.is-done .isl-todo__row-text span {
+  text-decoration: line-through;
+  opacity: 0.4;
+}
+
+.isl-todo__cal {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+}
+
+.isl-todo__divider {
+  width: 1px;
+  align-self: stretch;
+  margin: 4px 12px 4px 0;
+  background: rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+.isl-todo__cal-inner {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.isl-todo__cal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.isl-todo__cal-month {
+  padding: 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #ff375f;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.isl-todo__cal-month:hover {
+  background: rgba(255, 55, 95, 0.16);
+}
+
+.isl-todo__cal-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.isl-todo__seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  margin-right: 3px;
+}
+
+.isl-todo__seg button {
+  position: relative;
+  height: 17px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.54);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: color 150ms ease;
+}
+
+.isl-todo__seg button.is-active {
+  color: #fff;
+}
+
+.isl-todo__seg-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.22);
+  z-index: 0;
+}
+
+.isl-todo__seg-txt {
+  position: relative;
+  z-index: 1;
+}
+
+.isl-cal__grid.is-week {
+  grid-auto-rows: 28px;
+}
+
+.isl-cal__dots {
+  position: absolute;
+  bottom: 1px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  gap: 1.5px;
+}
+
+.isl-cal__dots i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+}
+
+/* ── 4. TodoCalendarPanel 完成率迷你进度条 ── */
+.isl-todo__pbar {
+  display: block;
+  width: 100%;
+  height: 3.5px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.isl-todo__pbar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #30d158, #38bdf8);
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.isl-pill.is-glass .isl-todo__list-box,
+.isl-pill.is-glass .isl-todo__pill {
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}

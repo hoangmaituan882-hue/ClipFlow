@@ -1,0 +1,633 @@
+/* ───────────────────────── 随手剪贴板 & 快捷工具台 ───────────────────────── */
+.isl-shelf {
+  height: 100%;
+  padding: 14px 16px 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  box-sizing: border-box;
+}
+
+.isl-shelf__clips {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  min-height: 0;
+}
+
+.isl-shelf__empty {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.45);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.isl-shelf__card {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+  color: #fff;
+  text-align: left;
+  overflow: hidden;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.isl-shelf__card.is-image {
+  padding: 0;
+}
+
+.isl-shelf__card:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.isl-shelf__card:active {
+  transform: scale(0.95);
+}
+
+.isl-shelf__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.isl-shelf__pin {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.68);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition:
+    opacity 150ms ease,
+    background-color 140ms ease,
+    transform 140ms ease;
+}
+
+.isl-shelf__card:hover .isl-shelf__pin,
+.isl-shelf__card:focus-within .isl-shelf__pin {
+  opacity: 1;
+}
+
+.isl-shelf__pin:hover {
+  background: rgba(0, 0, 0, 0.9);
+  transform: scale(1.08);
+}
+
+.isl-shelf__text-body {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+.isl-shelf__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: rgba(255, 255, 255, 0.48);
+  min-width: 0;
+}
+
+.isl-shelf__head svg {
+  flex-shrink: 0;
+}
+
+.isl-shelf__head em {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.isl-shelf__snippet {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 14px;
+  color: rgba(255, 255, 255, 0.92);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.isl-shelf__color-body {
+  height: 100%;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  padding: 0 4px;
+}
+
+.isl-shelf__swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.3);
+}
+
+.isl-shelf__color-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.isl-shelf__color-meta em {
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.45);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.isl-shelf__code {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.isl-shelf__card.is-otp {
+  background: linear-gradient(135deg, rgba(48, 209, 88, 0.14), rgba(56, 189, 248, 0.1));
+  box-shadow: inset 0 0 0 0.75px rgba(48, 209, 88, 0.28);
+}
+
+.isl-shelf__head.is-otp {
+  color: #5eead4;
+}
+
+.isl-shelf__otp-digits {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #fff;
+  line-height: 18px;
+}
+
+.isl-shelf__copied-mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(16, 185, 129, 0.88);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.isl-shelf__actions {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 7px;
+}
+
+.isl-shelf__act {
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.isl-shelf__act:hover {
+  background: rgba(255, 255, 255, 0.19);
+  color: #fff;
+}
+
+.isl-shelf__act:active {
+  transform: scale(0.94);
+}
+
+/* ───────────────────────── 文件暂存托盘（Shelf 双标签） ───────────────────────── */
+.isl-shelf__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.isl-shelf__tabs {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.isl-shelf__tabs button {
+  height: 20px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.isl-shelf__tabs button.is-active {
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+
+.isl-shelf__tabs button em {
+  font-style: normal;
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.28);
+  color: #7dd3fc;
+}
+
+.isl-shelf__file-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.isl-shelf__mini {
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 10px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.isl-shelf__mini:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+
+.isl-shelf__mini.is-danger {
+  padding: 0 6px;
+  color: rgba(255, 110, 102, 0.85);
+}
+
+.isl-shelf__mini.is-danger:hover {
+  background: rgba(255, 69, 58, 0.24);
+  color: #ff6961;
+}
+
+.isl-shelf__drop {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  border-radius: 13px;
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.04);
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.isl-shelf__drop.has-files:not(.is-over) {
+  border-style: solid;
+  border-color: rgba(255, 255, 255, 0.08);
+  padding: 6px;
+}
+
+.isl-shelf__drop.is-over {
+  border-color: rgba(96, 165, 250, 0.9);
+  background: rgba(56, 189, 248, 0.14);
+  box-shadow: inset 0 0 24px rgba(56, 189, 248, 0.2);
+}
+
+.isl-shelf__drop-zone {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.isl-shelf__drop-arrow {
+  display: inline-flex;
+  color: #7dd3fc;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .isl-shelf__drop.is-over .isl-shelf__drop-arrow {
+    animation: isl-drop-bob 0.8s ease-in-out infinite;
+  }
+}
+
+@keyframes isl-drop-bob {
+  0%,
+  100% {
+    transform: translateY(-2px);
+  }
+  50% {
+    transform: translateY(3px);
+  }
+}
+
+.isl-shelf__drop-title {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.isl-shelf__files {
+  width: 100%;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+}
+
+.isl-shelf__files::-webkit-scrollbar {
+  display: none;
+}
+
+.isl-shelf__fcard {
+  position: relative;
+  flex: 0 0 68px;
+  height: 100%;
+  padding: 5px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  overflow: hidden;
+  box-sizing: border-box;
+  scroll-snap-align: start;
+  transition: background-color 140ms ease;
+}
+
+.isl-shelf__fcard:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.isl-shelf__fdel {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 130ms ease;
+}
+
+.isl-shelf__fcard:hover .isl-shelf__fdel {
+  opacity: 1;
+}
+
+.isl-shelf__fthumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.isl-shelf__fthumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.isl-shelf__fthumb b {
+  font-size: 7.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: #7dd3fc;
+}
+
+.isl-shelf__fname {
+  width: 100%;
+  font-size: 9.5px;
+  font-weight: 600;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.82);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 6. Shelf 文件工作台增强 + 三槽语境化拖放裂变（包 B & C） ── */
+.isl-shelf__mini.is-done {
+  background: rgba(48, 209, 88, 0.24);
+  color: #5eead4;
+}
+
+.isl-shelf__fcard {
+  flex: 0 0 84px;
+}
+
+.isl-shelf__facts {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 7px;
+  background: rgba(12, 14, 20, 0.86);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  transition: opacity 140ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.isl-shelf__fcard:hover .isl-shelf__facts,
+.isl-shelf__fcard:focus-within .isl-shelf__facts {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.isl-shelf__facts button {
+  width: 20px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.88);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.isl-shelf__facts button:hover {
+  background: rgba(255, 255, 255, 0.24);
+  color: #fff;
+}
+
+/* 三槽拖放区 */
+.isl-drop3 {
+  width: 100%;
+  height: 100%;
+  padding: 6px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  box-sizing: border-box;
+}
+
+.isl-drop3__slot {
+  border-radius: 11px;
+  padding: 8px 6px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  text-align: center;
+  transition:
+    transform 180ms cubic-bezier(0.2, 1.45, 0.35, 1),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    box-shadow 180ms ease;
+}
+
+.isl-drop3__ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.09);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 1px;
+}
+
+.isl-drop3__slot strong {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.isl-drop3__slot span {
+  font-size: 9.5px;
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.isl-drop3__slot--stage .isl-drop3__ico {
+  color: #7dd3fc;
+}
+
+.isl-drop3__slot--ocr .isl-drop3__ico {
+  color: #6ee7b7;
+}
+
+.isl-drop3__slot--ask .isl-drop3__ico {
+  color: #c4b5fd;
+}
+
+.isl-drop3__slot.is-hot {
+  transform: scale(1.03);
+  border-style: solid;
+}
+
+.isl-drop3__slot--stage.is-hot {
+  border-color: rgba(56, 189, 248, 0.85);
+  background: rgba(56, 189, 248, 0.18);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.25);
+}
+
+.isl-drop3__slot--ocr.is-hot {
+  border-color: rgba(48, 209, 88, 0.85);
+  background: rgba(48, 209, 88, 0.18);
+  box-shadow: 0 0 18px rgba(48, 209, 88, 0.25);
+}
+
+.isl-drop3__slot--ask.is-hot {
+  border-color: rgba(167, 139, 250, 0.9);
+  background: rgba(139, 92, 246, 0.22);
+  box-shadow: 0 0 18px rgba(139, 92, 246, 0.28);
+}
+
+.isl-pill.is-glass .isl-shelf__card,
+.isl-pill.is-glass .isl-shelf__fcard {
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.isl-pill.is-glass .isl-shelf__act {
+  background: rgba(255, 255, 255, 0.13);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+}

@@ -972,6 +972,32 @@ export default function NotesDeckView() {
   const isExpanded = phase !== 'resting';
   const peekIdx = phase === 'peeking' && peekId ? visibleCards.findIndex((c) => c.id === peekId) : -1;
 
+  // 静息 800ms 防抖交棒给 Windows 原生分层药丸（零 WebView2 驻留，拖动/惯性滑行期间重置计时）
+  const isFullyResting =
+    phase === 'resting' &&
+    !collapsing &&
+    !dragging &&
+    !dockHover?.active &&
+    !nudge &&
+    extendedIds.length === 0;
+  const restingSignaledRef = useRef(false);
+  useEffect(() => {
+    if (!isFullyResting) {
+      if (restingSignaledRef.current) {
+        restingSignaledRef.current = false;
+        void notes.setDeckResting(false).catch(() => undefined);
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      restingSignaledRef.current = true;
+      void notes.setDeckResting(true).catch(() => undefined);
+    }, 800);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [isFullyResting, dockRatio]);
+
   // 同步精确多矩形 SetWindowRgn：
   // - 静息态仅开放 22/28px 药丸区域（其余 100% 内核级点击穿透）
   // - 展开态开放 58px 边缘标签条（包住 State 02 放大标签与 '+'）+ 当前展开卡片与所有物理上尚未完全收回的卡片

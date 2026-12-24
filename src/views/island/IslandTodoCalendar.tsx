@@ -2,6 +2,8 @@
 // - 紧凑态（420×184）：左侧滚轮完成数（1/3）+「新待办 / 月历」双胶囊按钮，右侧圆角待办清单（可直接在岛上勾选回写便签）；
 // - 展宽态（644×206）：岛体原地向右展宽 + 微增高，右侧平滑滑出带「周 / 月」分段开关的完整交互日历。
 
+import './styles/panel-calendar.css';
+
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Calendar as CalendarIcon, Check, ChevronLeft, ChevronRight, Plus, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
