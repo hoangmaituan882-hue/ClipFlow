@@ -4,7 +4,7 @@ import './notes-fonts.css';
 import './notes-font-settings.css';
 
 import { Check, RotateCcw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { NoteFontStyle, Settings } from '@/lib/types';
@@ -26,8 +26,14 @@ interface FontCardDef {
   badgeKey: string;
   sample: string;
   css: string;
+  /** 未选中/未悬停时的轻量系统字体回退（避免打开设置瞬间解码全部 6 套内置 CJK 字体） */
+  fallbackCss: string;
   previewWeight?: number;
 }
+
+const FALLBACK_HAND = "'Segoe Print', 'Hiragino Maru Gothic ProN', cursive, var(--hmn-font-sans)";
+const FALLBACK_KAI = "'KaiTi', 'STKaiti', 'Kaiti SC', serif";
+const FALLBACK_MONO = "'Cascadia Code', 'JetBrains Mono', ui-monospace, Consolas, monospace";
 
 const FONT_CARDS: FontCardDef[] = [
   {
@@ -36,6 +42,7 @@ const FONT_CARDS: FontCardDef[] = [
     badgeKey: 'settings.notes.fontBadgeHand',
     sample: '悠哉手写 Aa 0123',
     css: 'var(--hmn-font-yozai)',
+    fallbackCss: FALLBACK_HAND,
   },
   {
     id: 'pinru',
@@ -43,6 +50,7 @@ const FONT_CARDS: FontCardDef[] = [
     badgeKey: 'settings.notes.fontBadgeHand',
     sample: '品如手写 Aa 0123',
     css: 'var(--hmn-font-pinru)',
+    fallbackCss: FALLBACK_HAND,
   },
   {
     id: 'allseto',
@@ -50,6 +58,7 @@ const FONT_CARDS: FontCardDef[] = [
     badgeKey: 'settings.notes.fontBadgeHand',
     sample: '全濑体字 Aa 0123',
     css: 'var(--hmn-font-allseto)',
+    fallbackCss: FALLBACK_HAND,
   },
   {
     id: 'zhushi',
@@ -57,6 +66,7 @@ const FONT_CARDS: FontCardDef[] = [
     badgeKey: 'settings.notes.fontBadgeMulti7',
     sample: '竹石钢笔 Aa 0123',
     css: 'var(--hmn-font-zhushi)',
+    fallbackCss: FALLBACK_KAI,
     previewWeight: 600,
   },
   {
@@ -65,6 +75,7 @@ const FONT_CARDS: FontCardDef[] = [
     badgeKey: 'settings.notes.fontBadgeKai',
     sample: '霞鹜文楷 Aa 0123',
     css: 'var(--hmn-font-wenkai)',
+    fallbackCss: FALLBACK_KAI,
   },
   {
     id: 'clawd-mono',
@@ -72,6 +83,7 @@ const FONT_CARDS: FontCardDef[] = [
     badgeKey: 'settings.notes.fontBadgeVarMono',
     sample: 'Clawd 0O1lI !=',
     css: 'var(--hmn-font-clawd-mono)',
+    fallbackCss: FALLBACK_MONO,
   },
   {
     id: 'sans',
@@ -79,6 +91,7 @@ const FONT_CARDS: FontCardDef[] = [
     badgeKey: 'settings.notes.fontBadgeSans',
     sample: '清晰无衬线 Aa 01',
     css: 'var(--hmn-font-sans)',
+    fallbackCss: 'var(--hmn-font-sans)',
   },
   {
     id: 'custom',
@@ -86,6 +99,7 @@ const FONT_CARDS: FontCardDef[] = [
     badgeKey: 'settings.notes.fontBadgeCustom',
     sample: 'System Font Aa',
     css: 'var(--hmn-font-sans)',
+    fallbackCss: 'var(--hmn-font-sans)',
   },
 ];
 
@@ -117,6 +131,21 @@ export function NoteFontSettings({ settings, set }: NoteFontSettingsProps) {
   const defaultSample = t('settings.notes.fontPreviewSample');
   const [sampleText, setSampleText] = useState(defaultSample);
   const [edited, setEdited] = useState(false);
+  // 仅对当前选中以及用户实际悬停/聚焦过的字体卡片应用内置 @font-face，避免打开设置即触发 45.5MB 全量字体解码
+  const [loadedFonts, setLoadedFonts] = useState<Set<NoteFontStyle>>(() => new Set([fontStyle]));
+
+  const markFontLoaded = useCallback((id: NoteFontStyle) => {
+    setLoadedFonts((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    markFontLoaded(fontStyle);
+  }, [fontStyle, markFontLoaded]);
 
   useEffect(() => {
     if (!edited) setSampleText(defaultSample);
@@ -148,10 +177,12 @@ export function NoteFontSettings({ settings, set }: NoteFontSettingsProps) {
       <div className="hmn-font-grid" role="radiogroup" aria-label={t('settings.notes.fontStyle')}>
         {FONT_CARDS.map((card) => {
           const active = fontStyle === card.id;
-          const cardCss =
-            card.id === 'custom' && customFont.trim()
+          const useLiveFont = active || loadedFonts.has(card.id);
+          const cardCss = useLiveFont
+            ? card.id === 'custom' && customFont.trim()
               ? noteBodyFont('custom', customFont)
-              : card.css;
+              : card.css
+            : card.fallbackCss;
           const sampleWeight = active
             ? clampedWeight
             : card.previewWeight ?? 400;
@@ -162,11 +193,14 @@ export function NoteFontSettings({ settings, set }: NoteFontSettingsProps) {
               role="radio"
               aria-checked={active}
               className={`hmn-font-card${active ? ' is-active' : ''}`}
-              onClick={() =>
+              onPointerEnter={() => markFontLoaded(card.id)}
+              onFocus={() => markFontLoaded(card.id)}
+              onClick={() => {
+                markFontLoaded(card.id);
                 set((d) => {
                   d.notes.fontStyle = card.id;
-                })
-              }
+                });
+              }}
             >
               <div className="hmn-font-card__top">
                 <span className="hmn-font-card__name">{t(card.labelKey)}</span>

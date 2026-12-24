@@ -16,12 +16,12 @@ pub mod regions;
 pub mod table;
 pub mod xlsx;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use image::RgbaImage;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -34,6 +34,42 @@ use reflow::{OcrBlock, Paragraph};
 
 pub const WINDOW: &str = "ocr";
 const MAX_CONSECUTIVE_FAILURES: u32 = 3;
+/// 内存中最多保留的识字任务数（始终保留当前活跃任务，淘汰最旧的完整 `OcrResult` 防无限累积）
+const MAX_CACHED_JOBS: usize = 6;
+
+#[derive(Default)]
+struct JobCache {
+    map: HashMap<String, OcrJob>,
+    order: VecDeque<String>,
+}
+
+impl JobCache {
+    fn insert(&mut self, job: OcrJob, keep_id: Option<&str>) {
+        let id = job.id.clone();
+        if let Some(pos) = self.order.iter().position(|k| k == &id) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(id.clone());
+        self.map.insert(id, job);
+        while self.map.len() > MAX_CACHED_JOBS {
+            let Some(pos) = self.order.iter().position(|k| keep_id != Some(k.as_str())) else {
+                break;
+            };
+            if let Some(evicted) = self.order.remove(pos) {
+                self.map.remove(&evicted);
+            }
+        }
+    }
+
+    fn get(&self, id: &str) -> Option<&OcrJob> {
+        self.map.get(id)
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+}
 
 #[derive(Default)]
 pub struct OcrService {
@@ -47,7 +83,9 @@ pub struct OcrService {
     failures: AtomicU32,
     paddle_failures: AtomicU32,
     reaper: AtomicBool,
-    jobs: Mutex<HashMap<String, OcrJob>>,
+    reaper_loaded: Mutex<bool>,
+    reaper_cv: Condvar,
+    jobs: Mutex<JobCache>,
     current: Mutex<Option<String>>,
 }
 
@@ -111,6 +149,12 @@ pub struct EngineStatus {
 }
 
 impl OcrService {
+    fn notify_reaper(&self) {
+        let mut loaded = self.reaper_loaded.lock();
+        *loaded = true;
+        self.reaper_cv.notify_all();
+    }
+
     pub fn shutdown(&self) {
         self.rapid_pid.store(0, Ordering::SeqCst);
         self.paddle_pid.store(0, Ordering::SeqCst);
@@ -186,28 +230,58 @@ pub(crate) fn supports_avx() -> bool {
 }
 
 /// 后台回收线程：空闲超时就杀掉引擎进程释放内存（RapidOCR 峰值 ~500MB）。
+/// 无本地引擎进程存活时挂起在 `Condvar` 上零唤醒，直到下次拉起引擎再唤醒。
 fn ensure_reaper(app: &AppHandle) {
     let st = state(app);
     if st.ocr.reaper.swap(true, Ordering::SeqCst) {
         return;
     }
     let app = app.clone();
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(30));
-        let st = state(&app);
-        let minutes = st.settings.read().ocr.idle_timeout_minutes;
-        if minutes == 0 {
-            continue;
-        }
-        let idle = st
-            .ocr
-            .last_used
-            .lock()
-            .is_some_and(|t| t.elapsed() > Duration::from_secs(u64::from(minutes) * 60));
-        if idle {
-            let _ = release_idle_engines(&app);
-        }
-    });
+    let _ = std::thread::Builder::new()
+        .name("ocr-reaper".into())
+        .spawn(move || loop {
+            {
+                let st = state(&app);
+                let mut loaded = st.ocr.reaper_loaded.lock();
+                while !*loaded
+                    && st.ocr.rapid_pid.load(Ordering::Acquire) == 0
+                    && st.ocr.paddle_pid.load(Ordering::Acquire) == 0
+                {
+                    st.ocr.reaper_cv.wait(&mut loaded);
+                }
+            }
+            std::thread::sleep(Duration::from_secs(30));
+            let st = state(&app);
+            if st.ocr.rapid_pid.load(Ordering::Acquire) == 0
+                && st.ocr.paddle_pid.load(Ordering::Acquire) == 0
+            {
+                let mut loaded = st.ocr.reaper_loaded.lock();
+                if st.ocr.rapid_pid.load(Ordering::Acquire) == 0
+                    && st.ocr.paddle_pid.load(Ordering::Acquire) == 0
+                {
+                    *loaded = false;
+                }
+                continue;
+            }
+            let minutes = st.settings.read().ocr.idle_timeout_minutes;
+            if minutes == 0 {
+                continue;
+            }
+            let idle = st
+                .ocr
+                .last_used
+                .lock()
+                .is_some_and(|t| t.elapsed() > Duration::from_secs(u64::from(minutes) * 60));
+            if idle {
+                let _ = release_idle_engines(&app);
+                let mut loaded = st.ocr.reaper_loaded.lock();
+                if st.ocr.rapid_pid.load(Ordering::Acquire) == 0
+                    && st.ocr.paddle_pid.load(Ordering::Acquire) == 0
+                {
+                    *loaded = false;
+                }
+            }
+        });
 }
 
 /// 在确认无活跃/排队中的 OCR 请求时，将本地常驻引擎从锁内取出并在锁外释放（kill + wait）。
@@ -311,6 +385,7 @@ fn run_engine(app: &AppHandle, kind: Engine, image: &RgbaImage) -> AppResult<Vec
                     "识字引擎已启动"
                 );
                 *guard = Some(engine);
+                st.ocr.notify_reaper();
             }
             Err(err) => {
                 pid_atom.store(0, Ordering::Release);
@@ -493,8 +568,8 @@ fn show_window(app: &AppHandle) {
 
 fn publish(app: &AppHandle, job: OcrJob) {
     let st = state(app);
-    st.ocr.jobs.lock().insert(job.id.clone(), job.clone());
     *st.ocr.current.lock() = Some(job.id.clone());
+    st.ocr.jobs.lock().insert(job.clone(), Some(job.id.as_str()));
     let _ = app.emit_to(WINDOW, events::OCR_JOB, &job);
 }
 
@@ -900,8 +975,9 @@ fn run_job(
             }
         }
         // 用户可能已经开了新任务，旧任务的结果只更新缓存不抢显示
-        let is_current = st.ocr.current.lock().as_deref() == Some(job.id.as_str());
-        st.ocr.jobs.lock().insert(job.id.clone(), job.clone());
+        let current_id = st.ocr.current.lock().clone();
+        let is_current = current_id.as_deref() == Some(job.id.as_str());
+        st.ocr.jobs.lock().insert(job.clone(), current_id.as_deref());
         if is_current {
             let _ = app.emit_to(WINDOW, events::OCR_JOB, &job);
         }
@@ -998,6 +1074,23 @@ pub fn delete_record(app: &AppHandle, id: i64) -> AppResult<()> {
 
 #[cfg(test)]
 mod structure_tests {
+    use super::*;
+
+    fn dummy_job(id: &str) -> OcrJob {
+        OcrJob {
+            id: id.into(),
+            status: "done".into(),
+            image_path: String::new(),
+            width: 100,
+            height: 100,
+            translate: false,
+            record_id: None,
+            result: None,
+            error: None,
+            copied: false,
+        }
+    }
+
     #[test]
     fn strips_code_fences() {
         assert_eq!(
@@ -1006,5 +1099,17 @@ mod structure_tests {
         );
         assert_eq!(super::strip_fence("<table></table>"), "<table></table>");
         assert_eq!(super::strip_fence("```\nx^2\n```"), "x^2");
+    }
+
+    #[test]
+    fn job_cache_bounds_entries_and_preserves_current() {
+        let mut cache = JobCache::default();
+        for i in 0..10 {
+            cache.insert(dummy_job(&format!("job-{i}")), Some("job-0"));
+        }
+        assert_eq!(cache.map.len(), MAX_CACHED_JOBS);
+        assert!(cache.get("job-0").is_some(), "current active job must never be evicted");
+        assert!(cache.get("job-1").is_none());
+        assert!(cache.get("job-9").is_some());
     }
 }

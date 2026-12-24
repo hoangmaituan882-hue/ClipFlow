@@ -89,6 +89,27 @@ function RecentActivity({ now, data }: { now: number; data: IslandScreenTimePayl
 
 const emptyApps: ToolbarApp[] = [];
 
+const calendarDateFmtCache = new Map<string, Intl.DateTimeFormat>();
+const controlsDateFmtCache = new Map<string, Intl.DateTimeFormat>();
+
+function formatCalendarDate(now: number, lang: string): string {
+  let fmt = calendarDateFmtCache.get(lang);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(lang, { month: 'long', day: 'numeric', weekday: 'short' });
+    calendarDateFmtCache.set(lang, fmt);
+  }
+  return fmt.format(now);
+}
+
+function formatControlsDate(now: number, lang: string): string {
+  let fmt = controlsDateFmtCache.get(lang);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(lang, { month: 'short', day: 'numeric', weekday: 'short' });
+    controlsDateFmtCache.set(lang, fmt);
+  }
+  return fmt.format(now);
+}
+
 function itemKey(entry: ToolbarItem) {
   return entry.tool === 'app' ? `app-${entry.app.handle}` : entry.tool;
 }
@@ -365,7 +386,7 @@ export const IslandToolbar = memo(function IslandToolbar({
         case 'focus': return focus ? `${duration} · ${focus.label}` : t('island.stopwatchMode');
         case 'system': return memory && percent !== null ? formatMemGb(memory.memUsedMb, memory.memTotalMb) : '—';
         case 'weather': return `${weather?.displayName || ''} ${weatherConditionLabel(weather?.weatherCode, i18n.language)}`;
-        case 'calendar': return `${pendingTodos} · ${new Date(now).toLocaleDateString(i18n.language, { month: 'long', day: 'numeric', weekday: 'short' })}`;
+        case 'calendar': return `${pendingTodos} · ${formatCalendarDate(now, i18n.language)}`;
         case 'year': return t('island.daysLeft', { count: year.totalDays - year.dayOfYear });
         case 'units': return unitText;
         case 'controls': return [radioLabel('Wi-Fi', radios?.wifi, radios?.connected),
@@ -435,7 +456,7 @@ export const IslandToolbar = memo(function IslandToolbar({
             <section className={`itb-panel is-${active}`} aria-label={t(`island.${active}`)}>
               <header>
                 <strong>{t(`island.${active}`)}</strong>
-                {active === 'controls' && <span>{new Date(now).toLocaleDateString(i18n.language, { month: 'short', day: 'numeric', weekday: 'short' })}</span>}
+                {active === 'controls' && <span>{formatControlsDate(now, i18n.language)}</span>}
                 <button type="button" aria-pressed={pinned} aria-label={t(pinned ? 'island.unpinIsland' : 'island.pinIsland')}
                   onClick={() => setPinned((value) => !value)}><Pin size={13} /></button>
                 <button type="button" aria-label={t('island.close')} onClick={() => onPanel(null)}><X size={15} /></button>

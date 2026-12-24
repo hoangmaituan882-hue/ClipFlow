@@ -65,7 +65,8 @@ static REOPEN_AFTER_DESTROY: AtomicBool = AtomicBool::new(false);
 static RELEASE_DEADLINE: Mutex<Option<Instant>> = Mutex::new(None);
 const SLIDE_IN_MS: u32 = 280;
 const SLIDE_OUT_MS: u32 = 200;
-const IDLE_RELEASE_SECS: u64 = 300;
+/// 默认 `idle_5m` 策略（保持配置键名兼容）：收起后空闲 60 秒即销毁剪贴板面板 WebView 释放内存
+const IDLE_RELEASE_SECS: u64 = 60;
 const CLOSE_RELEASE_GRACE_MS: u64 = 450;
 
 pub fn release_left_secs() -> Option<u64> {
@@ -171,6 +172,7 @@ fn try_destroy_if_idle(app: &AppHandle, hide_gen: u64) {
         tracing::warn!("释放闲置剪贴板面板失败：{err}");
     } else {
         tracing::info!("剪贴板面板已按内存策略自动释放");
+        platform::trim_process_memory();
     }
     if REOPEN_AFTER_DESTROY.swap(false, Ordering::SeqCst) {
         toggle(app);

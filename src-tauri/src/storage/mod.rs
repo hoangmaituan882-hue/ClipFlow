@@ -128,6 +128,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (21, include_str!("../../migrations/021_screen_record_deferred_ocr.sql")),
     (22, include_str!("../../migrations/022_notes_appearance_and_desktop.sql")),
     (23, include_str!("../../migrations/023_companion_views.sql")),
+    (
+        24,
+        "CREATE INDEX IF NOT EXISTS idx_sr_sessions_end_start_stage\n  ON sr_sessions(end_ms, start_ms, stage);\n",
+    ),
 ];
 
 pub struct Db {
@@ -590,6 +594,7 @@ mod tests {
 
             for expected_idx in [
                 "idx_sr_sessions_end_ms",
+                "idx_sr_sessions_end_start_stage",
                 "idx_sr_companion_end_ms",
                 "idx_sr_media_spans_end_ms",
                 "idx_sr_frames_ts_maint_cover",

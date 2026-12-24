@@ -1761,15 +1761,18 @@ export default function IslandView() {
   );
   const isLargeSurface = showingAsk || showingVoice || mode === 'expanded';
   const isMidSurface = !isLargeSurface && (showingBanner || mode === 'peek');
+  // 拖拽缩放期间一次性上报覆盖最大可拖拽边界的宽松裁剪框，暂停逐帧 SetWindowRgn IPC；松手后再提交精确最终区域
+  const regionW = resizing ? Math.max(maxCanvasW, shape.w) : shape.w;
+  const regionH = resizing ? Math.max(440, shape.h) : shape.h;
   useEffect(() => {
     const padX = resizing ? 34 : isLargeSurface ? 30 : isMidSurface ? 22 : REGION_PAD_X;
     const padB = resizing ? 44 : isLargeSurface ? 40 : isMidSurface ? 28 : REGION_PAD_BOTTOM;
     const rects = [
-      islandPillBox(winW, shape.w, shape.h, padX, padB, topOffset),
+      islandPillBox(winW, regionW, regionH, padX, padB, topOffset),
       ...islandBubbleBoxes(
         winW,
-        shape.w,
-        shape.h,
+        regionW,
+        regionH,
         topOffset,
         showLeftBubble,
         showRightBubble,
@@ -1784,8 +1787,8 @@ export default function IslandView() {
     toolbar,
     toolbarRegions,
     winW,
-    shape.w,
-    shape.h,
+    regionW,
+    regionH,
     topOffset,
     showLeftBubble,
     showRightBubble,

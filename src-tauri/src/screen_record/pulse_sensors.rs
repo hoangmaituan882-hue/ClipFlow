@@ -33,7 +33,7 @@ pub struct PulseCollectConfig {
     pub media: bool,
     /// 电池电量与供电状态
     pub battery_power: bool,
-    /// 2 秒原始遥测与媒体轨保留天数（0 = 默认不自动清理，按 D3 仅由用户显式设定后才定期清理；有效范围 0..=365，P2-03）
+    /// 2 秒原始遥测与媒体轨保留天数（默认 7 天防止无限增长，0 = 不自动清理；有效范围 0..=365，P2-03）
     pub raw_retention_days: u32,
 }
 
@@ -50,7 +50,7 @@ impl Default for PulseCollectConfig {
             audio_in: false,
             media: true,
             battery_power: true,
-            raw_retention_days: 0,
+            raw_retention_days: 7,
         }
     }
 }

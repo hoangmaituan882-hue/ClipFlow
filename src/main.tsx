@@ -242,7 +242,12 @@ async function boot() {
     'recedit',
     'translate',
   ].includes(name);
-  const skipOverlayChrome = isMicroWindow || name === 'clip-ghost';
+  const skipOverlayChrome =
+    isMicroWindow ||
+    name === 'clip-ghost' ||
+    name === 'popmenu' ||
+    name === 'color-pin' ||
+    name === 'clip-peek';
   const tree = (
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>

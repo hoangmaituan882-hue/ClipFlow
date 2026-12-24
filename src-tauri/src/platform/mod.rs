@@ -660,6 +660,14 @@ pub fn resize_backdrop(window: &WebviewWindow) -> bool {
     sys::effects::resize_backdrop(window)
 }
 
+/// 窗口销毁时清理原生特效表与 WinRT Composition 背板对象（仅 UI 线程调用）。
+pub fn cleanup_window_effects(window: &tauri::Window) {
+    #[cfg(windows)]
+    sys::effects::cleanup_window_effects(window);
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
 /// 窗口只保留一个矩形（物理像素）：外面不显示、点击穿透。`None` = 整个窗口。
 pub fn set_rect_region(window: &WebviewWindow, rect: Option<(i32, i32, i32, i32)>) {
     sys::effects::set_rect_region(window, rect);

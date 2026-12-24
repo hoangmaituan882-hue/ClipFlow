@@ -122,43 +122,77 @@ export function PulseTimelinePage() {
   const [domainEndMs, setDomainEndMs] = useState(initWindow.domainEnd);
   const [viewStartMs, setViewStartMs] = useState(initWindow.viewStart);
   const [viewEndMs, setViewEndMs] = useState(initWindow.viewEnd);
-  const viewBoundsRef = useRef({ viewStartMs: initWindow.viewStart, viewEndMs: initWindow.viewEnd });
-  viewBoundsRef.current = { viewStartMs, viewEndMs };
+  const boundsRef = useRef({
+    domainStartMs: initWindow.domainStart,
+    domainEndMs: initWindow.domainEnd,
+    viewStartMs: initWindow.viewStart,
+    viewEndMs: initWindow.viewEnd,
+  });
+  boundsRef.current = { domainStartMs, domainEndMs, viewStartMs, viewEndMs };
   const [liveFollow, setLiveFollow] = useState(() => st.dayKey === todayDayKey());
   const [selection, setSelection] = useState<{ startMs: number; endMs: number } | null>(null);
   const [tool, setTool] = useState<PulsePointerTool>('brush');
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [hiddenTracks, setHiddenTracks] = useState<Set<PulseTrackId>>(loadHiddenTracks);
 
-  // 实时模式：每 4 秒平滑跟随最新采样（扁平状态更新，杜绝在 setState updater 内嵌套写其他状态，P2-12）
+  const queryStart = Math.floor(Math.min(domainStartMs, viewStartMs) / 60_000) * 60_000;
+  const queryEnd = Math.ceil(Math.max(domainEndMs, viewEndMs) / 60_000) * 60_000;
+  const span = Math.max(1_000, viewEndMs - viewStartMs);
+  const maxPoints = span <= 30 * 60_000 ? 960 : 680;
+  const queryBoundsRef = useRef({ queryStart, queryEnd, maxPoints });
+  queryBoundsRef.current = { queryStart, queryEnd, maxPoints };
+
+  // 实时模式复用稳定缓存键（按跨日范围 + 采样点数分桶），避免每 10s 产生孤立 960 点缓存条目
+  const startDayKey = dayKeyFromMs(Math.min(domainStartMs, viewStartMs));
+  const endDayKey = dayKeyFromMs(Math.max(domainEndMs, viewEndMs));
+  const rangeQueryKey = liveFollow
+    ? (['sr-pulse-range', 'live', startDayKey, endDayKey, maxPoints] as const)
+    : (['sr-pulse-range', queryStart, queryEnd, maxPoints] as const);
+
+  const rangeQuery = useQuery({
+    queryKey: rangeQueryKey,
+    queryFn: () => {
+      const b = queryBoundsRef.current;
+      return screenRecord.pulseRange(b.queryStart, b.queryEnd, b.maxPoints);
+    },
+    // 实时模式由下方单一 4s 心跳同步推进视口并拉取，消除 setInterval + refetchInterval 双重重叠轮询
+    refetchInterval: liveFollow ? false : st.dayKey === todayDayKey() ? 15_000 : false,
+    refetchIntervalInBackground: false,
+    placeholderData: (prev) => prev,
+  });
+  const rangeRefetchRef = useRef(rangeQuery.refetch);
+  rangeRefetchRef.current = rangeQuery.refetch;
+  const rangeFetchingRef = useRef(rangeQuery.isFetching);
+  rangeFetchingRef.current = rangeQuery.isFetching;
+
+  // 实时模式：单一 4 秒心跳同步跟随视口与最新采样（扁平状态更新，杜绝在 setState updater 内嵌套写其他状态，P2-12）
   useEffect(() => {
     if (!liveFollow) return;
     const id = window.setInterval(() => {
       if (document.hidden) return;
       const now = Date.now();
-      const { viewStartMs: curStart, viewEndMs: curEnd } = viewBoundsRef.current;
+      const { domainStartMs: curDomStart, domainEndMs: curDomEnd, viewStartMs: curStart, viewEndMs: curEnd } =
+        boundsRef.current;
       const spanMs = Math.max(MIN_SPAN_MS, curEnd - curStart);
       const nextEnd = now;
       const nextStart = nextEnd - spanMs;
+      const nextDomEnd = nextEnd > curDomEnd ? nextEnd + 60_000 : curDomEnd;
+      const nextDomStart = nextStart < curDomStart ? nextStart : curDomStart;
       setViewStartMs(nextStart);
       setViewEndMs(nextEnd);
-      setDomainEndMs((dEnd) => (nextEnd > dEnd ? nextEnd + 60_000 : dEnd));
-      setDomainStartMs((dStart) => (nextStart < dStart ? nextStart : dStart));
+      if (nextDomEnd !== curDomEnd) setDomainEndMs(nextDomEnd);
+      if (nextDomStart !== curDomStart) setDomainStartMs(nextDomStart);
+      queryBoundsRef.current = {
+        queryStart: Math.floor(Math.min(nextDomStart, nextStart) / 60_000) * 60_000,
+        queryEnd: Math.ceil(Math.max(nextDomEnd, nextEnd) / 60_000) * 60_000,
+        maxPoints: queryBoundsRef.current.maxPoints,
+      };
+      if (!rangeFetchingRef.current) {
+        void rangeRefetchRef.current();
+      }
     }, 4_000);
     return () => window.clearInterval(id);
   }, [liveFollow]);
-
-  const queryStart = Math.floor(Math.min(domainStartMs, viewStartMs) / 10_000) * 10_000;
-  const queryEnd = Math.ceil(Math.max(domainEndMs, viewEndMs) / 10_000) * 10_000;
-  const span = Math.max(1_000, viewEndMs - viewStartMs);
-  const maxPoints = span <= 30 * 60_000 ? 960 : 680;
-
-  const rangeQuery = useQuery({
-    queryKey: ['sr-pulse-range', queryStart, queryEnd, maxPoints],
-    queryFn: () => screenRecord.pulseRange(queryStart, queryEnd, maxPoints),
-    refetchInterval: liveFollow ? 4_000 : 15_000,
-    placeholderData: (prev) => prev,
-  });
 
   const configQuery = useQuery({
     queryKey: ['sr-pulse-config'],

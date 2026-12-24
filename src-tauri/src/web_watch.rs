@@ -21,6 +21,8 @@ use crate::{capture, lifecycle, platform};
 
 /// 多久问一次
 const PING_EVERY: Duration = Duration::from_secs(3);
+/// 常驻透明浮层（灵动岛、边缘便签牌组）的探测间隔：避免每 3 秒通过 `window.eval()` 唤醒低内存渲染器
+const OVERLAY_PING_EVERY: Duration = Duration::from_secs(30);
 /// 多久没回就算卡死。正常几毫秒就回；页面偶尔忙一两秒（解码 5K 大图、排一张大表）不能误伤
 const HUNG_AFTER: Duration = Duration::from_secs(12);
 
@@ -29,6 +31,18 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 static WINDOW_GEN: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 /// 每个窗口：发出去还没回的那一下是什么时候发的 + 对应的实例代次
 static PENDING: Mutex<Option<HashMap<String, (Instant, u64)>>> = Mutex::new(None);
+/// 常驻透明浮层上一次发出探测的时间（用于 30 秒节流）
+static LAST_PING: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+
+fn is_dynamic_label(label: &str) -> bool {
+    label.starts_with(crate::pin::LABEL_PREFIX)
+        || label.starts_with(crate::notes::EDITOR_PREFIX)
+        || label.starts_with(capture::overlay::LABEL_PREFIX)
+}
+
+fn is_resident_overlay(label: &str) -> bool {
+    matches!(label, crate::island::WINDOW | crate::notes::DECK_WINDOW)
+}
 
 fn current_gen(label: &str) -> u64 {
     WINDOW_GEN
@@ -38,7 +52,7 @@ fn current_gen(label: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// 窗口隐藏、挂起、恢复、重新加载或销毁时清空在途 ping 并推进代次。
+/// 窗口隐藏、挂起、恢复、重新加载时清空在途 ping 并推进代次。
 pub fn clear(label: &str) {
     {
         let mut g = WINDOW_GEN.lock();
@@ -47,6 +61,27 @@ pub fn clear(label: &str) {
     }
     if let Some(map) = PENDING.lock().as_mut() {
         map.remove(label);
+    }
+    if let Some(map) = LAST_PING.lock().as_mut() {
+        map.remove(label);
+    }
+}
+
+/// 窗口销毁时清理状态：动态标签（`pin-*`、`notes-editor-*`、`capture-*`）直接从表里移除，
+/// 防止长期运行后 `WINDOW_GEN` 无限增长；固定标签继续推进代次以防在途异步恢复误操作重建窗口。
+pub fn remove(label: &str) {
+    if is_dynamic_label(label) {
+        if let Some(g) = WINDOW_GEN.lock().as_mut() {
+            g.remove(label);
+        }
+        if let Some(map) = PENDING.lock().as_mut() {
+            map.remove(label);
+        }
+        if let Some(map) = LAST_PING.lock().as_mut() {
+            map.remove(label);
+        }
+    } else {
+        clear(label);
     }
 }
 
@@ -72,6 +107,7 @@ fn run(app: &AppHandle) {
         // 隔了远不止一个间隔才醒（系统睡眠、整机卡顿）：之前发出去的都不算数，重新开始问
         if last_tick.elapsed() > PING_EVERY * 3 {
             PENDING.lock().take();
+            LAST_PING.lock().take();
         }
         last_tick = Instant::now();
         tick(app);
@@ -98,23 +134,42 @@ fn tick(app: &AppHandle) {
     {
         let mut guard = PENDING.lock();
         let map = guard.get_or_insert_with(HashMap::new);
+        let mut last_guard = LAST_PING.lock();
+        let last_map = last_guard.get_or_insert_with(HashMap::new);
         // 不显示、没报到（还在加载、刚重新加载）的窗口不问：藏着的网页会被系统挂起，回不了是正常的
         map.retain(|label, _| windows.iter().any(|(l, _)| l == label));
+        last_map.retain(|label, _| windows.iter().any(|(l, _)| l == label));
+        let now = Instant::now();
         for (label, window) in &windows {
             let gen = current_gen(label);
+            let resident = is_resident_overlay(label);
             match map.get(label).copied() {
                 Some((_sent, sent_gen)) if sent_gen != gen => {
                     // 代次已变更（中间经历过隐藏/挂起/恢复/重载）：重新计时不误杀
-                    map.insert(label.clone(), (Instant::now(), gen));
+                    map.insert(label.clone(), (now, gen));
+                    if resident {
+                        last_map.insert(label.clone(), now);
+                    }
                     ping.push(window.clone());
                 }
                 Some((sent, sent_gen)) if sent_gen == gen && sent.elapsed() >= HUNG_AFTER => {
                     hung.push((window.clone(), sent.elapsed(), gen));
                     map.remove(label);
+                    last_map.remove(label);
                 }
                 Some(_) => {}
                 None => {
-                    map.insert(label.clone(), (Instant::now(), gen));
+                    if resident
+                        && last_map
+                            .get(label)
+                            .is_some_and(|at| now.saturating_duration_since(*at) < OVERLAY_PING_EVERY)
+                    {
+                        continue;
+                    }
+                    map.insert(label.clone(), (now, gen));
+                    if resident {
+                        last_map.insert(label.clone(), now);
+                    }
                     ping.push(window.clone());
                 }
             }
@@ -421,5 +476,27 @@ mod tests {
         assert!(!timeout_waited, "no post-kill sleep when kill returned false");
         assert!(timeout_reloaded, "COM timeout fallback must still invoke reload()");
         assert_eq!(out_timeout, RestartOutcome::Reloaded { killed: false });
+    }
+
+    #[test]
+    fn remove_prunes_dynamic_labels_and_keeps_fixed_label_monotonic() {
+        for dynamic in ["pin-9991", "notes-editor-abc99", "capture-99"] {
+            clear(dynamic);
+            assert!(current_gen(dynamic) > 0);
+            remove(dynamic);
+            assert!(
+                WINDOW_GEN
+                    .lock()
+                    .as_ref()
+                    .is_none_or(|m| !m.contains_key(dynamic)),
+                "dynamic label {dynamic} should be removed from WINDOW_GEN"
+            );
+        }
+
+        let fixed = "test-web-watch-fixed-label";
+        clear(fixed);
+        let g1 = current_gen(fixed);
+        remove(fixed);
+        assert!(current_gen(fixed) > g1, "fixed label gen should remain monotonic");
     }
 }

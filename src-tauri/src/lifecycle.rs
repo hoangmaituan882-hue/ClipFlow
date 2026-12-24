@@ -10,10 +10,11 @@
 //! 页面加载完会调 `window_ready` 报到（`src/main.tsx`），这之前发给它的事件它收不到，所以显示之前要等。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 /// 藏起来多久就销毁。重型窗口（主窗口、屏幕时间、AI、识字、便签管理）点关闭到托盘后 15 秒即回收
@@ -31,23 +32,29 @@ const RELEASE_AFTER: &[(&str, Duration)] = &[
     (crate::clipboard::ghost::LABEL, Duration::from_secs(30)),
     (crate::clipboard::preview::LABEL, Duration::from_secs(30)),
     (crate::clipboard::peek::LABEL, Duration::from_secs(45)),
-    (crate::popmenu::WINDOW, Duration::from_secs(60)),
+    (crate::popmenu::WINDOW, Duration::from_secs(30)),
     (
         crate::translate::spotlight::WINDOW,
-        Duration::from_secs(90),
+        Duration::from_secs(45),
     ),
     (
         crate::translate::selection::WINDOW,
-        Duration::from_secs(120),
+        Duration::from_secs(45),
     ),
     (
         crate::translate::selection::BUTTON_WINDOW,
-        Duration::from_secs(120),
+        Duration::from_secs(45),
     ),
 ];
 
-/// 巡检间隔（5 秒一次轻巡检，保证关窗 15 秒释放精准触发）
-const SWEEP_EVERY: Duration = Duration::from_secs(5);
+/// 隐藏的桌面便签/卡组编辑窗（如一键隐藏全部桌面纸卡后）超过此时限自动销毁释放 WebView 进程，
+/// 再次切换可见时由 `notes::desktop::restore` 按数据库坐标重建。
+const HIDDEN_NOTE_EDITOR_AFTER: Duration = Duration::from_secs(20);
+
+/// 活跃/有待释放受管窗口时的巡检间隔（保证关窗 15–20 秒释放精准触发）
+const SWEEP_ACTIVE_EVERY: Duration = Duration::from_secs(5);
+/// 无受管/隐藏/易僵尸窗口时的退避巡检间隔
+const SWEEP_IDLE_EVERY: Duration = Duration::from_secs(20);
 /// 等页面报到最多等多久（正常两三百毫秒）
 const READY_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -55,6 +62,17 @@ static READY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static WAITERS: Mutex<Option<HashMap<String, Vec<SyncSender<()>>>>> = Mutex::new(None);
 /// 窗口从什么时候开始一直藏着
 static HIDDEN_SINCE: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+static SWEEP_FAST: AtomicBool = AtomicBool::new(false);
+static SWEEP_WAKE_LOCK: Mutex<u64> = Mutex::new(0);
+static SWEEP_WAKE_CV: Condvar = Condvar::new();
+
+/// 立即唤醒 `window-release` 巡检线程并切回 5 秒快巡检（窗口隐藏或新建受管窗口时调用）。
+pub fn wake_sweep() {
+    SWEEP_FAST.store(true, Ordering::Release);
+    let mut seq = SWEEP_WAKE_LOCK.lock();
+    *seq = seq.wrapping_add(1);
+    SWEEP_WAKE_CV.notify_all();
+}
 
 /// 页面加载完了（前端调 `window_ready`）。
 pub fn mark_ready(label: &str) {
@@ -63,6 +81,9 @@ pub fn mark_ready(label: &str) {
         .lock()
         .get_or_insert_with(HashSet::new)
         .insert(label.to_string());
+    if release_after_for(label).is_some() {
+        wake_sweep();
+    }
     let waiters = WAITERS
         .lock()
         .get_or_insert_with(HashMap::new)
@@ -80,7 +101,7 @@ pub fn is_ready(label: &str) -> bool {
 
 /// 窗口没了（销毁事件里调）。下次再建要重新等页面报到。
 pub fn forget(label: &str) {
-    crate::web_watch::clear(label);
+    crate::web_watch::remove(label);
     forget_ready_only(label);
 }
 
@@ -120,6 +141,9 @@ where
     if let Some(hidden) = HIDDEN_SINCE.lock().as_mut() {
         hidden.remove(label);
     }
+    if release_after_for(label).is_some() {
+        wake_sweep();
+    }
     match app.get_webview_window(label) {
         Some(window) if is_ready(label) => {
             then(app, window);
@@ -151,21 +175,43 @@ where
 }
 
 /// 后台巡检：藏着超过时限的窗口销毁掉，把它的 WebView 进程连同内存一起还给系统。
+/// 无受管/隐藏/易僵尸窗口时自动退避到 20 秒休眠，有受管窗口或隐藏事件时立刻切回 5 秒巡检。
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     std::thread::Builder::new()
         .name("window-release".into())
         .spawn(move || loop {
-            std::thread::sleep(SWEEP_EVERY);
+            let interval = if SWEEP_FAST.load(Ordering::Acquire) {
+                SWEEP_ACTIVE_EVERY
+            } else {
+                SWEEP_IDLE_EVERY
+            };
+            {
+                let mut seq = SWEEP_WAKE_LOCK.lock();
+                let seen = *seq;
+                if *seq == seen {
+                    let _ = SWEEP_WAKE_CV.wait_for(&mut seq, interval);
+                }
+            }
             let ui = app.clone();
             let _ = app.run_on_main_thread(move || sweep(&ui));
         })
         .ok();
 }
 
+fn release_after_for(label: &str) -> Option<Duration> {
+    if let Some((_, after)) = RELEASE_AFTER.iter().find(|&&(l, _)| l == label) {
+        return Some(*after);
+    }
+    if label.starts_with(crate::notes::EDITOR_PREFIX) {
+        return Some(HIDDEN_NOTE_EDITOR_AFTER);
+    }
+    None
+}
+
 /// 查询指定隐藏窗口距离自动释放的剩余秒数（仅已进入倒计时的受管窗口返回 `Some`）。
 pub fn release_left_secs(label: &str) -> Option<u64> {
-    let (_, after) = RELEASE_AFTER.iter().find(|&&(l, _)| l == label)?;
+    let after = release_after_for(label)?;
     let since = HIDDEN_SINCE.lock().as_ref().and_then(|m| m.get(label).copied())?;
     Some(after.saturating_sub(since.elapsed()).as_secs())
 }
@@ -174,19 +220,22 @@ fn sweep(app: &AppHandle) {
     reap_zombie_overlays(app);
     let now = Instant::now();
     let mut to_destroy: Vec<WebviewWindow> = Vec::new();
-    {
+    let mut any_managed_live = false;
+    let live_windows = app.webview_windows();
+    let any_hidden_pending = {
         let mut hidden = HIDDEN_SINCE.lock();
         let hidden = hidden.get_or_insert_with(HashMap::new);
         for &(label, after) in RELEASE_AFTER {
-            let Some(window) = app.get_webview_window(label) else {
+            let Some(window) = live_windows.get(label) else {
                 hidden.remove(label);
                 continue;
             };
+            any_managed_live = true;
             // 收进程序坞的窗口不算藏着：那是用户放着待会儿要用的。销毁的话程序坞里会留下一个没有页面的空窗口
             let busy = (label == crate::editor::WINDOW && crate::editor::is_open())
                 || (label == crate::popmenu::WINDOW && crate::popmenu::is_open());
             if busy
-                || crate::platform::is_window_visible(&window)
+                || crate::platform::is_window_visible(window)
                 || window.is_minimized().unwrap_or(false)
             {
                 hidden.remove(label);
@@ -195,10 +244,34 @@ fn sweep(app: &AppHandle) {
             let since = *hidden.entry(label.to_string()).or_insert(now);
             if now.duration_since(since) >= after {
                 hidden.remove(label);
-                to_destroy.push(window);
+                to_destroy.push(window.clone());
             }
         }
-    }
+        // 隐藏的桌面便签/卡组编辑窗（`notes-editor-*` 含 `notes-editor-stack-*`）：
+        // 仅在已完成首次报到后计入隐藏倒计时，避免误伤正在启动加载中的新编辑窗。
+        hidden.retain(|lbl, _| {
+            !lbl.starts_with(crate::notes::EDITOR_PREFIX) || live_windows.contains_key(lbl)
+        });
+        for (label, window) in &live_windows {
+            if !label.starts_with(crate::notes::EDITOR_PREFIX) {
+                continue;
+            }
+            any_managed_live = true;
+            if !is_ready(label)
+                || crate::platform::is_window_visible(window)
+                || window.is_minimized().unwrap_or(false)
+            {
+                hidden.remove(label);
+                continue;
+            }
+            let since = *hidden.entry(label.clone()).or_insert(now);
+            if now.duration_since(since) >= HIDDEN_NOTE_EDITOR_AFTER {
+                hidden.remove(label);
+                to_destroy.push(window.clone());
+            }
+        }
+        !hidden.is_empty()
+    };
     // 锁外复核再销毁，避免同步触发 WindowEvent::Destroyed -> forget() 重入 HIDDEN_SINCE 死锁
     let mut destroyed_any = false;
     for window in to_destroy {
@@ -212,6 +285,25 @@ fn sweep(app: &AppHandle) {
     if destroyed_any {
         crate::platform::trim_process_memory();
     }
+    let any_visible_capture = live_windows.iter().any(|(lbl, w)| {
+        lbl.starts_with(crate::capture::overlay::LABEL_PREFIX)
+            && crate::platform::is_window_visible(w)
+    });
+    let remaining_managed = if destroyed_any {
+        RELEASE_AFTER
+            .iter()
+            .any(|&(l, _)| app.get_webview_window(l).is_some())
+            || app
+                .webview_windows()
+                .keys()
+                .any(|l| l.starts_with(crate::notes::EDITOR_PREFIX))
+    } else {
+        any_managed_live
+    };
+    SWEEP_FAST.store(
+        any_hidden_pending || remaining_managed || any_visible_capture,
+        Ordering::Release,
+    );
 }
 
 /// 顶层透明浮窗僵尸自愈：如果逻辑状态已经关闭，但 Win32 窗口仍处于可见状态（会变成隐形吞点区域，

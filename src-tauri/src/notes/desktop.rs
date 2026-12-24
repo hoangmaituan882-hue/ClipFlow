@@ -178,12 +178,52 @@ pub fn restore(app: &AppHandle) {
     super::stacks::restore(app);
 }
 
+/// 补建此前隐藏后已被 `lifecycle` 自动释放的常驻桌面纸卡与桌面卡组。
+fn restore_missing(app: &AppHandle) {
+    let ids = state(app).db.with(|db| {
+        let mut stmt = db.prepare(
+            "SELECT note_id FROM note_desktop_placements JOIN notes ON notes.id=note_id
+             WHERE resident=1 AND restore_on_startup=1 AND display_mode='card' AND status='active'
+             AND stack_id IS NULL ORDER BY note_desktop_placements.updated_at",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    });
+    let bound_ids: std::collections::HashSet<String> = {
+        let map = editor_bindings().lock();
+        map.iter()
+            .filter(|(lbl, _)| app.get_webview_window(lbl).is_some())
+            .map(|(_, nid)| nid.clone())
+            .collect()
+    };
+    for id in ids.unwrap_or_default() {
+        if !bound_ids.contains(&id) && app.get_webview_window(&super::editor_label(&id)).is_none() {
+            if let Err(error) = super::open_editor(app, &id, None) {
+                tracing::warn!("Could not restore desktop note: {error}");
+            }
+        }
+    }
+    let stack_total: i64 = state(app)
+        .db
+        .with(|db| {
+            Ok(db.query_row("SELECT COUNT(*) FROM note_desktop_stacks", [], |r| r.get(0))?)
+        })
+        .unwrap_or(0);
+    if (super::stacks::live_stack_labels(app).len() as i64) < stack_total {
+        super::stacks::restore(app);
+    }
+}
+
 /// 一键切换全部常驻桌面纸卡与桌面卡组的显示/隐藏，保留原始坐标与置顶态，不清除 `resident` 记录。
+/// 隐藏超过 20 秒后由 `lifecycle` 自动销毁 WebView 进程释放内存，再次切换可见时自动按 `restore()` 重建。
 pub fn toggle_all_visible(app: &AppHandle) {
     let mut resident_windows: Vec<String> = {
         let map = editor_bindings().lock();
         map.iter()
-            .filter(|(lbl, nid)| lbl.starts_with(super::stacks::STACK_PREFIX) || resident(app, nid))
+            .filter(|(lbl, nid)| {
+                app.get_webview_window(lbl).is_some()
+                    && (lbl.starts_with(super::stacks::STACK_PREFIX) || resident(app, nid))
+            })
             .map(|(lbl, _)| lbl.clone())
             .collect()
     };
@@ -194,17 +234,17 @@ pub fn toggle_all_visible(app: &AppHandle) {
     }
     let any_visible = resident_windows.iter().any(|lbl| {
         app.get_webview_window(lbl)
-            .and_then(|w| w.is_visible().ok())
-            .unwrap_or(false)
+            .is_some_and(|w| platform::is_window_visible(&w))
     });
     if any_visible {
         let ui = app.clone();
         let _ = app.run_on_main_thread(move || {
             for lbl in resident_windows {
                 if let Some(win) = ui.get_webview_window(&lbl) {
-                    let _ = win.hide();
+                    platform::hide_window(&win);
                 }
             }
+            crate::lifecycle::wake_sweep();
         });
     } else if !resident_windows.is_empty() {
         let ui = app.clone();
@@ -216,6 +256,7 @@ pub fn toggle_all_visible(app: &AppHandle) {
                 }
             }
         });
+        restore_missing(app);
     } else {
         restore(app);
     }

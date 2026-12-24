@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use tauri::AppHandle;
 
 use crate::platform::{self, ClipboardPayload, SmsMessage};
@@ -40,6 +40,8 @@ static SEEN: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 
 /// 这个验证码是不是刚才没见过（顺手记下）。返回 false = 刚处理过，别再提示了。
 pub fn first_sight(code: &str) -> bool {
+    // 远端同步收到的实时验证码也会走这里，顺手唤醒过期清理线程
+    notify_inserted();
     let mut seen = SEEN.lock();
     seen.retain(|(_, at)| at.elapsed() < SEEN_WINDOW);
     if seen.iter().any(|(c, _)| c == code) {
@@ -49,31 +51,42 @@ pub fn first_sight(code: &str) -> bool {
     true
 }
 
-static MAY_HAVE_OTP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+struct OtpWakeState {
+    may_have_otp: bool,
+    gen: u64,
+}
+
+static OTP_WAKE: Mutex<OtpWakeState> = Mutex::new(OtpWakeState {
+    may_have_otp: true,
+    gen: 0,
+});
+static OTP_WAKE_CV: Condvar = Condvar::new();
+
+/// 通知有新的验证码入库，唤醒处于休眠状态的 `otp-expire` 清理线程。
+pub fn notify_inserted() {
+    let mut st = OTP_WAKE.lock();
+    st.may_have_otp = true;
+    st.gen = st.gen.wrapping_add(1);
+    OTP_WAKE_CV.notify_all();
+}
 
 pub fn start(app: &AppHandle) {
     mail::reconfigure(app);
 
     // 收到的验证码（别的设备同步来的）到期也要删，所以哪个平台都开；
-    // 平时无待过期验证码时退避到 60 秒只读复核，避免每 5 秒空转抢占 SQLite 写锁
+    // 无待过期验证码时彻底休眠在 Condvar 上零唤醒，仅在有新验证码入库时唤醒。
     let sweeper = app.clone();
     let _ = std::thread::Builder::new()
         .name("otp-expire".into())
-        .spawn(move || {
-            let mut idle_ticks: u32 = 0;
-            loop {
-                std::thread::sleep(EXPIRE_CHECK);
-                if MAY_HAVE_OTP.load(std::sync::atomic::Ordering::Acquire) {
-                    idle_ticks = 0;
-                    remove_expired(&sweeper);
-                } else {
-                    idle_ticks = idle_ticks.wrapping_add(1);
-                    if idle_ticks >= 12 {
-                        idle_ticks = 0;
-                        remove_expired(&sweeper);
-                    }
+        .spawn(move || loop {
+            {
+                let mut st = OTP_WAKE.lock();
+                while !st.may_have_otp {
+                    OTP_WAKE_CV.wait(&mut st);
                 }
             }
+            std::thread::sleep(EXPIRE_CHECK);
+            remove_expired(&sweeper);
         });
 
     if !platform::sms_supported() {
@@ -149,14 +162,19 @@ fn deliver(app: &AppHandle, code: &str, from: &Found) {
     }
     wm::toast(app, "success", format!("验证码 {code} 已复制"));
     if let Some(id) = id {
-        MAY_HAVE_OTP.store(true, std::sync::atomic::Ordering::Release);
+        notify_inserted();
         crate::sync::on_local(app, id);
     }
 }
 
 fn remove_expired(app: &AppHandle) {
+    let gen_before = OTP_WAKE.lock().gen;
     let secs = state(app).settings.read().clipboard.otp_expire_secs;
     if secs == 0 {
+        let mut st = OTP_WAKE.lock();
+        if st.gen == gen_before {
+            st.may_have_otp = false;
+        }
         return;
     }
     let before = now_ms() - i64::from(secs) * 1000;
@@ -176,8 +194,11 @@ fn remove_expired(app: &AppHandle) {
                 if let Err(err) = crate::clipboard::delete(app, &ids) {
                     tracing::warn!("删除到期的验证码失败：{err}");
                 }
-            } else {
-                MAY_HAVE_OTP.store(has_remaining, std::sync::atomic::Ordering::Release);
+            } else if !has_remaining {
+                let mut st = OTP_WAKE.lock();
+                if st.gen == gen_before {
+                    st.may_have_otp = false;
+                }
             }
         }
         Err(err) => tracing::warn!("查到期的验证码失败：{err}"),

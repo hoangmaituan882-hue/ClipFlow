@@ -1,8 +1,9 @@
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use rusqlite::{params, Connection, OptionalExtension};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::error::AppResult;
 use crate::screen_record::pulse_sensors::{
@@ -66,12 +67,26 @@ pub(super) fn wait_for_next_sample_or_stop(
     c.stop
 }
 
+fn is_pulse_ui_open(app: &AppHandle) -> bool {
+    app.get_webview_window(crate::screen_record::WINDOW)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+}
+
+fn is_user_afk_or_locked() -> bool {
+    if crate::platform::system_idle_ms() >= PULSE_AFK_IDLE_MS {
+        return true;
+    }
+    crate::screen_record::rt().live.lock().current_stage == "away"
+}
+
 pub(super) fn sampler_loop(app: AppHandle) {
     let r = rt();
     let mut reader = NativeSensorReader::default();
     let mut seen_rev = u64::MAX;
     let mut last_tick: Option<Instant> = None;
     let mut last_prune: Option<Instant> = None;
+    let mut in_afk = false;
 
     loop {
         // 单把 control 互斥锁原子读取 (stop, master_enabled, cfg, revision, media_break_ms) 并在休眠时持锁等待（B2 / B4）
@@ -87,6 +102,7 @@ pub(super) fn sampler_loop(app: AppHandle) {
                     reader.reset();
                     seen_rev = c.revision;
                     last_tick = None;
+                    in_afk = false;
                     let has_pending = !r.pending.lock().is_empty();
                     if has_pending {
                         drop(c);
@@ -99,6 +115,7 @@ pub(super) fn sampler_loop(app: AppHandle) {
                     break (c.cfg.clone(), c.revision, c.media_break_ms);
                 }
                 last_tick = None;
+                in_afk = false;
                 let has_pending = !r.pending.lock().is_empty();
                 if has_pending {
                     drop(c);
@@ -110,6 +127,39 @@ pub(super) fn sampler_loop(app: AppHandle) {
             }
         };
 
+        // 用户离开/空闲超过 60 秒或锁屏时：即时刷盘、释放传感器句柄并暂停采样，实现 AFK 零 CPU / 零 SSD 唤醒
+        let snap_act = r.activity_seq.load(Ordering::Acquire);
+        if is_user_afk_or_locked() {
+            if !in_afk {
+                in_afk = true;
+                flush_pending(&app);
+                reader.reset();
+                last_tick = None;
+            }
+            let stopped = {
+                let mut c = r.control.lock();
+                if !c.stop
+                    && c.revision == snap_rev
+                    && r.activity_seq.load(Ordering::Acquire) == snap_act
+                {
+                    let _ = r.wake.wait_for(&mut c, AFK_CHECK_INTERVAL);
+                }
+                c.stop
+            };
+            if stopped {
+                flush_pending(&app);
+                return;
+            }
+            continue;
+        }
+        in_afk = false;
+
+        let target_period_ms = if is_pulse_ui_open(&app) {
+            SAMPLE_PERIOD_MS
+        } else {
+            BACKGROUND_SAMPLE_PERIOD_MS
+        };
+
         let now_mono = Instant::now();
         if last_tick.is_some_and(|prev| now_mono.saturating_duration_since(prev).as_secs() > SLEEP_RESET_SECS) {
             reader.reset();
@@ -119,9 +169,9 @@ pub(super) fn sampler_loop(app: AppHandle) {
                 now_mono
                     .saturating_duration_since(prev)
                     .as_millis()
-                    .clamp(500, 6_000) as i64
+                    .clamp(500, 10_000) as i64
             })
-            .unwrap_or(SAMPLE_PERIOD_MS);
+            .unwrap_or(target_period_ms);
         last_tick = Some(now_mono);
 
         let ts_ms = now_ms();
@@ -172,12 +222,12 @@ pub(super) fn sampler_loop(app: AppHandle) {
             }
         }
 
-        // 在同一把 control 锁下等待下一个 2 秒周期（stop 或 revision 变化立刻返回，零丢失唤醒，B2）
+        // 在同一把 control 锁下等待下一个采样周期（UI 打开 2s / 关闭 6s；stop 或 revision 变化立刻返回，零丢失唤醒，B2）
         if wait_for_next_sample_or_stop(
             &r.control,
             &r.wake,
             snap_rev,
-            Duration::from_millis(SAMPLE_PERIOD_MS as u64),
+            Duration::from_millis(target_period_ms as u64),
         ) {
             flush_pending(&app);
             return;

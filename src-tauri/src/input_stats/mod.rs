@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, Timelike};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -86,6 +86,7 @@ struct Aggregator {
     unflushed_counts: f64,
     recent_keys: HashSet<&'static str>,
     dirty_tick: bool,
+    flusher_parked: bool,
     time_cache: TimeCache,
 }
 
@@ -125,6 +126,7 @@ impl Default for Aggregator {
             unflushed_counts: 0.0,
             recent_keys: HashSet::with_capacity(16),
             dirty_tick: false,
+            flusher_parked: false,
             time_cache: TimeCache {
                 epoch_sec,
                 day,
@@ -220,10 +222,12 @@ impl Aggregator {
 
 struct Service {
     enabled: Arc<AtomicBool>,
+    stopped: AtomicBool,
     ignore_auto_repeat: AtomicBool,
     mouse_dpi: AtomicU32,
     excluded_apps: Mutex<HashSet<String>>,
     agg: Mutex<Aggregator>,
+    wake_cv: Condvar,
     _guard: Mutex<Option<InputTelemetryGuard>>,
 }
 
@@ -250,10 +254,12 @@ pub fn start(app: &AppHandle) {
     let enabled_flag = Arc::new(AtomicBool::new(cfg.enabled));
     let svc = Arc::new(Service {
         enabled: enabled_flag.clone(),
+        stopped: AtomicBool::new(false),
         ignore_auto_repeat: AtomicBool::new(cfg.ignore_auto_repeat),
         mouse_dpi: AtomicU32::new(cfg.mouse_dpi.clamp(200, 12_000)),
         excluded_apps: Mutex::new(excluded),
         agg: Mutex::new(initial_agg),
+        wake_cv: Condvar::new(),
         _guard: Mutex::new(None),
     });
 
@@ -261,34 +267,82 @@ pub fn start(app: &AppHandle) {
         return;
     }
 
-    let svc_cb = svc.clone();
-    let guard = platform::start_input_telemetry(
-        enabled_flag,
-        Arc::new(move |ev| {
-            handle_event(&svc_cb, ev);
-        }),
-    );
-    if guard.is_none() {
-        tracing::info!("当前平台未启用原生 Raw Input 键鼠采集（仅保留历史报告浏览）");
+    if cfg.enabled {
+        let svc_cb = svc.clone();
+        let guard = platform::start_input_telemetry(
+            enabled_flag,
+            Arc::new(move |ev| {
+                handle_event(&svc_cb, ev);
+            }),
+        );
+        if guard.is_none() {
+            tracing::info!("当前平台未启用原生 Raw Input 键鼠采集（仅保留历史报告浏览）");
+        }
+        *svc._guard.lock() = guard;
     }
-    *svc._guard.lock() = guard;
 
-    // 后台定时刷盘（12s，空闲零 SQLite 锁）与实时摘要推送（2s，无变动零 IPC）
+    // 后台事件驱动刷盘（12s 批量写盘 + 2s 活跃心跳）；禁用或无脏数据时在 Condvar 上零唤醒挂起
     let app_bg = app.clone();
     let svc_bg = svc;
     let _ = std::thread::Builder::new()
         .name("input-stats-flusher".into())
         .spawn(move || {
-            let mut ticks = 0u32;
+            const TICK_INTERVAL: Duration = Duration::from_secs(2);
+            const FLUSH_INTERVAL: Duration = Duration::from_secs(12);
+            let mut last_flush_at = Instant::now();
             loop {
-                std::thread::sleep(Duration::from_secs(2));
-                ticks = ticks.wrapping_add(1);
-                if ticks % 6 == 0 {
+                let (should_exit, woke_from_park) = {
+                    let mut agg = svc_bg.agg.lock();
+                    let mut parked_once = false;
+                    loop {
+                        if svc_bg.stopped.load(Ordering::Acquire) {
+                            break (true, parked_once);
+                        }
+                        let has_work = agg.has_pending_data()
+                            || agg.dirty_tick
+                            || !agg.recent_keys.is_empty();
+                        if has_work {
+                            agg.flusher_parked = false;
+                            break (false, parked_once);
+                        }
+                        parked_once = true;
+                        agg.flusher_parked = true;
+                        svc_bg.wake_cv.wait(&mut agg);
+                    }
+                };
+                if should_exit {
+                    break;
+                }
+                if woke_from_park {
+                    last_flush_at = Instant::now();
+                }
+
+                // 若功能已被禁用且仍有未落盘残留，直接刷盘后挂起，不空等 2 秒
+                let disabled_now = !svc_bg.enabled.load(Ordering::Acquire);
+                if !disabled_now {
+                    let stopped_early = {
+                        let mut agg = svc_bg.agg.lock();
+                        if !svc_bg.stopped.load(Ordering::Acquire)
+                            && svc_bg.enabled.load(Ordering::Acquire)
+                        {
+                            let _ = svc_bg.wake_cv.wait_for(&mut agg, TICK_INTERVAL);
+                        }
+                        svc_bg.stopped.load(Ordering::Acquire)
+                    };
+                    if stopped_early {
+                        break;
+                    }
+                    emit_tick_if_dirty(&app_bg, &svc_bg, false);
+                }
+
+                let should_flush = !svc_bg.enabled.load(Ordering::Acquire)
+                    || last_flush_at.elapsed() >= FLUSH_INTERVAL;
+                if should_flush {
                     if let Err(err) = flush_now(&app_bg) {
                         tracing::debug!("输入统计落盘失败：{err}");
                     }
+                    last_flush_at = Instant::now();
                 }
-                emit_tick_if_dirty(&app_bg, &svc_bg, false);
             }
         });
 }
@@ -301,6 +355,7 @@ pub fn on_system_resume() {
 }
 
 /// 设置变更后即时同步开关、DPI、连发过滤、保留策略与隐私排除名单。
+/// 关闭时真正销毁 Raw Input 守卫（`RIDEV_REMOVE`）停止 1000–8000Hz `WM_INPUT` 唤醒；重开时重新注册。
 pub fn reconfigure(app: &AppHandle) {
     let Some(svc) = service() else { return };
     let cfg = state(app).settings().input_stats;
@@ -317,6 +372,27 @@ pub fn reconfigure(app: &AppHandle) {
         agg.current_excluded = is_excluded(&ex, &agg.current_app_id, &agg.current_app_name);
         if !cfg.enabled {
             agg.held_keys.clear();
+        }
+        svc.wake_cv.notify_all();
+    }
+    if !cfg.enabled {
+        // 在无锁状态下 drop 守卫，避免与采集线程回调争夺 agg 锁
+        let old_guard = svc._guard.lock().take();
+        drop(old_guard);
+    } else if svc._guard.lock().is_none() {
+        let svc_cb = Arc::clone(svc);
+        let new_guard = platform::start_input_telemetry(
+            Arc::clone(&svc.enabled),
+            Arc::new(move |ev| {
+                handle_event(&svc_cb, ev);
+            }),
+        );
+        let mut slot = svc._guard.lock();
+        if slot.is_none() && svc.enabled.load(Ordering::Acquire) {
+            *slot = new_guard;
+        } else {
+            drop(slot);
+            drop(new_guard);
         }
     }
     if cfg.retention_days > 0 {
@@ -404,7 +480,13 @@ pub fn flush_now(app: &AppHandle) -> AppResult<()> {
 pub fn shutdown(app: &AppHandle) {
     if let Some(svc) = service() {
         svc.enabled.store(false, Ordering::Release);
-        *svc._guard.lock() = None;
+        svc.stopped.store(true, Ordering::Release);
+        let old_guard = svc._guard.lock().take();
+        drop(old_guard);
+        {
+            let _agg = svc.agg.lock();
+            svc.wake_cv.notify_all();
+        }
     }
     if let Err(err) = flush_now(app) {
         tracing::warn!("退出前刷盘输入统计失败：{err}");
@@ -556,6 +638,7 @@ fn emit_tick_if_dirty(app: &AppHandle, svc: &Service, force: bool) {
         .unwrap_or(false);
     if !force && !main_visible {
         let mut agg = svc.agg.lock();
+        agg.dirty_tick = false;
         if !agg.recent_keys.is_empty() {
             agg.recent_keys.clear();
         }
@@ -717,6 +800,12 @@ fn handle_event(svc: &Service, ev: RawTelemetryEvent) {
             agg.dirty_tick = true;
         }
         RawTelemetryEvent::ForegroundApp { .. } => {}
+    }
+
+    if agg.flusher_parked && (agg.has_pending_data() || agg.dirty_tick || !agg.recent_keys.is_empty())
+    {
+        agg.flusher_parked = false;
+        svc.wake_cv.notify_one();
     }
 }
 

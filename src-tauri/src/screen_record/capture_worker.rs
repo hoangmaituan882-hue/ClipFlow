@@ -118,7 +118,6 @@ impl<T> BoundedLatestSlot<T> {
         true
     }
 
-    #[cfg(test)]
     pub(crate) fn take_blocking(&self) -> Option<T> {
         let mut g = self.state.lock();
         loop {
@@ -208,7 +207,15 @@ impl VisualCaptureDispatcher {
                 let mut worker = CaptureWorker::default();
                 let mut trimmed_idle = true;
                 loop {
-                    match slot_run.take_blocking_timeout(Duration::from_secs(45)) {
+                    let wait_res = if trimmed_idle {
+                        match slot_run.take_blocking() {
+                            Some(job) => SlotWait::Item(job),
+                            None => SlotWait::Stopped,
+                        }
+                    } else {
+                        slot_run.take_blocking_timeout(Duration::from_secs(45))
+                    };
+                    match wait_res {
                         SlotWait::Item(job) => {
                             trimmed_idle = false;
                             if worker.execute_job(&app, &job, &gen_run) {
@@ -216,7 +223,7 @@ impl VisualCaptureDispatcher {
                             }
                         }
                         SlotWait::Timeout => {
-                            // 空闲超过 45 秒未抓帧时触发一次工作集修剪（不重复刷屏调用）
+                            // 空闲超过 45 秒未抓帧时触发一次工作集修剪，随后无期限挂起直至新任务或退出信号到达
                             if !trimmed_idle {
                                 trimmed_idle = true;
                                 platform::trim_process_memory();

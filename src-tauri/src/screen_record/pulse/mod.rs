@@ -15,8 +15,8 @@ mod tests;
 
 pub use control::{
     activity_and_idle_enabled, ensure_media_bridge, get_config, is_media_tracking_active,
-    join_worker, load_config_from_db_strict, on_system_resume, set_config, set_master_enabled,
-    signal_stop, start,
+    join_worker, load_config_from_db_strict, notify_activity_resumed, on_system_resume,
+    set_config, set_master_enabled, signal_stop, start,
 };
 pub use query::{query_range, PulseRangeSnapshot};
 pub use retention::{preview_retention, PulseRetentionPreview};

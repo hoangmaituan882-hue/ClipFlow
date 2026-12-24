@@ -31,7 +31,7 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::Input::{
     GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, RegisterRawInputDevices,
     HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, RAWKEYBOARD, RAWMOUSE,
-    RIDEV_INPUTSINK, RIDI_DEVICEINFO, RIDI_DEVICENAME, RID_DEVICE_INFO, RID_INPUT,
+    RIDEV_INPUTSINK, RIDEV_REMOVE, RIDI_DEVICEINFO, RIDI_DEVICENAME, RID_DEVICE_INFO, RID_INPUT,
     RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -114,10 +114,50 @@ impl PollTracker {
 thread_local! {
     /// 采集线程本地回调与开关状态：在 1000–8000Hz `WM_INPUT` 热路径彻底消除全局互斥锁争抢与 `Arc` 克隆。
     static TL_STATE: RefCell<Option<ThreadTelemetryState>> = const { RefCell::new(None) };
+    /// 标记当前消息循环线程是否已注册 Raw Input 设备，供禁用/退出时成对 `RIDEV_REMOVE`。
+    static RAW_REGISTERED: Cell<bool> = const { Cell::new(false) };
     /// 采集线程本地鼠标位移合并累加器：保留每微米弧线长度，同时以 40ms 节拍批量上送，避免 4k–8kHz 鼠标频繁抢锁。
     static MOUSE_ACCUM: Cell<f64> = const { Cell::new(0.0) };
     static MOUSE_LAST_FLUSH: Cell<Option<Instant>> = const { Cell::new(None) };
     static MOUSE_POLL: RefCell<PollTracker> = const { RefCell::new(PollTracker::new()) };
+}
+
+unsafe fn register_raw_input(hwnd: HWND) -> windows::core::Result<()> {
+    // 注册 HID Generic Desktop: Keyboard (UsagePage 1, Usage 6) & Mouse (UsagePage 1, Usage 2)
+    let devices = [
+        RAWINPUTDEVICE {
+            usUsagePage: 0x01,
+            usUsage: 0x06,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: hwnd,
+        },
+        RAWINPUTDEVICE {
+            usUsagePage: 0x01,
+            usUsage: 0x02,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: hwnd,
+        },
+    ];
+    RegisterRawInputDevices(&devices, std::mem::size_of::<RAWINPUTDEVICE>() as u32)
+}
+
+unsafe fn unregister_raw_input() {
+    // Win32 规范要求 RIDEV_REMOVE 时 hwndTarget 必须为 NULL，彻底停止内核继续投递 WM_INPUT
+    let devices = [
+        RAWINPUTDEVICE {
+            usUsagePage: 0x01,
+            usUsage: 0x06,
+            dwFlags: RIDEV_REMOVE,
+            hwndTarget: HWND::default(),
+        },
+        RAWINPUTDEVICE {
+            usUsagePage: 0x01,
+            usUsage: 0x02,
+            dwFlags: RIDEV_REMOVE,
+            hwndTarget: HWND::default(),
+        },
+    ];
+    let _ = RegisterRawInputDevices(&devices, std::mem::size_of::<RAWINPUTDEVICE>() as u32);
 }
 
 #[inline]
@@ -246,6 +286,7 @@ fn telemetry_thread(
     struct ClearTlsOnExit;
     impl Drop for ClearTlsOnExit {
         fn drop(&mut self) {
+            RAW_REGISTERED.with(|reg| reg.set(false));
             TL_STATE.with(|slot| {
                 *slot.borrow_mut() = None;
             });
@@ -292,29 +333,14 @@ fn telemetry_thread(
             return;
         };
 
-        // 注册 HID Generic Desktop: Mouse (UsagePage 1, Usage 2) & Keyboard (UsagePage 1, Usage 6)
-        let devices = [
-            RAWINPUTDEVICE {
-                usUsagePage: 0x01,
-                usUsage: 0x06,
-                dwFlags: RIDEV_INPUTSINK,
-                hwndTarget: hwnd,
-            },
-            RAWINPUTDEVICE {
-                usUsagePage: 0x01,
-                usUsage: 0x02,
-                dwFlags: RIDEV_INPUTSINK,
-                hwndTarget: hwnd,
-            },
-        ];
-        if let Err(err) = RegisterRawInputDevices(
-            &devices,
-            std::mem::size_of::<RAWINPUTDEVICE>() as u32,
-        ) {
-            tracing::warn!("注册 Raw Input 键鼠监听失败：{err}");
-            let _ = DestroyWindow(hwnd);
-            let _ = ready.send(false);
-            return;
+        if is_enabled() {
+            if let Err(err) = register_raw_input(hwnd) {
+                tracing::warn!("注册 Raw Input 键鼠监听失败：{err}");
+                let _ = DestroyWindow(hwnd);
+                let _ = ready.send(false);
+                return;
+            }
+            RAW_REGISTERED.with(|reg| reg.set(true));
         }
 
         // 不跳过本进程：在 ClipFlow 自己窗口里打字（如记便签、搜剪贴板）也准确归属到 ClipFlow
@@ -341,6 +367,9 @@ fn telemetry_thread(
             DispatchMessageW(&msg);
         }
 
+        if RAW_REGISTERED.with(|reg| reg.replace(false)) {
+            unregister_raw_input();
+        }
         if !fg_hook.is_invalid() {
             let _ = UnhookWinEvent(fg_hook);
         }
@@ -370,11 +399,19 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_INPUT {
-        // 暂停统计时直接短路跳过 GetRawInputData 系统调用，实现真正近零开销
+        // 暂停统计时立即通过 RIDEV_REMOVE 注销 Raw Input，彻底消除 1000–8000Hz WM_INPUT 内核唤醒
         if is_enabled() {
             handle_wm_input(lparam);
         } else {
             MOUSE_ACCUM.with(|acc| acc.set(0.0));
+            RAW_REGISTERED.with(|reg| {
+                if reg.replace(false) {
+                    // SAFETY: 在所属消息循环线程上注销 Raw Input 设备。
+                    unsafe {
+                        unregister_raw_input();
+                    }
+                }
+            });
         }
         return LRESULT(0);
     }

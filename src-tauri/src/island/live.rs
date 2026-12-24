@@ -156,12 +156,13 @@ static AUDIO_WAKE: WakeSignal = WakeSignal::new();
 static DEVICE_WAKE: WakeSignal = WakeSignal::new();
 static SYSTEM_WAKE: WakeSignal = WakeSignal::new();
 
-/// 灵动岛配置变化（开关灵动岛、媒体/HUD 开关切换）时唤醒所有休眠线程立刻同步。
+/// 灵动岛配置变化（开关灵动岛、媒体/HUD/天气开关切换）时唤醒所有休眠线程立刻同步。
 pub fn notify_reconfigured() {
     MEDIA_WAKE.notify();
     AUDIO_WAKE.notify();
     DEVICE_WAKE.notify();
     SYSTEM_WAKE.notify();
+    super::weather::notify_reconfigured();
 }
 
 fn enabled(app: &AppHandle) -> bool {
@@ -666,9 +667,13 @@ mod imp {
         let mut fallback_fired = false;
         loop {
             let seen = MEDIA_WAKE.snapshot();
-            let island_media_on =
-                enabled(&app) && crate::state::state(&app).settings.read().island.show_media;
-            let pulse_media_on = crate::screen_record::pulse::is_media_tracking_active();
+            let (island_media_on, sr_enabled) = {
+                let st = crate::state::state(&app);
+                let s = st.settings.read();
+                (s.island.enabled && s.island.show_media, s.screen_record.enabled)
+            };
+            let pulse_media_on =
+                sr_enabled && crate::screen_record::pulse::is_media_tracking_active();
             if !island_media_on && !pulse_media_on {
                 watched = None;
                 mgr_guard = None;
@@ -703,17 +708,34 @@ mod imp {
                             watched = None;
                         }
                     }
+                    let has_session_events = watched.as_ref().is_some_and(|w| {
+                        w.props_tok.is_some() && w.play_tok.is_some() && w.time_tok.is_some()
+                    });
+                    let has_mgr_events =
+                        guard.sessions_tok.is_some() && guard.current_tok.is_some();
                     let wait_dur = if island_media_on && snap.active && !snap.has_art && art_retries < 3 {
                         // 仅灵动岛启用媒体显示时等待播放器异步推送封面缩略图
                         Duration::from_millis(900)
                     } else if snap.playing {
-                        // 播控 / 切歌 / 拖动均由 SMTC 事件实时唤醒，此处仅作低频兜底校验
-                        Duration::from_secs(4)
+                        // 播控 / 切歌 / 拖动均由 SMTC 事件实时唤醒，事件就绪时仅作 20s 低频兜底校验
+                        if has_session_events {
+                            Duration::from_secs(20)
+                        } else {
+                            Duration::from_secs(4)
+                        }
                     } else if snap.active {
-                        Duration::from_secs(12)
+                        if has_session_events {
+                            Duration::from_secs(60)
+                        } else {
+                            Duration::from_secs(12)
+                        }
                     } else {
                         // 无媒体会话时极低频兜底（新开播放器会由 SessionsChanged 立刻唤醒）
-                        Duration::from_secs(30)
+                        if has_mgr_events {
+                            Duration::from_secs(120)
+                        } else {
+                            Duration::from_secs(30)
+                        }
                     };
                     publish_media(&app, snap, art);
                     MEDIA_WAKE.wait_timeout_if_unchanged(seen, wait_dur);

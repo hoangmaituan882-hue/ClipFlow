@@ -628,8 +628,7 @@ function ClassicPanelView({ initialShow }: { initialShow: { style: 'bottom' | 'v
       setPreview(null);
       setBoard(null);
       clearPicks();
-      // 拖卡片的影子窗口先建好，第一次拖不用等（macOS 用系统原生拖拽，没有影子窗口）
-      if (!isMac) void clipboard.ghostPrepare().catch(() => undefined);
+      // 影子窗口改由首次真实拖拽卡片时（ghostStart）按需懒创建，避免每次 Alt+V 打开面板多启动一个 WebView2
       // 先回到起始位置再滑入（Alt+V 再按一次是 Rust 直接藏窗口的，那次没走退出动画）
       setVisible(false);
       window.clearInterval(focusWatch.current);

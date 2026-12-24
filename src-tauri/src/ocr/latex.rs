@@ -30,7 +30,7 @@ use image::{GrayImage, Luma, RgbaImage};
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 
@@ -687,6 +687,7 @@ struct Model {
 }
 
 static MODEL: Mutex<Option<(Model, Instant)>> = Mutex::new(None);
+static MODEL_WAKE: Condvar = Condvar::new();
 /// ONNX Runtime 的动态库只加载一次（加载成功之后才记下）
 static RUNTIME_READY: Mutex<bool> = Mutex::new(false);
 
@@ -741,7 +742,7 @@ pub(crate) fn unload() -> bool {
     MODEL.try_lock().and_then(|mut guard| guard.take()).is_some()
 }
 
-/// 闲置一段时间后卸掉模型（只起一个看门的线程）
+/// 闲置一段时间后卸掉模型（只起一个看门的线程；未加载会话时休眠在 `Condvar` 上零唤醒）
 fn watch_idle() {
     static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if WATCHING.swap(true, Ordering::SeqCst) {
@@ -750,6 +751,12 @@ fn watch_idle() {
     let _ = std::thread::Builder::new()
         .name("latex-idle".into())
         .spawn(|| loop {
+            {
+                let mut model = MODEL.lock();
+                while model.is_none() {
+                    MODEL_WAKE.wait(&mut model);
+                }
+            }
             std::thread::sleep(Duration::from_secs(30));
             let mut model = MODEL.lock();
             if model
@@ -776,6 +783,7 @@ pub fn recognize(app: &AppHandle, image: &RgbaImage) -> AppResult<String> {
             "本地公式识别模型已加载"
         );
         watch_idle();
+        MODEL_WAKE.notify_all();
     }
     let Some((model, used)) = slot.as_mut() else {
         return Err(AppError::msg("本地公式识别模型加载失败"));

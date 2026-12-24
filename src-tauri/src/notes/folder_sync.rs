@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_opener::OpenerExt;
 
@@ -40,6 +40,18 @@ static STATE: OnceLock<Mutex<FolderSyncState>> = OnceLock::new();
 /// 串行化所有磁盘 .md 读写/重命名/删除与后台轮询，防止高频自动保存触发并发竞态
 static IO_LOCK: Mutex<()> = Mutex::new(());
 static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+static WATCHER_WAKE_SEQ: Mutex<u64> = Mutex::new(0);
+static WATCHER_WAKE_CV: Condvar = Condvar::new();
+
+const POLL_ACTIVE_MS: u64 = 1_800;
+const POLL_QUIET_MS: u64 = 5_000;
+const QUIET_TICKS_BEFORE_BACKOFF: u32 = 10;
+
+fn notify_watcher() {
+    let mut seq = WATCHER_WAKE_SEQ.lock();
+    *seq = seq.wrapping_add(1);
+    WATCHER_WAKE_CV.notify_all();
+}
 
 fn sync_state() -> &'static Mutex<FolderSyncState> {
     STATE.get_or_init(|| Mutex::new(FolderSyncState::default()))
@@ -463,6 +475,7 @@ pub fn reconfigure(app: &AppHandle) {
             false
         }
     };
+    notify_watcher();
     if let Some(target_dir) = dir {
         if changed {
             let app_bg = app.clone();
@@ -481,20 +494,54 @@ fn start_watcher(app: &AppHandle) {
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
+        notify_watcher();
         return;
     }
     let app = app.clone();
     let _ = std::thread::Builder::new()
         .name("notes-md-folder-sync".into())
-        .spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(1800));
-            let Some(dir) = configured_dir(&app) else {
-                continue;
-            };
-            if !dir.is_dir() {
-                continue;
+        .spawn(move || {
+            let mut quiet_ticks: u32 = 0;
+            loop {
+                let seen = *WATCHER_WAKE_SEQ.lock();
+                let Some(dir) = configured_dir(&app) else {
+                    // 未配置便签文件夹时零唤醒无限期挂起，等待设置变更唤醒
+                    quiet_ticks = 0;
+                    let mut seq = WATCHER_WAKE_SEQ.lock();
+                    if *seq == seen {
+                        WATCHER_WAKE_CV.wait(&mut seq);
+                    }
+                    continue;
+                };
+                let wait_ms = if quiet_ticks >= QUIET_TICKS_BEFORE_BACKOFF {
+                    POLL_QUIET_MS
+                } else {
+                    POLL_ACTIVE_MS
+                };
+                {
+                    let mut seq = WATCHER_WAKE_SEQ.lock();
+                    if *seq == seen {
+                        let _ = WATCHER_WAKE_CV.wait_for(&mut seq, Duration::from_millis(wait_ms));
+                    }
+                }
+                let Some(dir_now) = configured_dir(&app) else {
+                    quiet_ticks = 0;
+                    continue;
+                };
+                if dir_now != dir {
+                    quiet_ticks = 0;
+                }
+                if !dir_now.is_dir() {
+                    quiet_ticks = QUIET_TICKS_BEFORE_BACKOFF;
+                    continue;
+                }
+                let changed = poll_dir_once(&app, &dir_now);
+                if changed > 0 {
+                    quiet_ticks = 0;
+                } else {
+                    quiet_ticks = quiet_ticks.saturating_add(1);
+                }
             }
-            let _ = poll_dir_once(&app, &dir);
         });
 }
 

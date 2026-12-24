@@ -1115,6 +1115,7 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                 if state(app).settings.read().general.close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                    lifecycle::wake_sweep();
                 } else {
                     quit(app);
                 }
@@ -1126,16 +1127,20 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
             | screen_record::WINDOW => {
                 api.prevent_close();
                 let _ = window.hide();
+                lifecycle::wake_sweep();
             }
             editor::WINDOW => {
                 api.prevent_close();
                 editor::close(window.app_handle());
+                lifecycle::wake_sweep();
             }
             _ => {}
         }
     }
     if let WindowEvent::Destroyed = event {
         lifecycle::forget(label);
+        wm::cleanup_window(label);
+        platform::cleanup_window_effects(window);
         if label == ai::WINDOW {
             ai::clear_stored_images(window.app_handle());
         }

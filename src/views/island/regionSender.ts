@@ -75,12 +75,30 @@ export function islandBubbleBoxes(
   return out;
 }
 
+const MAX_HELD_RECTS = 6;
+
+function unionRects(rects: RegionRect[]): RegionRect | null {
+  if (rects.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxR = -Infinity;
+  let maxB = -Infinity;
+  for (const r of rects) {
+    if (r.x < minX) minX = r.x;
+    if (r.y < minY) minY = r.y;
+    if (r.x + r.width > maxR) maxR = r.x + r.width;
+    if (r.y + r.height > maxB) maxB = r.y + r.height;
+  }
+  return { x: minX, y: minY, width: maxR - minX, height: maxB - minY };
+}
+
 function regionKey(rects: RegionRect[]): string {
   return rects.map((r) => `${r.x},${r.y},${r.width},${r.height}`).join(';');
 }
 
 /**
  * 把当前需要的矩形并入区域：变大立即生效，变小时旧矩形保留 holdMs。
+ * 保留矩形过多时自动合并为单一外接包围盒，防止高频变化把数十个重叠矩形送进 CombineRgn。
  * changed 表示要发送的区域与上一次不同；nextExpiry 是最早一块保留区域到期的时刻。
  */
 export function nextRegion(
@@ -94,7 +112,14 @@ export function nextRegion(
     held = [...held, { rects: state.current, until: now + holdMs }];
   }
   held = held.filter((h) => h.until > now);
-  const rects = [...current, ...held.flatMap((h) => h.rects)];
+  let heldRects = held.flatMap((h) => h.rects);
+  if (heldRects.length > MAX_HELD_RECTS) {
+    const merged = unionRects(heldRects);
+    const maxUntil = Math.max(...held.map((h) => h.until));
+    held = merged ? [{ rects: [merged], until: maxUntil }] : [];
+    heldRects = merged ? [merged] : [];
+  }
+  const rects = [...current, ...heldRects];
   const key = regionKey(rects);
   const nextExpiry = held.length > 0 ? Math.min(...held.map((h) => h.until)) : null;
   return {

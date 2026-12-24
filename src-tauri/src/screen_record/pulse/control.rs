@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -17,9 +18,15 @@ use super::*;
 
 pub(super) const KV_COLLECT_CONFIG: &str = "pulse_collect_config_v1";
 pub(super) const SAMPLE_PERIOD_MS: i64 = 2_000;
-pub(super) const FLUSH_BATCH_SIZE: usize = 6; // 每 6 条样本（12s）单事务批量落盘，查询/暂停/退出时即时刷盘
+/// 屏幕时间窗口未打开时的后台采样周期（6 秒），将后台 CPU / 磁盘写入降低 3 倍同时保留完整历史时脉曲线。
+pub(super) const BACKGROUND_SAMPLE_PERIOD_MS: i64 = 6_000;
+/// 无键鼠操作超过 60 秒或锁屏/离开时暂停遥测采样（AFK 0 CPU / 0 SSD 写入）。
+pub(super) const PULSE_AFK_IDLE_MS: u64 = 60_000;
+/// AFK 休眠期间兜底检查间隔（用户恢复活动时由 `notify_activity_resumed` 即时唤醒）。
+pub(super) const AFK_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+pub(super) const FLUSH_BATCH_SIZE: usize = 6; // 每 6 条样本单事务批量落盘，查询/暂停/离开/退出时即时刷盘
 pub(super) const PRIVACY_CACHE_TTL: Duration = Duration::from_secs(60);
-pub(super) const SLEEP_RESET_SECS: u64 = 10;
+pub(super) const SLEEP_RESET_SECS: u64 = 15;
 pub(super) const MEDIA_MERGE_GAP_MS: i64 = 12_000;
 pub(super) const RETENTION_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
@@ -63,6 +70,7 @@ pub(super) struct NonCaptureAppsCache {
 pub(super) struct PulseRuntime {
     pub(super) control: Mutex<PulseControlState>,
     pub(super) wake: Condvar,
+    pub(super) activity_seq: AtomicU64,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub(super) pending: Mutex<Vec<PendingPulseWrite>>,
     pub(super) flush_lock: Mutex<()>,
@@ -75,6 +83,7 @@ pub(super) fn rt() -> &'static PulseRuntime {
     PULSE_RT.get_or_init(|| PulseRuntime {
         control: Mutex::new(PulseControlState::default()),
         wake: Condvar::new(),
+        activity_seq: AtomicU64::new(0),
         worker: Mutex::new(None),
         pending: Mutex::new(Vec::with_capacity(FLUSH_BATCH_SIZE)),
         flush_lock: Mutex::new(()),
@@ -97,9 +106,19 @@ pub fn set_master_enabled(enabled: bool) {
             true
         }
     };
+    // 同步唤醒可能因 screen_record.enabled == false 挂起的主计时线程
+    crate::screen_record::rt().wake_tracker();
     if changed {
         crate::island::live::notify_reconfigured();
     }
+}
+
+/// 当用户从空闲/离开态恢复键鼠活动时即时唤醒挂起中的 Pulse 遥测线程（零 30 秒冷等）。
+pub fn notify_activity_resumed() {
+    let r = rt();
+    let _c = r.control.lock();
+    r.activity_seq.fetch_add(1, Ordering::Release);
+    r.wake.notify_all();
 }
 
 #[inline]

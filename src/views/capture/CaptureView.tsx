@@ -82,6 +82,10 @@ const DRAG_THRESHOLD_CSS = 4;
 const engine = new AnnotationEngine();
 let pixels: PixelSource | null = null;
 let bitmap: ImageBitmap | null = null;
+/** 已触发当前会话像素解码的 sessionId（多屏下被动屏延后到首次指针进入再解码） */
+let pixelsSessionId = 0;
+/** 最近一次本屏指针坐标（editing 态不写入 store，取消选区回到 detect 态时同步） */
+let lastCursor: Point | null = null;
 let windowsLocal: { handle: number; rect: Rect }[] = [];
 const childCache = new Map<number, Rect[]>();
 let childTimer: number | undefined;
@@ -354,6 +358,7 @@ async function startSession() {
   pixels = null;
   bitmap?.close();
   bitmap = null;
+  pixelsSessionId = 0;
   engine.scale = info.monitor.scaleFactor;
   engine.setBackdrop({ pixels: null, bitmap: null });
   childCache.clear();
@@ -387,6 +392,7 @@ async function startSession() {
   );
 
   const cursor = info.cursor ? { x: info.cursor[0], y: info.cursor[1] } : null;
+  lastCursor = cursor;
   // 先把状态同步提交到 DOM，再通知 Rust 上屏 —— 否则可能先亮一帧上次会话的残留画面
   flushSync(() => {
     set({
@@ -407,8 +413,19 @@ async function startSession() {
     void capture.cancel(info.sessionId);
     return;
   }
-  void loadPixels(info.sessionId, info.imageUrlId);
+  // 仅对当前鼠标所在屏/聚焦屏立即解码整屏 BMP 像素；其余多屏延后到首次指针进入再解码，避免多屏同时解码峰值
+  if (info.cursor !== null || info.hasFocus) {
+    ensurePixelsLoaded();
+  }
   if (info.settings.autoScanCodes !== false && info.intent !== 'longshot') void autoScanCodes(info.sessionId);
+}
+
+/** 按需触发本屏像素与位图解码（同一会话只执行一次） */
+function ensurePixelsLoaded() {
+  const info = get().session;
+  if (!info || pixelsSessionId === info.sessionId) return;
+  pixelsSessionId = info.sessionId;
+  void loadPixels(info.sessionId, info.imageUrlId);
 }
 
 /** 截图一开始就在后台把整屏的二维码 / 条码找出来（遮罩已经上屏，不耽误出图） */
@@ -474,6 +491,8 @@ function endSession() {
   pixels = null;
   bitmap?.close();
   bitmap = null;
+  pixelsSessionId = 0;
+  lastCursor = null;
   // 录制中开的截图结束、要换回录制界面：这次的磨砂底图留给录制的工具条
   const glass = get().glass;
   const keepGlass = recordingSession ? glass : null;
@@ -503,6 +522,7 @@ function setSelection(sel: Rect | null, phase = get().phase, shape: Point[] | nu
 const isTextIntent = (intent: CaptureIntent | undefined) => intent === 'ocr' || intent === 'translate';
 
 function enterEditing(sel: Rect, shape: Point[] | null = null) {
+  ensurePixelsLoaded();
   setSelection(sel, 'editing', shape);
   const s = get().session;
   if (!s) return;
@@ -515,7 +535,8 @@ function enterEditing(sel: Rect, shape: Point[] | null = null) {
 
 function clearSelection() {
   engine.reset();
-  set({ selection: null, phase: 'detect', tool: null, hover: get().cursor ? hoverAt(get().cursor!) : null });
+  const c = lastCursor ?? get().cursor;
+  set({ selection: null, phase: 'detect', tool: null, cursor: c, hover: c ? hoverAt(c) : null });
   const s = get().session;
   if (s) void broadcast('capture-active-monitor', { sessionId: s.sessionId, monitorId: null });
 }
@@ -867,6 +888,7 @@ function strayOverlay() {
 }
 
 function onPointerDown(e: React.PointerEvent) {
+  ensurePixelsLoaded();
   // 录制栏的弹层开着：点别处先收起它
   if (get().recordPanel) set({ recordPanel: null });
   flushMove();
@@ -978,6 +1000,7 @@ let moveFrame = 0;
  * 遮罩的话，低配机的主线程跟不上，拖起来一顿一顿的。画笔 / 手绘马赛克要每一个点（不然线条变成折线），不合并。
  */
 function onPointerMove(e: React.PointerEvent) {
+  ensurePixelsLoaded();
   const input = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey };
   const phase = get().phase;
   if ((phase === 'editing' || phase === 'gif') && engine.drawing) {
@@ -1009,7 +1032,11 @@ function handleMove(e: MoveInput) {
   }
   if (!st.session || st.phase === 'idle' || isLive(st.phase)) return;
   const p = toPx(e);
-  set({ cursor: p });
+  lastCursor = p;
+  // editing / passive 态不展示放大镜，避免每次指针移动高频写入 store 触发无意义订阅通知
+  if (st.phase !== 'editing' && st.phase !== 'passive') {
+    set({ cursor: p });
+  }
 
   switch (st.phase) {
     case 'detect': {
@@ -2198,7 +2225,9 @@ export default function CaptureView() {
           engine.reset();
         } else set({ phase: 'longshot-other' });
       }),
-      on('longshot-progress', (p) => set({ longshot: p })),
+      on('longshot-progress', (p) => {
+        if (get().phase === 'longshot') set({ longshot: p });
+      }),
       on('gif-state', (p) => {
         if (!p.active) {
           recordingSession = null;
@@ -2218,7 +2247,9 @@ export default function CaptureView() {
           set({ phase: 'gif', selection: p.rect, gif: null, recordPrep: false, recordGo: false, countdown: null, recordPanel: null });
         } else set({ phase: 'gif-other' });
       }),
-      on('gif-progress', (p) => set({ gif: p })),
+      on('gif-progress', (p) => {
+        if (get().phase === 'gif') set({ gif: p });
+      }),
       // 录制准备：别的屏也不压暗（鼠标穿透 Rust 那边已经设好了）
       on('record-prep', (p) => {
         if (p.monitorId !== MONITOR_ID) set({ recordQuiet: p.active });
@@ -2287,6 +2318,7 @@ export default function CaptureView() {
         ...(glass ? ({ '--cap-glass': `url(${glass})`, '--cap-vw': `${viewport.width}px`, '--cap-vh': `${viewport.height}px` } as React.CSSProperties) : null),
       }}
       onWheel={onWheel}
+      onPointerEnter={ensurePixelsLoaded}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

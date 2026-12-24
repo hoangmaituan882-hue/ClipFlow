@@ -73,6 +73,76 @@ thread_local! {
     static PADS: RefCell<HashMap<isize, f32>> = RefCell::new(HashMap::new());
 }
 
+/// 窗口销毁时清理特效表与 WinRT Composition 对象的子类 ID（"EFCL"）。
+const EFFECTS_CLEANUP_ID: usize = 0x4546_434C;
+
+/// 清理指定 HWND 在所有特效表里的条目，并释放挂在它上面的 `DesktopWindowTarget` / `SpriteVisual` COM 对象。
+/// 必须在窗口所属 UI 线程调用（`WM_NCDESTROY` 与 `WindowEvent::Destroyed` 均满足）。
+fn cleanup_hwnd(h: HWND) {
+    let key = h.0 as isize;
+    BACKDROPS.with(|b| {
+        b.borrow_mut().remove(&key);
+    });
+    PADS.with(|p| {
+        p.borrow_mut().remove(&key);
+    });
+    if let Some(m) = REGION_RECT.lock().as_mut() {
+        m.remove(&key);
+    }
+    if let Some(m) = ROUND_RADIUS.lock().as_mut() {
+        m.remove(&key);
+    }
+    if let Some(m) = BACKDROP_CLIP_RECT.lock().as_mut() {
+        m.remove(&key);
+    }
+    if let Some(s) = BACKDROP_HIDDEN.lock().as_mut() {
+        s.remove(&key);
+    }
+}
+
+unsafe extern "system" fn effects_cleanup_proc(
+    h: HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY;
+
+    if msg == WM_NCDESTROY {
+        cleanup_hwnd(h);
+        // SAFETY: 窗口销毁前卸载子类。
+        unsafe {
+            let _ = RemoveWindowSubclass(h, Some(effects_cleanup_proc), id);
+            return DefSubclassProc(h, msg, wparam, lparam);
+        }
+    }
+    // SAFETY: 原样交给下一层窗口过程。
+    unsafe { DefSubclassProc(h, msg, wparam, lparam) }
+}
+
+fn ensure_cleanup_subclass(h: HWND) {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+    // SAFETY: 仅在窗口所属 UI 线程挂载子类；重复挂载同一 id 只会更新，不会叠加。
+    unsafe {
+        if GetWindowThreadProcessId(h, None) == GetCurrentThreadId() {
+            let _ = SetWindowSubclass(h, Some(effects_cleanup_proc), EFFECTS_CLEANUP_ID, 0);
+        }
+    }
+}
+
+/// 窗口销毁时兜底清理原生特效表与 WinRT Composition 背板对象（只能在 UI 线程调用）。
+pub fn cleanup_window_effects(window: &tauri::Window) {
+    if let Ok(h) = window.hwnd() {
+        cleanup_hwnd(h);
+    }
+}
+
 /// 背板"铺满"时的范围：整个窗口减去四周留给阴影的边
 fn full_rect(h: HWND) -> (Vector2, Vector2) {
     let pad = PADS.with(|p| p.borrow().get(&(h.0 as isize)).copied()).unwrap_or(0.0);
@@ -97,6 +167,9 @@ pub fn set_backdrop_pad(window: &WebviewWindow, pad: u32) {
             p.insert(h.0 as isize, pad as f32);
         }
     });
+    if pad != 0 {
+        ensure_cleanup_subclass(h);
+    }
 }
 
 fn compositor() -> windows::core::Result<Compositor> {
@@ -203,6 +276,7 @@ fn attach_backdrop(h: HWND, radius: f32) -> windows::core::Result<()> {
             },
         )
     });
+    ensure_cleanup_subclass(h);
     Ok(())
 }
 
@@ -411,6 +485,9 @@ pub fn set_backdrop_rect(window: &WebviewWindow, rect: Option<(f32, f32, f32, f3
                     }
                 }
             }
+            if rect.is_some() {
+                ensure_cleanup_subclass(h);
+            }
             apply_region(h);
         }
         return;
@@ -487,6 +564,9 @@ pub fn fade_backdrop(window: &WebviewWindow, visible: bool, ms: u32) {
                 }
             };
             if changed {
+                if !visible {
+                    ensure_cleanup_subclass(h);
+                }
                 apply_region(h);
             }
         }
@@ -803,17 +883,24 @@ pub fn set_rounded(window: &WebviewWindow, rounded: bool) {
 /// 返回 TRUE 让激活照常进行，不交给默认处理去画框。
 fn suppress_nc_frame(h: HWND) {
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-    use windows::Win32::UI::WindowsAndMessaging::{WM_NCACTIVATE, WM_NCPAINT};
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT};
 
     unsafe extern "system" fn proc(
         h: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
-        _id: usize,
+        id: usize,
         _data: usize,
     ) -> LRESULT {
+        if msg == WM_NCDESTROY {
+            // SAFETY: 窗口销毁前卸载子类。
+            unsafe {
+                let _ = RemoveWindowSubclass(h, Some(proc), id);
+                return DefSubclassProc(h, msg, wparam, lparam);
+            }
+        }
         if msg == WM_NCACTIVATE {
             return LRESULT(1);
         }
@@ -851,6 +938,8 @@ pub fn set_round_region(window: &WebviewWindow, radius: u32) {
         if let Some(s) = BACKDROP_HIDDEN.lock().as_mut() {
             s.remove(&key);
         }
+    } else {
+        ensure_cleanup_subclass(h);
     }
     apply_region(h);
 }
@@ -865,6 +954,9 @@ pub fn set_rect_region(window: &WebviewWindow, rect: Option<(i32, i32, i32, i32)
             Some(r) => map.insert(h.0 as isize, r),
             None => map.remove(&(h.0 as isize)),
         };
+    }
+    if rect.is_some() {
+        ensure_cleanup_subclass(h);
     }
     apply_region(h);
 }

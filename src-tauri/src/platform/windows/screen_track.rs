@@ -4,11 +4,12 @@
 //! Patina (https://github.com/Ceceliaee/patina, MIT License, Copyright (c) 2026 Ceceliaee)，
 //! 已按 ClipFlow 规范清理全部运行时 unwrap/expect，并复用 `window_enum` 的 PE FileDescription 缓存与 UWP 子进程解析。
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::Path;
 
 use windows::core::Interface;
-use windows::Win32::Foundation::{HWND, RECT, S_OK};
+use windows::Win32::Foundation::{HWND, RECT, S_FALSE, S_OK};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL,
@@ -148,75 +149,126 @@ pub(crate) fn should_skip_system_sounds_hr(hr: windows::core::HRESULT) -> bool {
     hr == S_OK || hr.is_err()
 }
 
+/// 线程本地复用的 WASAPI COM 上下文与 `IMMDeviceEnumerator`，避免每 10 秒重复 `CoInitializeEx`/`CoUninitialize`/`CoCreateInstance`。
+struct ThreadAudioCom {
+    enumerator: Option<IMMDeviceEnumerator>,
+    should_uninit: bool,
+}
+
+impl ThreadAudioCom {
+    fn init() -> Self {
+        // SAFETY: 仅在调用线程首次查询时初始化 MTA COM；仅当返回 S_OK/S_FALSE 时记录成对反初始化。
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let should_uninit = hr == S_OK || hr == S_FALSE;
+        Self {
+            enumerator: None,
+            should_uninit,
+        }
+    }
+
+    fn enumerator(&mut self) -> windows::core::Result<&IMMDeviceEnumerator> {
+        if self.enumerator.is_none() {
+            // SAFETY: 当前线程已初始化 COM；失败时保持 None 以便下次重试。
+            let inst: IMMDeviceEnumerator =
+                unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+            self.enumerator = Some(inst);
+        }
+        self.enumerator
+            .as_ref()
+            .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+    }
+
+    fn invalidate(&mut self) {
+        self.enumerator = None;
+    }
+}
+
+impl Drop for ThreadAudioCom {
+    fn drop(&mut self) {
+        // 先释放 COM 接口引用，再按初始化配对结果反初始化 COM
+        self.enumerator = None;
+        if self.should_uninit {
+            // SAFETY: 仅当本线程曾以 S_OK/S_FALSE 增加 COM 引用计数时成对释放。
+            unsafe {
+                CoUninitialize();
+            }
+            self.should_uninit = false;
+        }
+    }
+}
+
+thread_local! {
+    static THREAD_AUDIO_COM: RefCell<Option<ThreadAudioCom>> = const { RefCell::new(None) };
+}
+
 /// 枚举当前默认播放设备上的活跃发声应用（跳过系统提示音与零 PID）。
 pub fn list_active_audio_apps() -> Vec<ActiveAudioApp> {
     let mut out = Vec::new();
     let mut seen = HashSet::<String>::new();
 
-    // SAFETY: 在调用线程临时初始化 MTA COM 并在退出前成对反初始化；所有接口调用失败均安全返回空列表。
-    unsafe {
-        let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let need_uninit = com_hr.is_ok();
+    THREAD_AUDIO_COM.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let com = guard.get_or_insert_with(ThreadAudioCom::init);
 
+        // SAFETY: 在当前线程复用的 COM 上下文中只读枚举活跃 WASAPI 音频会话；设备/服务异常时失效缓存安全降级。
         let result = (|| -> windows::core::Result<()> {
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
-            let mgr: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
-            let sessions = mgr.GetSessionEnumerator()?;
-            let count = (sessions.GetCount()? as usize).min(MAX_AUDIO_SESSIONS);
+            unsafe {
+                let enumerator = com.enumerator()?;
+                let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+                let mgr: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+                let sessions = mgr.GetSessionEnumerator()?;
+                let count = (sessions.GetCount()? as usize).min(MAX_AUDIO_SESSIONS);
 
-            for i in 0..count {
-                let Ok(ctrl) = sessions.GetSession(i as i32) else {
-                    continue;
-                };
-                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
-                    continue;
-                };
-                if should_skip_system_sounds_hr(ctrl2.IsSystemSoundsSession()) {
-                    continue;
+                for i in 0..count {
+                    let Ok(ctrl) = sessions.GetSession(i as i32) else {
+                        continue;
+                    };
+                    let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                        continue;
+                    };
+                    if should_skip_system_sounds_hr(ctrl2.IsSystemSoundsSession()) {
+                        continue;
+                    }
+                    let Ok(st) = ctrl2.GetState() else {
+                        continue;
+                    };
+                    if st != AudioSessionStateActive {
+                        continue;
+                    }
+                    let Ok(pid) = ctrl2.GetProcessId() else {
+                        continue;
+                    };
+                    if pid == 0 {
+                        continue;
+                    }
+                    let Some(info) = window_enum::app_info_of_pid(pid) else {
+                        continue;
+                    };
+                    let exe_key = info
+                        .exe_path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                        .unwrap_or_else(|| info.name.to_ascii_lowercase());
+                    if exe_key.is_empty() || !seen.insert(exe_key.clone()) {
+                        continue;
+                    }
+                    let is_call_like = is_call_app(&exe_key, &info.name);
+                    out.push(ActiveAudioApp {
+                        exe_key,
+                        display_name: info.name,
+                        is_call_like,
+                    });
                 }
-                let Ok(st) = ctrl2.GetState() else {
-                    continue;
-                };
-                if st != AudioSessionStateActive {
-                    continue;
-                }
-                let Ok(pid) = ctrl2.GetProcessId() else {
-                    continue;
-                };
-                if pid == 0 {
-                    continue;
-                }
-                let Some(info) = window_enum::app_info_of_pid(pid) else {
-                    continue;
-                };
-                let exe_key = info
-                    .exe_path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_else(|| info.name.to_ascii_lowercase());
-                if exe_key.is_empty() || !seen.insert(exe_key.clone()) {
-                    continue;
-                }
-                let is_call_like = is_call_app(&exe_key, &info.name);
-                out.push(ActiveAudioApp {
-                    exe_key,
-                    display_name: info.name,
-                    is_call_like,
-                });
+                Ok(())
             }
-            Ok(())
         })();
 
         if result.is_err() {
-            // 音频设备拔出或服务重启时静默返回已收集部分
+            // 音频设备拔出或 AudioSrv 重启时失效枚举器缓存，下次查询自动重建
+            com.invalidate();
         }
-        if need_uninit {
-            CoUninitialize();
-        }
-    }
+    });
 
     out
 }

@@ -360,6 +360,7 @@ export function FramesTimelinePage({
   } = useInfiniteQuery({
     queryKey: ['sr-day-frames', st.dayKey, selectedAppId, filter, newestFirst],
     initialPageParam: 0,
+    maxPages: 4,
     queryFn: ({ pageParam }) =>
       screenRecord.dayFrames({
         dayKey: st.dayKey,
@@ -369,12 +370,19 @@ export function FramesTimelinePage({
         limit: PAGE_SIZE,
         offset: pageParam,
       }),
-    getNextPageParam: (lastPage, allPages) => {
+    getNextPageParam: (lastPage, _allPages, lastPageParam) => {
       if (!lastPage.hasMore || lastPage.frames.length === 0) return undefined;
-      return allPages.reduce((sum, p) => sum + p.frames.length, 0);
+      return lastPageParam + lastPage.frames.length;
     },
     placeholderData: keepPreviousData,
-    refetchInterval: st.dayKey === todayDayKey() ? 12_000 : false,
+    refetchInterval: (query) => {
+      if (st.dayKey !== todayDayKey()) return false;
+      if (typeof document !== 'undefined' && document.hidden) return false;
+      const data = query.state.data;
+      if (data && (data.pages.length > 1 || data.pageParams[0] !== 0)) return false;
+      return 12_000;
+    },
+    refetchIntervalInBackground: false,
   });
 
   const snapshot = pagedData?.pages[0];
@@ -397,7 +405,13 @@ export function FramesTimelinePage({
   }, [pagedData]);
 
   const matchedCount = snapshot?.matchedCount ?? snapshot?.totalCount ?? allFrames.length;
-  const remainingCount = Math.max(0, matchedCount - allFrames.length);
+  const lastPageIdx = (pagedData?.pages.length ?? 0) - 1;
+  const loadedOffsetEnd =
+    lastPageIdx >= 0
+      ? ((pagedData?.pageParams[lastPageIdx] as number | undefined) ?? 0) +
+        (pagedData?.pages[lastPageIdx]?.frames.length ?? 0)
+      : 0;
+  const remainingCount = Math.max(0, matchedCount - Math.max(allFrames.length, loadedOffsetEnd));
   const hourGroups = useMemo(() => groupFramesByHour(allFrames), [allFrames]);
 
   // 响应式列数与虚拟滚动容器测量（避免首屏挂载 240 张大图与 240 个 ContextMenu）

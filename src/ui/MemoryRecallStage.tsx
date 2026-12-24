@@ -196,12 +196,12 @@ export function MemoryRecallStage({
     typeof performance !== 'undefined' ? performance.now() : Date.now(),
   );
 
-  // rAF 连续滚带物理状态（全程仅操作单个 GPU 合成层 transform/filter，零 React 每帧重渲）
+  // rAF 连续滚带物理状态（全程仅操作单个 GPU 合成层 transform/opacity，零 React 每帧重渲、零同步布局回流）
   const physicsRef = useRef({
     yPx: 0,
     rowStridePx: 68,
     velocityPxPerSec: 0,
-    blurPx: 0,
+    motionDip: 0,
     prefixRowCount: 0,
     stripCount: 0,
     initialized: false,
@@ -209,7 +209,7 @@ export function MemoryRecallStage({
   const brakeStartRef = useRef<{
     y0: number;
     v0: number;
-    blur0: number;
+    dip0: number;
     durationMs: number;
   } | null>(null);
   const lastCursorLabelRef = useRef<string | null>(null);
@@ -300,7 +300,7 @@ export function MemoryRecallStage({
     brakeStartRef.current = null;
     physicsRef.current.initialized = false;
     physicsRef.current.velocityPxPerSec = 0;
-    physicsRef.current.blurPx = 0;
+    physicsRef.current.motionDip = 0;
     lastCursorLabelRef.current = null;
     scanStartedAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
     setLockedVisibleCount(0);
@@ -328,7 +328,17 @@ export function MemoryRecallStage({
       return size === 'sm' ? 54 : 68;
     };
 
-    const S = measureStride();
+    let cachedStride = measureStride();
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            cachedStride = measureStride();
+            physicsRef.current.rowStridePx = cachedStride;
+          })
+        : null;
+    ro?.observe(grid);
+
+    const S = cachedStride;
     const K = Math.max(1, stripRows.length);
     const P = scanBeltRows.length;
     const phys = physicsRef.current;
@@ -355,15 +365,16 @@ export function MemoryRecallStage({
     phys.stripCount = K;
 
     const cruiseVel = S * (size === 'sm' ? 3.5 : 3.9); // 约 3.5–3.9 行/秒，既流畅又可辨认画面与日期
-    const maxBlur = 2.6;
+    const maxDip = 0.14;
     let rafId = 0;
     let lastTs = performance.now();
+    let lastCursorUpdateMs = 0;
 
     const tick = (now: number) => {
       const dt = Math.min(0.048, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
 
-      const curStride = measureStride();
+      const curStride = cachedStride;
       phys.rowStridePx = curStride;
       const loopSpan = K * curStride;
       const floorY = Math.max(0, (P - K) * curStride);
@@ -378,17 +389,18 @@ export function MemoryRecallStage({
       }
 
       const speedRatio = Math.min(1, phys.velocityPxPerSec / Math.max(1, cruiseVel));
-      phys.blurPx = speedRatio * maxBlur;
+      phys.motionDip = speedRatio * maxDip;
 
       track.style.transform = `translate3d(0, ${phys.yPx.toFixed(2)}px, 0)`;
-      track.style.filter = phys.blurPx > 0.08 ? `blur(${phys.blurPx.toFixed(2)}px)` : 'none';
+      track.style.opacity = (1 - phys.motionDip).toFixed(3);
 
-      // 从当前正在视口中央掠过的真实行提取历史时间印记（仅在变化时更新 React 状态，零多余渲染）
+      // 从当前正在视口中央掠过的真实行提取历史时间印记（变化时且至多 4Hz 更新，避免高频 setState）
       const consumedRows = Math.floor(Math.max(0, P * curStride - phys.yPx) / Math.max(1, curStride));
       const midRowIdx = (consumedRows + 1) % K;
       const midRow = stripRowsRef.current[midRowIdx];
       const nextStamp = midRow?.find((c) => Boolean(c.stampLabel))?.stampLabel ?? null;
-      if (nextStamp && nextStamp !== lastCursorLabelRef.current) {
+      if (nextStamp && nextStamp !== lastCursorLabelRef.current && now - lastCursorUpdateMs >= 250) {
+        lastCursorUpdateMs = now;
         lastCursorLabelRef.current = nextStamp;
         setRollingCursorLabel(nextStamp);
       }
@@ -401,6 +413,7 @@ export function MemoryRecallStage({
 
     return () => {
       window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
     };
   }, [gapPx, phase, rows, scanBeltRows.length, size, skipIntro, stripRows.length]);
 
@@ -490,7 +503,7 @@ export function MemoryRecallStage({
       brakeStartRef.current = {
         y0,
         v0,
-        blur0: Math.max(phys.blurPx, 2.2),
+        dip0: Math.max(phys.motionDip, 0.12),
         durationMs,
       };
       setBrakingLeadRows(lead);
@@ -525,6 +538,8 @@ export function MemoryRecallStage({
         brakeRows: size === 'sm' ? 1 : 2,
       });
       if (lead.length === 0) {
+        track.style.transform = '';
+        track.style.opacity = '';
         setPhase('locking');
         return undefined;
       }
@@ -535,13 +550,13 @@ export function MemoryRecallStage({
     const brake = brakeStartRef.current ?? {
       y0: Math.max(S * 2.4, brakingLeadRows.length * S * 0.72),
       v0: S * 3.4,
-      blur0: 2.8,
+      dip0: 0.14,
       durationMs: size === 'sm' ? 340 : 420,
     };
 
     // 首帧同步落到精确起始像素，避免换 DOM 时闪一下
     track.style.transform = `translate3d(0, ${brake.y0.toFixed(2)}px, 0)`;
-    track.style.filter = `blur(${brake.blur0.toFixed(2)}px)`;
+    track.style.opacity = (1 - brake.dip0).toFixed(3);
 
     let rafId = 0;
     const started = performance.now();
@@ -551,15 +566,15 @@ export function MemoryRecallStage({
       const inv = 1 - u;
       // 三次缓出：y(0)=y0, y'(0)=-3*y0/T≈-v0, y(1)=0, y'(1)=0, y''(1)=0
       const y = brake.y0 * inv * inv * inv;
-      const blur = brake.blur0 * Math.pow(inv, 2.4);
+      const dip = brake.dip0 * Math.pow(inv, 2.4);
 
       if (u < 1) {
         track.style.transform = `translate3d(0, ${y.toFixed(2)}px, 0)`;
-        track.style.filter = blur > 0.06 ? `blur(${blur.toFixed(2)}px)` : 'none';
+        track.style.opacity = dip > 0.004 ? (1 - dip).toFixed(3) : '1';
         rafId = window.requestAnimationFrame(step);
       } else {
         track.style.transform = '';
-        track.style.filter = '';
+        track.style.opacity = '';
         brakeStartRef.current = null;
         setBrakingLeadRows(null);
         setLockedVisibleCount(0);

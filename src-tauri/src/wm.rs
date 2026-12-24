@@ -236,6 +236,13 @@ pub fn apply_window_effects(app: &AppHandle, window: &WebviewWindow) {
 static GLASS: parking_lot::Mutex<Option<std::collections::HashMap<String, (f64, f64)>>> =
     parking_lot::Mutex::new(None);
 
+/// 窗口销毁时清理毛玻璃配置记录，防止动态标签长期残留。
+pub fn cleanup_window(label: &str) {
+    if let Some(map) = GLASS.lock().as_mut() {
+        map.remove(label);
+    }
+}
+
 /// 浮动面板的材质：
 /// - 毛玻璃：窗口最底下挂一层系统模糊背板，按用户要的半径（`radius`，0 = 直角）裁成圆角，
 ///   网页盖在上面只铺一层淡色调（见 `platform::set_backdrop`）

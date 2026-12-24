@@ -234,12 +234,23 @@ function LiveDotWaveCanvas({
     let rafId = 0;
     let cssW = 240;
     let cssH = rows * step - gap;
+    let relOffsetX = 0;
+    let relOffsetYBase = 0;
 
     const syncSize = () => {
       const rect = canvas.getBoundingClientRect();
       if (rect.width < 24 || rect.height < 10) return;
       cssW = rect.width;
       cssH = rect.height;
+      const host = hostRef.current;
+      if (host) {
+        const hRect = host.getBoundingClientRect();
+        relOffsetX = rect.left - hRect.left;
+        relOffsetYBase = rect.top - hRect.top;
+      } else {
+        relOffsetX = 0;
+        relOffsetYBase = 0;
+      }
       const dpr = Math.min(2.5, window.devicePixelRatio || 1);
       const pw = Math.round(cssW * dpr);
       const ph = Math.round(cssH * dpr);
@@ -253,6 +264,7 @@ function LiveDotWaveCanvas({
     syncSize();
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncSize) : null;
     ro?.observe(canvas);
+    if (hostRef.current) ro?.observe(hostRef.current);
 
     const render = (now: number) => {
       const elapsedSec = reduced ? 1.4 : (now - startMs) / 1000;
@@ -325,23 +337,14 @@ function LiveDotWaveCanvas({
 
       ctx.globalAlpha = 1;
 
-      // 记录当前帧参数（零堆分配），供 active 结束瞬间无缝启动 Act 1 → 2 粒子凝结
-      const host = hostRef.current;
-      let offsetX = 0;
-      let relOffsetY = offsetY;
-      if (host) {
-        const hRect = host.getBoundingClientRect();
-        const cRect = canvas.getBoundingClientRect();
-        offsetX = cRect.left - hRect.left;
-        relOffsetY = cRect.top - hRect.top + offsetY;
-      }
+      // 记录当前帧参数（复用 ResizeObserver 缓存坐标，rAF 内零同步布局回流），供 active 结束瞬间无缝启动 Act 1 → 2 粒子凝结
       snapshotRef.current = {
         cols,
         rows,
         dotSize,
         step,
-        offsetX,
-        offsetY: relOffsetY,
+        offsetX: relOffsetX,
+        offsetY: relOffsetYBase + offsetY,
         cssW,
         cssH,
         elapsedSec,
@@ -641,6 +644,7 @@ export function ThoughtMatrix({
       autoStartRef.current = origin;
       setElapsedMs(Math.max(0, Date.now() - origin));
       const timer = window.setInterval(() => {
+        if (document.hidden) return;
         setElapsedMs(Math.max(0, Date.now() - origin));
       }, 250);
       return () => window.clearInterval(timer);

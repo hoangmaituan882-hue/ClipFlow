@@ -147,14 +147,15 @@ pub fn reclaim_memory(app: &AppHandle, target: &str) -> ReclaimResult {
 /// 显式安全白名单判定可主动销毁的隐藏闲置窗口（P1-2）：
 /// - 任何可见窗口、主窗口、灵动岛、便签牌组、所有便签编辑器（`notes-editor-*`）、贴图（`pin-*`）、标注/AI 等一律默认不可销毁；
 /// - 仅当成功解析到主屏遮罩 `Some(primary)` 且当前无截图/录制活动时，才允许回收非主屏 `capture-*` 副屏遮罩；
-/// - 剪贴板面板仅在无拖拽影子且无悬浮预览时可回收；
-/// - 其余仅限显式列举的按需一次性工具窗（`toast`、`ocr`、`translate-popup`、`notes-manager`、`screen-time`）。
+/// - 剪贴板面板仅在无拖拽影子且无悬浮预览时可回收；右键菜单（`popmenu`）仅在未处于打开/测量态时可回收；
+/// - 其余仅限显式列举的按需一次性工具窗（`toast`、`ocr`、`translate`、`selbtn`、`spotlight`、`preview`、`notes-manager`、`screen-time` 等）。
 fn is_window_reclaim_eligible(
     label: &str,
     visible: bool,
     capture_busy: bool,
     primary_capture_label: Option<&str>,
     clipboard_busy: bool,
+    popmenu_busy: bool,
 ) -> bool {
     if visible {
         return false;
@@ -168,6 +169,9 @@ fn is_window_reclaim_eligible(
         || label == crate::clipboard::ghost::LABEL
     {
         return !clipboard_busy;
+    }
+    if label == crate::popmenu::WINDOW {
+        return !popmenu_busy;
     }
     matches!(
         label,
@@ -204,6 +208,7 @@ fn reclaim_idle_hidden_windows(app: &AppHandle) -> usize {
             || crate::gif_record::is_active();
         let clipboard_busy =
             crate::clipboard::ghost::is_active() || crate::clipboard::peek::is_active();
+        let popmenu_busy = crate::popmenu::is_open();
         let primary_capture_label = platform::list_monitors()
             .ok()
             .and_then(|ms| resolve_primary_capture_label(&ms));
@@ -217,11 +222,11 @@ fn reclaim_idle_hidden_windows(app: &AppHandle) -> usize {
                 capture_busy,
                 primary_capture_label.as_deref(),
                 clipboard_busy,
+                popmenu_busy,
             );
 
             if eligible {
                 lifecycle::forget(&label);
-                crate::web_watch::clear(&label);
                 if window.destroy().is_ok() {
                     destroyed += 1;
                 }
@@ -496,10 +501,16 @@ fn classify_window(
         "toast"
     } else if label == crate::ocr::WINDOW
         || label == crate::translate::selection::WINDOW
-        || label == "editor"
-        || label == "ai"
-        || label == "popmenu"
-        || label.starts_with("pin-")
+        || label == crate::translate::selection::BUTTON_WINDOW
+        || label == crate::translate::spotlight::WINDOW
+        || label == crate::clipboard::peek::LABEL
+        || label == crate::clipboard::ghost::LABEL
+        || label == crate::clipboard::preview::LABEL
+        || label == crate::record_edit::WINDOW
+        || label == crate::editor::WINDOW
+        || label == crate::ai::WINDOW
+        || label == crate::popmenu::WINDOW
+        || label.starts_with(crate::pin::LABEL_PREFIX)
         || label.starts_with("translate-")
         || label.starts_with("peek-")
         || label.starts_with("ghost-")
@@ -694,24 +705,23 @@ mod tests {
             "pin-42",
             "editor",
             "ai",
-            "popmenu",
             "translate-btn",
             "unknown-future-window",
         ] {
             assert!(
-                !is_window_reclaim_eligible(protected, false, false, Some("capture-1"), false),
+                !is_window_reclaim_eligible(protected, false, false, Some("capture-1"), false, false),
                 "{protected} must NEVER be destroyed by active reclaim"
             );
         }
 
         // 显示器枚举失败（primary = None）时，保守保护全部 capture-* 遮罩
-        assert!(!is_window_reclaim_eligible("capture-1", false, false, None, false));
-        assert!(!is_window_reclaim_eligible("capture-2", false, false, None, false));
+        assert!(!is_window_reclaim_eligible("capture-1", false, false, None, false, false));
+        assert!(!is_window_reclaim_eligible("capture-2", false, false, None, false, false));
 
         // 主屏遮罩永不销毁；副屏遮罩仅在非截图繁忙时可销毁
-        assert!(!is_window_reclaim_eligible("capture-1", false, false, Some("capture-1"), false));
-        assert!(is_window_reclaim_eligible("capture-2", false, false, Some("capture-1"), false));
-        assert!(!is_window_reclaim_eligible("capture-2", false, true, Some("capture-1"), false));
+        assert!(!is_window_reclaim_eligible("capture-1", false, false, Some("capture-1"), false, false));
+        assert!(is_window_reclaim_eligible("capture-2", false, false, Some("capture-1"), false, false));
+        assert!(!is_window_reclaim_eligible("capture-2", false, true, Some("capture-1"), false, false));
 
         // 剪贴板面板受 ghost/peek 保护
         assert!(is_window_reclaim_eligible(
@@ -719,6 +729,7 @@ mod tests {
             false,
             false,
             Some("capture-1"),
+            false,
             false
         ));
         assert!(!is_window_reclaim_eligible(
@@ -726,6 +737,25 @@ mod tests {
             false,
             false,
             Some("capture-1"),
+            true,
+            false
+        ));
+
+        // popmenu 在隐藏且未处于打开/测量态时可回收；测量态受保护
+        assert!(is_window_reclaim_eligible(
+            crate::popmenu::WINDOW,
+            false,
+            false,
+            Some("capture-1"),
+            false,
+            false
+        ));
+        assert!(!is_window_reclaim_eligible(
+            crate::popmenu::WINDOW,
+            false,
+            false,
+            Some("capture-1"),
+            false,
             true
         ));
 
@@ -734,18 +764,37 @@ mod tests {
             crate::wm::TOAST,
             crate::ocr::WINDOW,
             crate::translate::selection::WINDOW,
+            crate::translate::selection::BUTTON_WINDOW,
+            crate::translate::spotlight::WINDOW,
+            crate::clipboard::preview::LABEL,
+            crate::popmenu::WINDOW,
             crate::notes::MANAGER_WINDOW,
             crate::screen_record::window::WINDOW,
         ] {
-            assert!(is_window_reclaim_eligible(disposable, false, false, Some("capture-1"), false));
-            assert!(!is_window_reclaim_eligible(disposable, true, false, Some("capture-1"), false));
+            assert!(is_window_reclaim_eligible(disposable, false, false, Some("capture-1"), false, false));
+            assert!(!is_window_reclaim_eligible(disposable, true, false, Some("capture-1"), false, false));
         }
 
-        // 诊断归类识别 notes-editor-* 与 notes-manager 为 notes
+        // 诊断归类识别 notes-editor-* 与 notes-manager 为 notes，所有实际工具窗标签为 toolWindow
         assert_eq!(classify_window("notes-editor-xyz", false, false, None).0, "notes");
         assert_eq!(classify_window(crate::notes::MANAGER_WINDOW, false, false, None).0, "notes");
         assert_eq!(classify_window(crate::notes::DECK_WINDOW, true, false, None).0, "notes");
-        assert_eq!(classify_window(crate::translate::selection::WINDOW, false, false, None).0, "toolWindow");
+        for tool in [
+            crate::translate::selection::WINDOW,
+            crate::translate::selection::BUTTON_WINDOW,
+            crate::translate::spotlight::WINDOW,
+            crate::clipboard::peek::LABEL,
+            crate::clipboard::ghost::LABEL,
+            crate::clipboard::preview::LABEL,
+            crate::record_edit::WINDOW,
+            crate::popmenu::WINDOW,
+        ] {
+            assert_eq!(
+                classify_window(tool, false, false, None).0,
+                "toolWindow",
+                "{tool} should classify as toolWindow"
+            );
+        }
 
         // P2-1：若主屏读取失败导致返回列表仅含非主屏（is_primary = false），绝不可把副屏误判为主屏
         let only_secondary = vec![platform::MonitorInfo {
@@ -763,6 +812,7 @@ mod tests {
             false,
             false,
             resolved_none.as_deref(),
+            false,
             false
         ));
 

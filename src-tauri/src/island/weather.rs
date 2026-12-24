@@ -200,6 +200,12 @@ static STORE: LazyLock<Mutex<RuntimeStore>> = LazyLock::new(|| {
 });
 static FETCH_LOCK: std::sync::OnceLock<AsyncMutex<()>> = std::sync::OnceLock::new();
 static POLL_STARTED: AtomicBool = AtomicBool::new(false);
+static WEATHER_WAKE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
+
+/// 灵动岛或天气设置变更时唤醒休眠中的天气后台任务，使其立即重新评估启停策略。
+pub fn notify_reconfigured() {
+    WEATHER_WAKE.notify_one();
+}
 
 fn fetch_lock() -> &'static AsyncMutex<()> {
     FETCH_LOCK.get_or_init(|| AsyncMutex::new(()))
@@ -327,36 +333,46 @@ fn full_province_name(name: &str) -> String {
     }
 }
 
-/// 启动低功耗后台天气刷新线程：仅当灵动岛开启且启用了收起态温度、降雨提醒或气象预警任一项时每 15 分钟检查一次。
+/// 启动低功耗后台天气刷新线程：仅当灵动岛开启且启用了收起态温度、降雨提醒或气象预警任一项时每 15 分钟检查一次；
+/// 关闭时通过 `tokio::sync::Notify` 无限期挂起，零定时唤醒。
 pub fn start(app: &AppHandle) {
     if POLL_STARTED
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
+        WEATHER_WAKE.notify_one();
         return;
     }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         // 启动后稍等 3 秒再做首帧静默刷新，不抢启动冷帧
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+            _ = WEATHER_WAKE.notified() => {}
+        }
         loop {
-            let should_poll = {
+            let (feature_enabled, offline_mode) = {
                 let st = state(&handle);
                 let s = st.settings.read();
-                s.island.enabled
-                    && !s.general.offline_mode
+                let feat = s.island.enabled
                     && (s.island.weather_compact
                         || s.island.weather_rain_alerts
                         || s.island.weather_warnings)
-                    && s.island.widgets.iter().any(|w| w == "weather")
+                    && s.island.widgets.iter().any(|w| w == "weather");
+                (feat, s.general.offline_mode)
             };
-            if should_poll {
+            if !feature_enabled {
+                WEATHER_WAKE.notified().await;
+                continue;
+            }
+            if !offline_mode {
                 if let Ok(snap) = get_weather(&handle, false).await {
                     let _ = handle.emit_to(super::WINDOW, events::ISLAND_WEATHER, &snap);
                 }
-                tokio::time::sleep(Duration::from_secs(15 * 60)).await;
-            } else {
-                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(15 * 60)) => {}
+                _ = WEATHER_WAKE.notified() => {}
             }
         }
     });

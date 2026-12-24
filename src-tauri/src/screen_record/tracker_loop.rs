@@ -36,11 +36,16 @@ struct PrevActiveSegment {
 pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>) {
     let r = rt();
     // 订阅 Windows 多订阅者前台窗口/标题切换事件，切窗时 <5ms 立刻唤醒计时循环；
-    // 稳态驻留同窗期间自适应放宽心跳步长至 3–5 秒，显著降低空闲唤醒与 CPU（B1）。
-    let _fg_guard = platform::watch_foreground_and_title(Arc::new(|_| {
-        rt().wake_tracker();
-    }));
-    let has_fg_hook = _fg_guard.is_some();
+    // 稳态驻留同窗期间自适应放宽心跳步长至 3–5 秒，显著降低空闲唤醒与 CPU（B1）；
+    // 主开关关闭时卸载钩子并无限期挂起在 Condvar 上（零唤醒）。
+    let mut fg_guard = if r.enabled.load(Ordering::Acquire) {
+        platform::watch_foreground_and_title(Arc::new(|_| {
+            rt().wake_tracker();
+        }))
+    } else {
+        None
+    };
+    let mut has_fg_hook = fg_guard.is_some();
 
     let mut last_mono = Instant::now();
     let mut next_tick_deadline = last_mono + POLL_INTERVAL;
@@ -53,6 +58,7 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
     let mut last_dynamics_mono = last_mono;
     let mut last_reminder_mono = last_mono - Duration::from_secs(25);
     let mut last_reminder_away = false;
+    let mut last_pulse_afk = false;
     let mut last_idle_ocr_probe_mono: Option<Instant> = None;
     let mut last_keys = input_stats::today_tick(&app).today_keystrokes;
     let mut app_cache: HashMap<String, SrApp> = HashMap::new();
@@ -67,7 +73,7 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
     let mut privacy_gap_broken = false;
     let mut last_privacy_break_ms: i64 = last_wall_ms;
 
-    // 轻量内存缓存当日分期总计（每 5 秒或跨日查一次 `query_day_stage_totals`，绝不每秒扫描 `sr_frames` 全表体积，P2-01）
+    // 轻量内存缓存当日分期总计（仅在屏幕时间窗口或灵动岛可见时每 5 秒或跨日走只读连接刷新，P2-01）
     let mut cached_totals_day = String::new();
     let mut cached_active_ms: i64 = 0;
     let mut cached_focus_ms: i64 = 0;
@@ -81,6 +87,55 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
     let mut observed_wake_seq = r.snapshot_wake_seq();
 
     while !r.stop.load(Ordering::Relaxed) {
+        if !r.enabled.load(Ordering::Acquire) {
+            drop(fg_guard.take());
+            let now_wall = now_ms();
+            prev_active = None;
+            privacy_gap_broken = true;
+            last_privacy_break_ms = now_wall;
+            last_totals_sync_mono = None;
+            last_pulse_afk = false;
+            has_active_call = false;
+            prev_active_audio_keys.clear();
+            {
+                let mut l = r.live.lock();
+                l.current_app = None;
+                l.current_exe = None;
+                l.current_title = None;
+            }
+            let cfg_sync = state(&app).with_settings(|s| s.screen_record.island_sync);
+            island_bridge::clear_scene(
+                &app,
+                "browse",
+                r.privacy_blur.load(Ordering::Relaxed),
+                r.is_capture_paused(),
+                cfg_sync,
+            );
+            {
+                let mut seq = r.wake_seq.lock();
+                while !r.stop.load(Ordering::Acquire) && !r.enabled.load(Ordering::Acquire) {
+                    r.wake_cv.wait(&mut seq);
+                }
+                observed_wake_seq = *seq;
+            }
+            if r.stop.load(Ordering::Acquire) {
+                break;
+            }
+            fg_guard = platform::watch_foreground_and_title(Arc::new(|_| {
+                rt().wake_tracker();
+            }));
+            has_fg_hook = fg_guard.is_some();
+            let resume_mono = Instant::now();
+            let resume_wall = now_ms();
+            last_mono = resume_mono;
+            last_wall_ms = resume_wall;
+            next_tick_deadline = resume_mono + POLL_INTERVAL;
+            last_companion_ms = resume_wall;
+            last_companion_mono = resume_mono;
+            last_keys = input_stats::today_tick(&app).today_keystrokes;
+            continue;
+        }
+
         let _woken_early = r.wait_until(next_tick_deadline, observed_wake_seq);
         if r.stop.load(Ordering::Relaxed) {
             break;
@@ -88,9 +143,13 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
         // 在执行采样与 DB 写入前先拍摄 wake_seq：采样期间若到达切窗事件，下轮 wait_until 立即唤醒绝不丢信号
         observed_wake_seq = r.snapshot_wake_seq();
 
+        if !r.enabled.load(Ordering::Acquire) {
+            continue;
+        }
+
         let now_mono = Instant::now();
         let steady_step = if has_fg_hook {
-            if !r.enabled.load(Ordering::Relaxed) || r.is_capture_paused() {
+            if r.is_capture_paused() {
                 Duration::from_secs(5)
             } else {
                 let global_secs = state(&app)
@@ -120,34 +179,6 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
         if cur_cache_gen != seen_cache_gen {
             seen_cache_gen = cur_cache_gen;
             app_cache.clear();
-        }
-
-        if !r.enabled.load(Ordering::Relaxed) {
-            prev_active = None;
-            privacy_gap_broken = true;
-            last_privacy_break_ms = now_wall;
-            last_companion_ms = now_wall;
-            last_companion_mono = now_mono;
-            has_active_call = false;
-            prev_active_audio_keys.clear();
-            {
-                let mut l = r.live.lock();
-                l.current_app = None;
-                l.current_exe = None;
-                l.current_title = None;
-            }
-            let cfg_sync = state(&app).with_settings(|s| s.screen_record.island_sync);
-            island_bridge::clear_scene(
-                &app,
-                "browse",
-                r.privacy_blur.load(Ordering::Relaxed),
-                r.is_capture_paused(),
-                cfg_sync,
-            );
-            last_mono = now_mono;
-            last_wall_ms = now_wall;
-            last_keys = input_stats::today_tick(&app).today_keystrokes;
-            continue;
         }
 
         let st = state(&app);
@@ -237,7 +268,7 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
             last_idle_ocr_probe_mono = Some(now_mono);
             let pending_frames = st
                 .db
-                .with(|c| repo::pending_ocr_counts(c, None))
+                .with_read(|c| repo::pending_ocr_counts(c, None))
                 .map(|(p, _)| p)
                 .unwrap_or(0);
             if pending_frames > 0 {
@@ -248,6 +279,11 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
         }
         let idle_limit_ms = cfg.idle_away_secs.clamp(30, 3600) * 1000;
         let is_away = sample.is_locked_or_inactive || sample.idle_ms >= idle_limit_ms;
+        let pulse_afk = is_away || real_idle_ms >= 60_000;
+        if last_pulse_afk && !pulse_afk {
+            pulse::notify_activity_resumed();
+        }
+        last_pulse_afk = pulse_afk;
 
         // Echo 风格健康提醒状态机（久坐 / 护眼 / 深夜 / 应用额度 + 全屏免打扰推迟队列）：
         // 仅在活跃/离开切换或每 20 秒驱动一次，稳态几乎零开销。
@@ -499,38 +535,52 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
                         >= Duration::from_secs(COMPANION_EVERY_TICKS)
                     {
                         last_companion_mono = now_mono;
-                        let audio_apps = platform::list_active_audio_apps();
+                        let audio_apps: Vec<platform::ActiveAudioApp> =
+                            platform::list_active_audio_apps()
+                                .into_iter()
+                                .filter(|a| !privacy_guard::is_password_manager(&a.exe_key))
+                                .collect();
                         let mut allowed_audio: Vec<(platform::ActiveAudioApp, Option<i64>)> =
                             Vec::new();
-                        for a in audio_apps {
-                            if privacy_guard::is_password_manager(&a.exe_key) {
-                                continue;
-                            }
-                            let db_lookup = st.db.with(|c| {
-                                use rusqlite::OptionalExtension;
-                                let row: Option<(i64, String)> = c
-                                    .query_row(
-                                        "SELECT id, privacy_mode FROM sr_apps WHERE exe_key = ?1",
-                                        [&a.exe_key],
-                                        |r| Ok((r.get(0)?, r.get(1)?)),
-                                    )
-                                    .optional()?;
-                                Ok(row)
-                            });
-                            let app_meta = match db_lookup {
-                                Ok(meta) => meta,
-                                Err(_) => {
-                                    // DB 查询失败时保守跳过，不把查询异常误当成未登记应用放行（I1-1）
-                                    continue;
+                        if !audio_apps.is_empty() {
+                            let meta_by_exe: Option<HashMap<String, (i64, String)>> = st
+                                .db
+                                .with_read(|c| {
+                                    let placeholders = vec!["?"; audio_apps.len()].join(", ");
+                                    let sql = format!(
+                                        "SELECT exe_key, id, privacy_mode FROM sr_apps WHERE exe_key IN ({placeholders})"
+                                    );
+                                    let mut stmt = c.prepare(&sql)?;
+                                    let rows = stmt.query_map(
+                                        rusqlite::params_from_iter(
+                                            audio_apps.iter().map(|a| a.exe_key.as_str()),
+                                        ),
+                                        |r| {
+                                            Ok((
+                                                r.get::<_, String>(0)?,
+                                                r.get::<_, i64>(1)?,
+                                                r.get::<_, String>(2)?,
+                                            ))
+                                        },
+                                    )?;
+                                    let mut map = HashMap::with_capacity(audio_apps.len());
+                                    for row in rows {
+                                        let (ek, id, pm) = row?;
+                                        map.insert(ek, (id, pm));
+                                    }
+                                    Ok(map)
+                                })
+                                .ok();
+                            // DB 查询失败时保守跳过全部音频应用，不把查询异常误当成未登记应用放行（I1-1）
+                            if let Some(meta_map) = meta_by_exe {
+                                for a in audio_apps {
+                                    let app_meta = meta_map.get(&a.exe_key);
+                                    if app_meta.is_some_and(|(_, pm)| pm == "ignore") {
+                                        continue;
+                                    }
+                                    allowed_audio.push((a, app_meta.map(|(id, _)| *id)));
                                 }
-                            };
-                            if app_meta
-                                .as_ref()
-                                .is_some_and(|(_, pm)| pm == "ignore")
-                            {
-                                continue;
                             }
-                            allowed_audio.push((a, app_meta.map(|(id, _)| id)));
                         }
                         has_active_call = allowed_audio.iter().any(|(a, _)| a.is_call_like);
                         let comp_end = seg_end;
@@ -765,46 +815,68 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
                     };
 
                     // Phase 3: 向灵动岛桥接器上报观察（3 秒防抖 + 状态跃迁定向推送）
-                    // 仅跨日或每 5 秒查一次轻量 `query_day_stage_totals`（绝不每秒扫描 `sr_frames` 全表体积，P2-01），中间 tick 按增量更新
+                    // 仅当主窗口/屏幕时间窗口或灵动岛可见时才走只读连接刷新当日分期总计，纯后台零多余 SQLite 扫描（P2-01）
+                    let has_live_subscriber = [
+                        crate::wm::MAIN,
+                        window::WINDOW,
+                        window::SIMPLE_WINDOW,
+                    ]
+                    .iter()
+                    .any(|lbl| {
+                        app.get_webview_window(lbl)
+                            .and_then(|w| w.is_visible().ok())
+                            .unwrap_or(false)
+                    });
+                    let island_visible = cfg.island_sync
+                        && app
+                            .get_webview_window(crate::island::WINDOW)
+                            .and_then(|w| w.is_visible().ok())
+                            .unwrap_or(false);
+                    let need_totals = has_live_subscriber || island_visible;
                     let day_key = repo::today_day_key();
-                    let need_totals_refresh = cached_totals_day != day_key
-                        || last_totals_sync_mono
-                            .is_none_or(|t| now_mono.saturating_duration_since(t) >= Duration::from_secs(5));
-                    if need_totals_refresh {
-                        match st.db.with(|c| repo::query_day_stage_totals(c, &day_key)) {
-                            Ok((totals, focus_pct)) => {
-                                cached_totals_day = day_key.clone();
-                                cached_active_ms = totals.active_ms;
-                                cached_focus_ms = totals.flow_ms + totals.create_ms;
-                                cached_distract_ms = totals.distract_ms;
-                                cached_focus_pct = focus_pct;
-                                last_totals_sync_mono = Some(now_mono);
+                    if need_totals {
+                        let need_totals_refresh = cached_totals_day != day_key
+                            || last_totals_sync_mono.is_none_or(|t| {
+                                now_mono.saturating_duration_since(t) >= Duration::from_secs(5)
+                            });
+                        if need_totals_refresh {
+                            match st.db.with_read(|c| repo::query_day_stage_totals(c, &day_key)) {
+                                Ok((totals, focus_pct)) => {
+                                    cached_totals_day = day_key.clone();
+                                    cached_active_ms = totals.active_ms;
+                                    cached_focus_ms = totals.flow_ms + totals.create_ms;
+                                    cached_distract_ms = totals.distract_ms;
+                                    cached_focus_pct = focus_pct;
+                                    last_totals_sync_mono = Some(now_mono);
+                                }
+                                Err(err) => {
+                                    tracing::warn!("刷新当日分期总计失败：{err}");
+                                }
                             }
-                            Err(err) => {
-                                tracing::warn!("刷新当日分期总计失败：{err}");
+                        } else {
+                            cached_active_ms = cached_active_ms.saturating_add(step_ms);
+                            if matches!(effective_stage.as_str(), "flow" | "create") {
+                                cached_focus_ms = cached_focus_ms.saturating_add(step_ms);
+                            } else if effective_stage == "distract" {
+                                cached_distract_ms = cached_distract_ms.saturating_add(step_ms);
                             }
+                            cached_focus_pct = if cached_active_ms > 0 {
+                                ((cached_focus_ms as f64 / cached_active_ms as f64) * 100.0)
+                                    .clamp(0.0, 100.0)
+                            } else {
+                                0.0
+                            };
                         }
                     } else {
-                        cached_active_ms = cached_active_ms.saturating_add(step_ms);
-                        if matches!(effective_stage.as_str(), "flow" | "create") {
-                            cached_focus_ms = cached_focus_ms.saturating_add(step_ms);
-                        } else if effective_stage == "distract" {
-                            cached_distract_ms = cached_distract_ms.saturating_add(step_ms);
-                        }
-                        cached_focus_pct = if cached_active_ms > 0 {
-                            ((cached_focus_ms as f64 / cached_active_ms as f64) * 100.0)
-                                .clamp(0.0, 100.0)
-                        } else {
-                            0.0
-                        };
+                        last_totals_sync_mono = None;
                     }
                     let today_active_ms = cached_active_ms;
                     let today_focus_ms = cached_focus_ms;
                     let today_distract_ms = cached_distract_ms;
                     let today_focus_pct = cached_focus_pct;
 
-                    // 同步热缓存到 LiveState，供 `live_tick(&app)` 零查库复用（B2）
-                    {
+                    // 仅在当日汇总有效刷新时同步热缓存到 LiveState，供 `live_tick(&app)` 零查库复用（B2）
+                    if need_totals && last_totals_sync_mono.is_some() {
                         let rev = r.session_rev.load(Ordering::Acquire);
                         let mut l = r.live.lock();
                         l.cached_totals_day = day_key;
@@ -861,17 +933,6 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
                         last_emit_app = app_row.display_name;
                         last_tick_emit_mono = now_mono;
                         // 仅在主窗口或屏幕时间窗口可见时才广播实时心跳，避免纯后台驻留期间反复序列化 IPC
-                        let has_live_subscriber = [
-                            crate::wm::MAIN,
-                            window::WINDOW,
-                            window::SIMPLE_WINDOW,
-                        ]
-                        .iter()
-                        .any(|lbl| {
-                            app.get_webview_window(lbl)
-                                .and_then(|w| w.is_visible().ok())
-                                .unwrap_or(false)
-                        });
                         if has_live_subscriber {
                             let tick = live_tick(&app);
                             let _ = app.emit(events::SCREEN_RECORD_TICK, &tick);

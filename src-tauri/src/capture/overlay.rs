@@ -50,7 +50,6 @@ pub fn prewarm(app: &AppHandle) {
     for (label, window) in app.webview_windows() {
         if label.starts_with(LABEL_PREFIX) && primary_label.as_deref() != Some(label.as_str()) {
             crate::lifecycle::forget(&label);
-            crate::web_watch::clear(&label);
             let _ = window.destroy();
         }
     }
@@ -144,7 +143,6 @@ pub fn arrange(app: &AppHandle, monitors: &[MonitorInfo], focus: Option<MonitorI
     for (label, window) in app.webview_windows() {
         if label.starts_with(LABEL_PREFIX) && !monitors.iter().any(|m| label_for(m.id) == label) {
             crate::lifecycle::forget(&label);
-            crate::web_watch::clear(&label);
             let _ = window.destroy();
         }
     }
@@ -307,7 +305,6 @@ fn schedule_secondary_cleanup(app: &AppHandle) {
                         && !window.is_visible().unwrap_or(false)
                     {
                         crate::lifecycle::forget(&label);
-                        crate::web_watch::clear(&label);
                         if window.destroy().is_ok() {
                             destroyed += 1;
                         }
@@ -315,6 +312,7 @@ fn schedule_secondary_cleanup(app: &AppHandle) {
                 }
                 if destroyed > 0 {
                     tracing::info!(destroyed, "已销毁闲置副屏截图遮罩窗口");
+                    platform::trim_process_memory();
                 }
             });
         })

@@ -6,6 +6,7 @@
 //! - 两个独立 Hook：`EVENT_SYSTEM_FOREGROUND` 与 `EVENT_OBJECT_NAMECHANGE` 分别注册（绝不按位或）；
 //!   且不带 `WINEVENT_SKIPOWNPROCESS`，由各订阅者按 `include_own_process` 独立过滤，保证屏幕时间能观测切回 ClipFlow 自身。
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -18,7 +19,7 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
     PostThreadMessageW, TranslateMessage, EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, MSG,
-    WINEVENT_OUTOFCONTEXT, WM_QUIT,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT,
 };
 
 use super::util::handle_of;
@@ -29,6 +30,77 @@ type ForegroundCallback = Arc<dyn Fn(WindowHandle) + Send + Sync>;
 const OBJID_WINDOW_RAW: i32 = 0;
 const CHILDID_SELF_RAW: i32 = 0;
 const TITLE_DEBOUNCE: Duration = Duration::from_millis(150);
+const WM_APP_REFRESH_NAME_HOOK: u32 = WM_APP + 1;
+
+#[derive(Clone, Copy)]
+struct NameHookState {
+    pid: u32,
+    hook: HWINEVENTHOOK,
+}
+
+thread_local! {
+    /// 仅在 `clipflow-fg-watch` 线程上维护：动态限定到当前前台窗口所属单一 PID 的 `EVENT_OBJECT_NAMECHANGE` 钩子，
+    /// 彻底避免 `pid=0, tid=0` 全系统广播引起的后台进程无障碍 IPC 风暴。
+    static NAME_HOOK: Cell<NameHookState> = const {
+        Cell::new(NameHookState {
+            pid: 0,
+            hook: HWINEVENTHOOK(std::ptr::null_mut()),
+        })
+    };
+}
+
+fn has_title_subscribers() -> bool {
+    hub().lock().subs.values().any(|sub| sub.include_title_changes)
+}
+
+unsafe fn unhook_name_current() {
+    let old = NAME_HOOK.with(|cell| {
+        cell.replace(NameHookState {
+            pid: 0,
+            hook: HWINEVENTHOOK(std::ptr::null_mut()),
+        })
+    });
+    if !old.hook.is_invalid() {
+        let _ = UnhookWinEvent(old.hook);
+    }
+}
+
+unsafe fn rehook_name_for_hwnd(hwnd: HWND) {
+    if !has_title_subscribers() {
+        unhook_name_current();
+        return;
+    }
+    let mut pid = 0u32;
+    if !hwnd.is_invalid() {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    let cur = NAME_HOOK.with(|cell| cell.get());
+    if pid == cur.pid && (pid == 0 || !cur.hook.is_invalid()) {
+        return;
+    }
+    if !cur.hook.is_invalid() {
+        let _ = UnhookWinEvent(cur.hook);
+    }
+    let new_hook = if pid != 0 {
+        SetWinEventHook(
+            EVENT_OBJECT_NAMECHANGE,
+            EVENT_OBJECT_NAMECHANGE,
+            None,
+            Some(win_event_proc),
+            pid,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    } else {
+        HWINEVENTHOOK(std::ptr::null_mut())
+    };
+    NAME_HOOK.with(|cell| {
+        cell.set(NameHookState {
+            pid: if new_hook.is_invalid() { 0 } else { pid },
+            hook: new_hook,
+        });
+    });
+}
 
 #[derive(Clone)]
 struct Subscriber {
@@ -80,6 +152,10 @@ unsafe extern "system" fn win_event_proc(
         return;
     }
     let is_title_event = if event == EVENT_SYSTEM_FOREGROUND {
+        // 前台切换时同步将 EVENT_OBJECT_NAMECHANGE 重新绑定到新前台窗口所属 PID（同 PID 自动跳过）
+        unsafe {
+            rehook_name_for_hwnd(hwnd);
+        }
         false
     } else if event == EVENT_OBJECT_NAMECHANGE {
         if id_object != OBJID_WINDOW_RAW || id_child != CHILDID_SELF_RAW {
@@ -128,27 +204,51 @@ pub struct ForegroundWatchGuard {
 
 impl Drop for ForegroundWatchGuard {
     fn drop(&mut self) {
-        let to_stop: Option<(u32, Option<std::thread::JoinHandle<()>>)> = {
+        enum Action {
+            Stop(u32, Option<std::thread::JoinHandle<()>>),
+            Refresh(u32),
+            None,
+        }
+        let action = {
             let mut h = hub().lock();
             h.subs.remove(&self.sub_id);
             if h.subs.is_empty() {
                 let tid = h.thread_id.swap(0, Ordering::AcqRel);
                 let join = h.join.take();
-                Some((tid, join))
+                Action::Stop(tid, join)
             } else {
-                None
-            }
-        };
-        if let Some((tid, join)) = to_stop {
-            if tid != 0 {
-                // SAFETY: tid 是本模块创建的 Win32 消息循环线程 ID，WM_QUIT 安全唤醒 GetMessageW。
-                unsafe {
-                    let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+                let tid = h.thread_id.load(Ordering::Acquire);
+                if tid != 0 {
+                    Action::Refresh(tid)
+                } else {
+                    Action::None
                 }
             }
-            if let Some(j) = join {
-                let _ = j.join();
+        };
+        match action {
+            Action::Stop(tid, join) => {
+                if tid != 0 {
+                    // SAFETY: tid 是本模块创建的 Win32 消息循环线程 ID，WM_QUIT 安全唤醒 GetMessageW。
+                    unsafe {
+                        let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+                    }
+                }
+                if let Some(j) = join {
+                    let _ = j.join();
+                }
             }
+            Action::Refresh(tid) => {
+                // SAFETY: 通知消息循环线程按剩余订阅者重新评估是否需要挂载标题变化钩子。
+                unsafe {
+                    let _ = PostThreadMessageW(
+                        tid,
+                        WM_APP_REFRESH_NAME_HOOK,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+            Action::None => {}
         }
     }
 }
@@ -170,6 +270,14 @@ fn register_subscriber(
         },
     );
     if !need_spawn {
+        let tid = h.thread_id.load(Ordering::Acquire);
+        drop(h);
+        if include_title_changes && tid != 0 {
+            // SAFETY: 若已有线程此前未挂载标题钩子，通知其立即按当前前台 PID 补挂。
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_APP_REFRESH_NAME_HOOK, WPARAM(0), LPARAM(0));
+            }
+        }
         return Some(ForegroundWatchGuard { sub_id });
     }
 
@@ -194,31 +302,24 @@ fn register_subscriber(
                     0,
                     WINEVENT_OUTOFCONTEXT,
                 );
-                let hook_name = SetWinEventHook(
-                    EVENT_OBJECT_NAMECHANGE,
-                    EVENT_OBJECT_NAMECHANGE,
-                    None,
-                    Some(win_event_proc),
-                    0,
-                    0,
-                    WINEVENT_OUTOFCONTEXT,
-                );
                 let ok = !hook_fg.is_invalid();
+                if ok {
+                    rehook_name_for_hwnd(GetForegroundWindow());
+                }
                 let _ = ready_tx.send(ok);
                 if !ok {
-                    if !hook_name.is_invalid() {
-                        let _ = UnhookWinEvent(hook_name);
-                    }
                     return;
                 }
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    if msg.hwnd.is_invalid() && msg.message == WM_APP_REFRESH_NAME_HOOK {
+                        rehook_name_for_hwnd(GetForegroundWindow());
+                        continue;
+                    }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
+                unhook_name_current();
                 let _ = UnhookWinEvent(hook_fg);
-                if !hook_name.is_invalid() {
-                    let _ = UnhookWinEvent(hook_name);
-                }
             }
         });
 
