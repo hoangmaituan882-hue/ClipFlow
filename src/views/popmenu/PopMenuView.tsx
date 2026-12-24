@@ -60,10 +60,10 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { useEvent } from '@/lib/events';
-import { popmenu } from '@/lib/ipc';
+import { popmenu } from '@/lib/ipc/capture';
 import { useMotionStore } from '@/lib/motion';
 import type { PopItem } from '@/lib/types';
-import { Collapsible } from '@/ui/controls';
+import { Collapsible } from '@/ui/controls/collapsible';
 import { SHEET_ICONS } from '@/views/capture/sheetMenu';
 
 const ICONS: Record<string, LucideIcon> = {

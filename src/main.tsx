@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 
 import { setLanguage } from '@/i18n';
-import { reportError } from '@/lib/ipc';
+import { reportError } from '@/lib/ipc/transport';
 import { initMotionSync } from '@/lib/motion';
 import { isMac, loadDataDir, modKey, windowLabel } from '@/lib/platform';
 import { initSettingsSync, useSettingsStore } from '@/lib/settings';
@@ -171,6 +171,7 @@ async function boot() {
   initSettingsSync();
   initMotionSync();
 
+  const isMicroWindow = name === 'toast' || name === 'selbtn';
   const [mod] = await Promise.all([
     load(),
     useSettingsStore
@@ -182,7 +183,7 @@ async function boot() {
         return syncLanguage(latestLang);
       }),
     initTheme(),
-    loadDataDir().catch(() => ''),
+    isMicroWindow ? Promise.resolve('') : loadDataDir().catch(() => ''),
   ]);
   // 循环等待直至启动期间触发的全部切语任务均已完成，且当前 store 语种与已应用语种一致
   for (;;) {
@@ -241,6 +242,7 @@ async function boot() {
     'recedit',
     'translate',
   ].includes(name);
+  const skipOverlayChrome = isMicroWindow || name === 'clip-ghost';
   const tree = (
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
@@ -252,9 +254,13 @@ async function boot() {
           <View />
         )}
         <ReadySignal />
-        <DialogHost />
-        <Toaster />
-        <GlobalTooltip />
+        {!skipOverlayChrome && (
+          <>
+            <DialogHost />
+            <Toaster />
+            <GlobalTooltip />
+          </>
+        )}
         {name === 'main' && (
           <Suspense fallback={null}>
             <LazyMotionTuningPanel />

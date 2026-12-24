@@ -2,21 +2,19 @@
 // 多个提示垂直堆叠，新的在下方；全部消失后把窗口藏起来。
 
 import clsx from 'clsx';
-import { CheckCircle2, Info, XCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { useEvent } from '@/lib/events';
-import { system } from '@/lib/ipc';
+import { system } from '@/lib/ipc/system';
 import { captureFlipRects, getCurveForKind, playFlipRects, useMotionStore } from '@/lib/motion';
 import type { ToastPayload } from '@/lib/types';
 import { toastStay } from '@/lib/toast';
+import { ToastStatusIcon } from '@/ui/ToastStatusIcon';
 
 interface Item extends ToastPayload {
   id: number;
   leaving: boolean;
 }
-
-const icons = { success: CheckCircle2, error: XCircle, info: Info };
 
 export default function ToastView() {
   const [items, setItems] = useState<Item[]>([]);
@@ -55,20 +53,17 @@ export default function ToastView() {
 
   return (
     <div ref={stackRef} className="toast-stack">
-      {items.map((item) => {
-        const Icon = icons[item.kind];
-        return (
-          <div
-            key={item.id}
-            data-flip-key={String(item.id)}
-            className={clsx('cn-toast cn-glass', `cn-toast--${item.kind}`)}
-            data-leaving={item.leaving || undefined}
-          >
-            <Icon size={16} strokeWidth={1.5} />
-            <span>{item.message}</span>
-          </div>
-        );
-      })}
+      {items.map((item) => (
+        <div
+          key={item.id}
+          data-flip-key={String(item.id)}
+          className={clsx('cn-toast cn-glass', `cn-toast--${item.kind}`)}
+          data-leaving={item.leaving || undefined}
+        >
+          <ToastStatusIcon kind={item.kind} size={16} strokeWidth={1.5} />
+          <span>{item.message}</span>
+        </div>
+      ))}
       <style>{`
         html[data-view='toast'], html[data-view='toast'] body { background: transparent !important; }
         .toast-stack { position: fixed; right: 8px; bottom: 8px; left: 8px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }

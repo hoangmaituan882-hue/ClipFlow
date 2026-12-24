@@ -5,7 +5,7 @@
 // Rust 再把背板藏起来抓屏。冻结的画面里面板的圆角就全是页面画的，带抗锯齿。
 
 import { useEvent } from './events';
-import { system } from './ipc';
+import { system } from './ipc/system';
 
 export function useGlassSnapshot() {
   useEvent('glass-snapshot', (on) => {

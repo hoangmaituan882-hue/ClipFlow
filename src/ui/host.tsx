@@ -4,7 +4,6 @@
 // - notify + Toaster（窗口内轻提示）
 
 import clsx from 'clsx';
-import { CheckCircle2, Info, XCircle } from 'lucide-react';
 import {
   cloneElement,
   isValidElement,
@@ -20,6 +19,8 @@ import { create } from 'zustand';
 import { captureFlipRects, getCurveForKind, playFlipRects, useMotionStore } from '@/lib/motion';
 import { shortcutLabel } from '@/lib/platform';
 import { toastStay } from '@/lib/toast';
+
+import { ToastStatusIcon } from './ToastStatusIcon';
 
 // ───────────────────────── Tooltip（直通 GlobalTooltip） ─────────────────────────
 
@@ -138,8 +139,6 @@ export const notify = {
   info: (m: string) => push('info', m),
 };
 
-const toastIcons = { success: CheckCircle2, error: XCircle, info: Info };
-
 export function Toaster() {
   const toasts = useToastStore((s) => s.toasts);
   const listRef = useRef<HTMLDivElement>(null);
@@ -160,20 +159,17 @@ export function Toaster() {
 
   return (
     <div ref={listRef} className="cn-toaster" aria-live="polite">
-      {toasts.map((t) => {
-        const ToastIcon = toastIcons[t.kind];
-        return (
-          <div
-            key={t.id}
-            data-flip-key={String(t.id)}
-            className={clsx('cn-toast cn-glass', `cn-toast--${t.kind}`)}
-            data-leaving={t.leaving || undefined}
-          >
-            <ToastIcon size={16} strokeWidth={1.75} className="cn-icon" aria-hidden />
-            <span>{t.message}</span>
-          </div>
-        );
-      })}
+      {toasts.map((t) => (
+        <div
+          key={t.id}
+          data-flip-key={String(t.id)}
+          className={clsx('cn-toast cn-glass', `cn-toast--${t.kind}`)}
+          data-leaving={t.leaving || undefined}
+        >
+          <ToastStatusIcon kind={t.kind} size={16} strokeWidth={1.75} className="cn-icon" />
+          <span>{t.message}</span>
+        </div>
+      ))}
     </div>
   );
 }

@@ -1,10 +1,7 @@
 // 基础控件（规格 06 §4）。图标统一 Lucide，线宽 1.5px（Lucide 默认 2px 太粗不像苹果）。
 
-import * as RadixSelect from '@radix-ui/react-select';
-import * as RadixSlider from '@radix-ui/react-slider';
-import * as RadixSwitch from '@radix-ui/react-switch';
 import clsx from 'clsx';
-import { Check, ChevronsUpDown, Search, X, type LucideIcon } from 'lucide-react';
+import { Search, X, type LucideIcon } from 'lucide-react';
 import {
   forwardRef,
   useEffect,
@@ -14,13 +11,18 @@ import {
   type ButtonHTMLAttributes,
   type CSSProperties,
   type InputHTMLAttributes,
-  type MouseEventHandler,
   type ReactNode,
 } from 'react';
 
 import { isReducedMotion } from '@/lib/motion';
 import { keyLabel } from '@/lib/platform';
 import { renderChineseBreaks, zhHeadingProps } from '@/lib/typography';
+
+import { Spinner } from './controls/spinner';
+
+export { Collapsible } from './controls/collapsible';
+export { Select, Slider, Switch } from './controls/radix';
+export { Spinner };
 
 export function Icon({ icon: C, size = 16, className }: { icon: LucideIcon; size?: number; className?: string }) {
   return <C size={size} strokeWidth={1.5} absoluteStrokeWidth className={className} aria-hidden />;
@@ -85,32 +87,6 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
     </button>
   );
 });
-
-export function Switch({
-  checked,
-  onChange,
-  disabled,
-  label,
-  size = 'md',
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  disabled?: boolean;
-  label?: string;
-  size?: 'sm' | 'md';
-}) {
-  return (
-    <RadixSwitch.Root
-      className={clsx('cn-switch', size === 'sm' && 'cn-switch--sm')}
-      checked={checked}
-      onCheckedChange={onChange}
-      disabled={disabled}
-      aria-label={label}
-    >
-      <RadixSwitch.Thumb className="cn-switch__thumb" />
-    </RadixSwitch.Root>
-  );
-}
 
 export const TextField = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement> & { leading?: ReactNode }>(
   function TextField({ leading, className, ...rest }, ref) {
@@ -215,168 +191,6 @@ export function Segmented<T extends string>({
           {o.label}
         </button>
       ))}
-    </div>
-  );
-}
-
-const SELECT_EMPTY_SENTINEL = '__cn_select_empty__';
-
-export function Select<T extends string>({
-  value,
-  options,
-  onChange,
-  width,
-  disabled,
-  size = 'md',
-  className,
-  style,
-  ariaLabel,
-  placeholder,
-  title,
-  onTriggerClick,
-  onTriggerContextMenu,
-}: {
-  value: T;
-  options: { value: T; label: string; disabled?: boolean }[];
-  onChange: (v: T) => void;
-  width?: number | string;
-  disabled?: boolean;
-  size?: 'xs' | 'sm' | 'md' | 'lg';
-  className?: string;
-  style?: CSSProperties;
-  ariaLabel?: string;
-  placeholder?: string;
-  title?: string;
-  onTriggerClick?: MouseEventHandler<HTMLButtonElement>;
-  onTriggerContextMenu?: MouseEventHandler<HTMLButtonElement>;
-}) {
-  const encode = (v: string) => (v === '' ? SELECT_EMPTY_SENTINEL : v);
-  const decode = (v: string) => (v === SELECT_EMPTY_SENTINEL ? '' : v);
-  const triggerStyle: CSSProperties | undefined =
-    width !== undefined || style
-      ? {
-          ...(width !== undefined ? { minWidth: width } : null),
-          ...style,
-        }
-      : undefined;
-
-  return (
-    <RadixSelect.Root value={encode(value)} disabled={disabled} onValueChange={(v) => onChange(decode(v) as T)}>
-      <RadixSelect.Trigger
-        className={clsx('cn-select-trigger', size !== 'md' && `cn-select-trigger--${size}`, className)}
-        style={triggerStyle}
-        aria-label={ariaLabel}
-        title={title}
-        onClick={onTriggerClick}
-        onContextMenu={onTriggerContextMenu}
-      >
-        <RadixSelect.Value placeholder={placeholder} />
-        <RadixSelect.Icon className="cn-select-icon">
-          <ChevronsUpDown size={size === 'xs' ? 11 : 12} strokeWidth={1.5} />
-        </RadixSelect.Icon>
-      </RadixSelect.Trigger>
-      <RadixSelect.Portal>
-        <RadixSelect.Content className="cn-menu cn-select-content" position="popper" sideOffset={4} collisionPadding={8}>
-          <RadixSelect.Viewport className="cn-menu__content cn-select-viewport">
-            {options.map((o) => (
-              <RadixSelect.Item
-                key={encode(o.value)}
-                value={encode(o.value)}
-                disabled={o.disabled}
-                className="cn-menu__item"
-              >
-                <span className="cn-menu__check">
-                  <RadixSelect.ItemIndicator>
-                    <Check size={12} strokeWidth={2} />
-                  </RadixSelect.ItemIndicator>
-                </span>
-                <RadixSelect.ItemText>{o.label}</RadixSelect.ItemText>
-              </RadixSelect.Item>
-            ))}
-          </RadixSelect.Viewport>
-        </RadixSelect.Content>
-      </RadixSelect.Portal>
-    </RadixSelect.Root>
-  );
-}
-
-export function Slider({
-  value,
-  min,
-  max,
-  step = 1,
-  defaultValue,
-  onChange,
-  onCommit,
-  width,
-  label,
-  className,
-}: {
-  value: number;
-  min: number;
-  max: number;
-  step?: number;
-  defaultValue?: number;
-  onChange: (v: number) => void;
-  onCommit?: (v: number) => void;
-  width?: number;
-  label?: string;
-  className?: string;
-}) {
-  const defaultPct =
-    defaultValue !== undefined && max > min
-      ? Math.max(0, Math.min(100, ((defaultValue - min) / (max - min)) * 100))
-      : null;
-
-  return (
-    <RadixSlider.Root
-      className={clsx('cn-slider', className)}
-      style={width ? { width } : undefined}
-      value={[value]}
-      min={min}
-      max={max}
-      step={step}
-      onValueChange={(v) => onChange(v[0] ?? value)}
-      onValueCommit={(v) => onCommit?.(v[0] ?? value)}
-    >
-      <RadixSlider.Track className="cn-slider__track">
-        <RadixSlider.Range className="cn-slider__range" />
-        {defaultPct !== null && (
-          <span
-            aria-hidden="true"
-            className="cn-slider__default"
-            style={{ left: `${defaultPct}%` }}
-          />
-        )}
-      </RadixSlider.Track>
-      <RadixSlider.Thumb className="cn-slider__thumb" aria-label={label} />
-    </RadixSlider.Root>
-  );
-}
-
-/** 通用 2g 展开/折叠容器：平滑过渡高度联动下方内容，折叠时自动禁止焦点落入隐藏区域。 */
-export function Collapsible({
-  open,
-  className,
-  innerClassName,
-  children,
-}: {
-  open: boolean;
-  className?: string;
-  innerClassName?: string;
-  children: ReactNode;
-}) {
-  const innerRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = innerRef.current as (HTMLDivElement & { inert?: boolean }) | null;
-    if (el) el.inert = !open;
-  }, [open]);
-
-  return (
-    <div className={clsx('cn-collapse', className)} data-open={open ? 'true' : 'false'}>
-      <div ref={innerRef} className={clsx('cn-collapse__inner', innerClassName)} aria-hidden={!open}>
-        {children}
-      </div>
     </div>
   );
 }
@@ -635,17 +449,6 @@ function SoftAnimatedValue({
       ) : (
         value
       )}
-    </span>
-  );
-}
-
-/** 苹果那种 8 段辐条的加载指示器。 */
-export function Spinner({ size = 16, className }: { size?: number; className?: string }) {
-  return (
-    <span className={clsx('cn-spinner', className)} style={{ width: size, height: size }} role="progressbar">
-      {Array.from({ length: 8 }, (_, i) => (
-        <span key={i} style={{ transform: `rotate(${i * 45}deg)`, animationDelay: `${(i - 8) * 0.1}s` }} />
-      ))}
     </span>
   );
 }

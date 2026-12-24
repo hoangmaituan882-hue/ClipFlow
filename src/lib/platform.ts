@@ -3,7 +3,7 @@
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
-import { system } from './ipc';
+import { system } from './ipc/system';
 
 export function windowLabel(): string {
   try {

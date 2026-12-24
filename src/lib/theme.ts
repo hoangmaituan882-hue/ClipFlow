@@ -1,7 +1,7 @@
 // 外观：深浅色、玻璃开关、减少动画，统一落到 <html> 的 data 属性上（规格 06 §3.3）。
 
 import { on } from './events';
-import { system } from './ipc';
+import { system } from './ipc/system';
 import { isMac } from './platform';
 import { useSettingsStore } from './settings';
 import type { VisualCapabilities } from './types';

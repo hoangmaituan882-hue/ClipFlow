@@ -4,7 +4,7 @@
 import { create } from 'zustand';
 
 import { on } from './events';
-import { system } from './ipc';
+import { system } from './ipc/system';
 import type { Settings } from './types';
 
 interface SettingsState {

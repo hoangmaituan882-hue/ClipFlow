@@ -21,7 +21,7 @@ import { capture, ocr, system } from '@/lib/ipc';
 import { shotUrl } from '@/lib/platform';
 import { useSettings } from '@/lib/settings';
 import type { CaptureTable, CaptureTables, LaidCell, RegionRect } from '@/lib/types';
-import { Spinner } from '@/ui/controls';
+import { Spinner } from '@/ui/controls/spinner';
 import { notify, Tooltip } from '@/ui/overlays';
 import { parseTable, splitFormula } from '@/views/ocr/StructuredResult';
 import { tableGrid, toExcelText, toHtmlTable, toMarkdown, type Cell } from '@/views/ocr/structured';

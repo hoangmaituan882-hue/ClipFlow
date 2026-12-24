@@ -4,7 +4,7 @@
 
 import { create } from 'zustand';
 
-import { system } from '@/lib/ipc';
+import { system } from '@/lib/ipc/system';
 import { useSettingsStore } from '@/lib/settings';
 
 /** 我们的语言代码 → 浏览器语音合成认的语言标签 */

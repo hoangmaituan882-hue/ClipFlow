@@ -58,11 +58,19 @@ export default defineConfig({
     chunkSizeWarningLimit: 800,
     rollupOptions: {
       output: {
-        // 合并碎片微块，并将分散在 130+ 个 <1KB 共享文件里的 lucide-react 图标合为单一缓存块，
-        // 把窗口冷启动的 40–60 路 tauri:// 协议瀑布请求压缩至个位数
-        experimentalMinChunkSize: 8_000,
+        // 将分散在 130+ 个 <1KB 共享文件里的 lucide-react 图标合为单一缓存块，
+        // 避免窗口冷启动产生大量碎片请求；不启用 experimentalMinChunkSize 以免把
+        // DialogHostImpl / MotionTuningPanel / ColorPinView 等懒加载块重新合并回入口 index chunk。
         manualChunks(id) {
-          if (id.includes('node_modules/lucide-react/') || id.includes('node_modules\\lucide-react\\')) {
+          const norm = id.replace(/\\/g, '/');
+          if (
+            norm.includes('node_modules/react/') ||
+            norm.includes('node_modules/react-dom/') ||
+            norm.includes('node_modules/scheduler/')
+          ) {
+            return 'react-vendor';
+          }
+          if (norm.includes('node_modules/lucide-react/')) {
             return 'lucide-icons';
           }
           return undefined;

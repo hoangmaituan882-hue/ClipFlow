@@ -20,7 +20,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { translate } from '@/lib/ipc';
+import { translate } from '@/lib/ipc/ocrTranslateAi';
 import { useSettings } from '@/lib/settings';
 import type { GlassTuning, PlainDot, SolidDot } from '@/lib/types';
 import { BrandMark } from '@/ui/BrandMark';

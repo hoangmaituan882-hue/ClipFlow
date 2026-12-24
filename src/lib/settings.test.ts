@@ -50,7 +50,7 @@ describe('useSettingsStore.load version guard', () => {
         return () => undefined;
       }),
     }));
-    vi.doMock('./ipc', () => ({
+    vi.doMock('./ipc/system', () => ({
       system: {
         settings: vi.fn(
           () =>

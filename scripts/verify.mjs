@@ -358,11 +358,44 @@ function runL1() {
   }
 }
 
+function checkBundleBudget() {
+  const htmlPath = join(repoRoot, 'dist/index.html');
+  if (!existsSync(htmlPath)) {
+    console.error('缺少 dist/index.html（请先执行 vite build）');
+    return false;
+  }
+  const html = readFileSync(htmlPath, 'utf8');
+  const errors = [];
+  if (/lucide-icons-[^"']+\.js/.test(html)) {
+    errors.push('dist/index.html 禁止预加载 lucide-icons（会导致轻量浮窗冷启动多加载 >100KB 图标包）');
+  }
+  const idxMatch = html.match(/src="\/assets\/(index-[^"]+\.js)"/);
+  if (idxMatch) {
+    const idxPath = join(repoRoot, 'dist/assets', idxMatch[1]);
+    if (existsSync(idxPath)) {
+      const kb = readFileSync(idxPath).length / 1024;
+      if (kb > 180) {
+        errors.push(`入口包 ${idxMatch[1]} 为 ${kb.toFixed(1)} KB（超出上限 180 KB，请检查是否误引 barrel 或合并懒加载块）`);
+      }
+    }
+  }
+  if (errors.length > 0) {
+    console.error('前端产物体积门禁失败：');
+    for (const e of errors) console.error(`  - ${e}`);
+    return false;
+  }
+  console.log('前端产物体积预算 OK（入口无 lucide-icons 预加载且 index <= 180 KB）');
+  return true;
+}
+
 function runL2() {
   runL0(true);
   runStep('TypeScript 全量检查 (tsc --noEmit)', () => execBin('pnpm', ['exec', 'tsc', '--noEmit']));
   runStep('Vitest 全量单测', () => execBin('pnpm', ['exec', 'vitest', 'run']));
-  runStep('Vite 前端生产构建 (vite build)', () => execBin('pnpm', ['exec', 'vite', 'build']));
+  const okBuild = runStep('Vite 前端生产构建 (vite build)', () => execBin('pnpm', ['exec', 'vite', 'build']));
+  if (okBuild) {
+    runStep('前端产物体积预算门禁', checkBundleBudget);
+  }
   const okCheck = runStep('Rust 编译检查 (cargo check --lib)', () =>
     execBin('cargo', ['check', '--lib'], tauriDir),
   );
