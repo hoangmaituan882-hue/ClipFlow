@@ -530,6 +530,7 @@ export default function IslandView() {
     setBanner,
     bannerRef,
     dndActiveRef,
+    hasPendingBanners,
     clearBannerTimer,
     scheduleBannerDismiss,
     showBanner,
@@ -699,8 +700,22 @@ export default function IslandView() {
             }
           }
         } else if (payload.type === 'leave') {
+          fileDragOverRef.current = false;
           setFileDragOver(false);
           setDropZone('stage');
+          if (
+            !pointerInsideRef.current &&
+            !pinnedRef.current &&
+            !typingActiveRef.current &&
+            !interactingRef.current &&
+            !voiceOpenRef.current &&
+            !askModeRef.current &&
+            modeRef.current === 'expanded' &&
+            activeRef.current === 'shelf'
+          ) {
+            setNavDir(0);
+            setMode('collapsed');
+          }
         }
       })
       .then((fn) => {
@@ -983,7 +998,8 @@ export default function IslandView() {
     return () => window.clearTimeout(id);
   }, [canIdleMemory]);
 
-  // Windows 原生静息药丸：收起态无交互/无实时歌词/无运行中计时器持续 3 秒后交接给原生分层窗口并在 40s 后释放 WebView2
+  // Windows 原生静息药丸：收起态无交互/无实时歌词/无运行中计时器/无暂存文件与待播横幅持续 3 秒后交接给原生分层窗口并在 40s 后释放 WebView2
+  const [wakeSeq, setWakeSeq] = useState(0);
   const canNativeCollapsed =
     !isMac &&
     !toolbar &&
@@ -992,6 +1008,8 @@ export default function IslandView() {
     !showingAsk &&
     !showingVoice &&
     !showingBanner &&
+    !hasPendingBanners &&
+    shelfFiles.length === 0 &&
     !pinned &&
     !resizing &&
     !fileDragOver &&
@@ -1017,7 +1035,7 @@ export default function IslandView() {
         .catch(() => undefined);
     }, 3_000);
     return () => window.clearTimeout(id);
-  }, [canNativeCollapsed, pointerInside]);
+  }, [canNativeCollapsed, pointerInside, wakeSeq]);
 
   const eqVisible =
     mediaActive &&
@@ -1300,13 +1318,35 @@ export default function IslandView() {
     setMode('expanded');
   };
 
-  useEvent('island-wake', ({ intent }) => {
+  useEvent('island-wake', ({ intent, tickerKey: wakeTickerKey }) => {
     clearHoverTimer();
+    setWakeSeq((s) => s + 1);
+    let wakePanel: IslandPanelId | undefined;
+    if (wakeTickerKey) {
+      setTickerDir(0);
+      setTickerKey(wakeTickerKey);
+      if (isTickerMode && !recording?.active && taskInfo === null) {
+        const matched = tickerSlotsRef.current.find((slot) => slot.key === wakeTickerKey);
+        const candidate: IslandPanelId | undefined =
+          matched?.panelTarget ??
+          (wakeTickerKey === 'clock' || wakeTickerKey.startsWith('calendar:')
+            ? 'calendar'
+            : wakeTickerKey.startsWith('timer:')
+              ? 'focus'
+              : panels.includes(wakeTickerKey as IslandPanelId)
+                ? (wakeTickerKey as IslandPanelId)
+                : undefined);
+        if (candidate && panels.includes(candidate)) {
+          wakePanel = candidate;
+        }
+      }
+    }
     if (intent === 'expand') {
-      expandTo(undefined, 0);
+      expandTo(wakePanel, 0);
     } else if (intent === 'ask') {
       openAsk('ask');
     } else if (intent === 'drag') {
+      fileDragOverRef.current = true;
       setFileDragOver(true);
       expandTo('shelf', 0);
       if (wakeDragTimerRef.current !== null) {
@@ -1314,7 +1354,21 @@ export default function IslandView() {
       }
       wakeDragTimerRef.current = window.setTimeout(() => {
         wakeDragTimerRef.current = null;
+        fileDragOverRef.current = false;
         setFileDragOver(false);
+        if (
+          !pointerInsideRef.current &&
+          !pinnedRef.current &&
+          !typingActiveRef.current &&
+          !interactingRef.current &&
+          !voiceOpenRef.current &&
+          !askModeRef.current &&
+          modeRef.current === 'expanded' &&
+          activeRef.current === 'shelf'
+        ) {
+          setNavDir(0);
+          setMode('collapsed');
+        }
       }, 2500);
     }
   });

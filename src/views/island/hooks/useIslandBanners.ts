@@ -70,6 +70,7 @@ export function useIslandBanners({
   const [banner, setBanner] = useState<IslandBanner | null>(null);
   const bannerRef = useRef(banner);
   bannerRef.current = banner;
+  const [hasPendingBanners, setHasPendingBanners] = useState(false);
 
   const bannerTimerRef = useRef<number | null>(null);
   const dndActiveRef = useRef(false);
@@ -77,6 +78,10 @@ export function useIslandBanners({
   const bannerQueueRef = useRef<QueuedBanner[]>([]);
   const dndFlushTimerRef = useRef<number | null>(null);
   const queueNextTimerRef = useRef<number | null>(null);
+
+  const syncPendingBanners = useCallback(() => {
+    setHasPendingBanners(deferredBannersRef.current.length > 0 || bannerQueueRef.current.length > 0);
+  }, []);
 
   const clearBannerTimer = useCallback(() => {
     if (bannerTimerRef.current !== null) {
@@ -107,13 +112,21 @@ export function useIslandBanners({
     [askModeRef, voiceOpenRef, setNavDir, scheduleBannerDismiss],
   );
 
-  const deferBanner = useCallback((item: DeferredBanner) => {
-    deferredBannersRef.current = pushDeferredBanner(deferredBannersRef.current, item);
-  }, []);
+  const deferBanner = useCallback(
+    (item: DeferredBanner) => {
+      deferredBannersRef.current = pushDeferredBanner(deferredBannersRef.current, item);
+      syncPendingBanners();
+    },
+    [syncPendingBanners],
+  );
 
-  const enqueueBanner = useCallback((item: QueuedBanner) => {
-    bannerQueueRef.current = enqueueBannerItem(bannerQueueRef.current, item);
-  }, []);
+  const enqueueBanner = useCallback(
+    (item: QueuedBanner) => {
+      bannerQueueRef.current = enqueueBannerItem(bannerQueueRef.current, item);
+      syncPendingBanners();
+    },
+    [syncPendingBanners],
+  );
 
   useEffect(() => clearBannerTimer, [clearBannerTimer]);
 
@@ -173,6 +186,7 @@ export function useIslandBanners({
       queueNextTimerRef.current = null;
       if (bannerRef.current !== null || dndActiveRef.current) return;
       const next = bannerQueueRef.current.shift();
+      syncPendingBanners();
       if (!next) return;
       if (next.chime && chimeEnabledRef.current) {
         triggerChime();
@@ -185,7 +199,7 @@ export function useIslandBanners({
         queueNextTimerRef.current = null;
       }
     };
-  }, [banner, chimeEnabledRef, modeRef, askModeRef, voiceOpenRef, showBanner, triggerChime]);
+  }, [banner, chimeEnabledRef, modeRef, askModeRef, voiceOpenRef, showBanner, triggerChime, syncPendingBanners]);
 
   useEvent('island-health-reminder', (payload) => {
     if (modeRef.current === 'expanded' && !payload.preview) return;
@@ -215,6 +229,7 @@ export function useIslandBanners({
         if (dndActiveRef.current) return;
         const valid = filterValidDeferredBanners(deferredBannersRef.current, Date.now(), dndMaxDeferMs);
         deferredBannersRef.current = [];
+        syncPendingBanners();
         if (valid.length === 0) return;
         if (bannerRef.current !== null) {
           for (const item of valid) {
@@ -306,6 +321,7 @@ export function useIslandBanners({
     setBanner,
     bannerRef,
     dndActiveRef,
+    hasPendingBanners,
     clearBannerTimer,
     scheduleBannerDismiss,
     showBanner,

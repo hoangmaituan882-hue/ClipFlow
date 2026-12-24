@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use chrono::Timelike;
+use chrono::{Datelike, Timelike};
 use parking_lot::Mutex;
 use windows::core::{implement, Ref};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, POINTL, WPARAM};
@@ -27,13 +27,15 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::System::Com::IDataObject;
-use windows::Win32::System::Ole::{IDropTarget, IDropTarget_Impl, RegisterDragDrop, RevokeDragDrop, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE};
+use windows::Win32::System::Ole::{IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, RevokeDragDrop, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE};
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetCursorPos, LoadCursorW, PostMessageW, SetCursor, SetWindowPos, ShowWindow,
-    HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_LBUTTONDOWN,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_RBUTTONUP, WM_SETCURSOR,
+    DefWindowProcW, GetCursorPos, KillTimer, LoadCursorW, PostMessageW, SetCursor, SetTimer,
+    SetWindowPos, ShowWindow, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_NCHITTEST, WM_RBUTTONUP, WM_SETCURSOR,
 };
 use windows_numerics::Vector2;
 
@@ -45,10 +47,13 @@ use crate::platform::{IslandPillEvent, NativeIslandOrbit, NativeIslandPillSpec, 
 const CLOCK_TIMER_ID: usize = 1;
 const TICKER_TIMER_ID: usize = 2;
 const VOLUME_TIMER_ID: usize = 3;
+const HOVER_TIMER_ID: usize = 4;
 const VOLUME_DURATION_MS: u32 = 1200;
-const HOVER_THROTTLE_MS: u64 = 180;
+const HOVER_INTENT_MS: u32 = 140;
+const WHEEL_HOVER_DEFER_MS: u32 = 450;
 const WHEEL_THROTTLE_MS: u64 = 180;
 const DRAG_THROTTLE_MS: u64 = 400;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 const SHOULDER_DP: f32 = 10.0;
 const ATTACHED_BOTTOM_R_DP: f32 = 12.0;
 const ORBIT_SIZE_DP: f32 = 34.0;
@@ -77,7 +82,9 @@ static VISIBLE: AtomicBool = AtomicBool::new(false);
 static HIDDEN_FOR_CAPTURE: AtomicBool = AtomicBool::new(false);
 static SHOW_GEN: AtomicU64 = AtomicU64::new(0);
 static PENDING_HIDE_GEN: AtomicU64 = AtomicU64::new(0);
-static LAST_HOVER_MS: AtomicU64 = AtomicU64::new(0);
+static TRACKING_LEAVE: AtomicBool = AtomicBool::new(false);
+static HOVER_ARMED: AtomicBool = AtomicBool::new(false);
+static HOVER_CURSOR: Mutex<(i32, i32)> = Mutex::new((0, 0));
 static LAST_WHEEL_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_DRAG_MS: AtomicU64 = AtomicU64::new(0);
 static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -95,44 +102,25 @@ thread_local! {
     static STATE: RefCell<Option<IslandPillState>> = const { RefCell::new(None) };
     static IN_USE: Cell<bool> = const { Cell::new(false) };
 }
-
 fn take_state() -> Option<IslandPillState> { STATE.try_with(|s| s.try_borrow_mut().ok()?.take()).ok().flatten() }
 fn put_state(st: IslandPillState) { let _ = STATE.try_with(|s| { if let Ok(mut slot) = s.try_borrow_mut() { *slot = Some(st); } }); }
 
 /// 将 `IslandPillState` 移出 `thread_local!` 到栈上独占操作，确保 Win32 调用期间零 `RefCell` 借用。
 struct CheckoutGuard { state: Option<IslandPillState> }
 impl CheckoutGuard {
-    fn enter() -> Option<Self> {
-        if IN_USE.try_with(|flag| flag.replace(true)).unwrap_or(true) { return None; }
-        Some(Self { state: take_state() })
-    }
-    fn run<R>(&mut self, f: impl FnOnce(&mut IslandPillState) -> R) -> Option<R> {
-        let st = self.state.as_mut()?;
-        let out = f(st);
-        reconcile(st);
-        Some(out)
-    }
+    fn enter() -> Option<Self> { if IN_USE.try_with(|f| f.replace(true)).unwrap_or(true) { return None; } Some(Self { state: take_state() }) }
+    fn run<R>(&mut self, f: impl FnOnce(&mut IslandPillState) -> R) -> Option<R> { let st = self.state.as_mut()?; let out = f(st); reconcile(st); Some(out) }
 }
 impl Drop for CheckoutGuard {
-    fn drop(&mut self) {
-        if let Some(st) = self.state.take() { put_state(st); }
-        let _ = IN_USE.try_with(|flag| flag.set(false));
-    }
+    fn drop(&mut self) { if let Some(st) = self.state.take() { put_state(st); } let _ = IN_USE.try_with(|f| f.set(false)); }
 }
 
 fn reconcile(st: &mut IslandPillState) {
     for _ in 0..4 {
         let cur_gen = SHOW_GEN.load(Ordering::SeqCst);
-        if cur_gen != 0 && PENDING_HIDE_GEN.compare_exchange(cur_gen, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-            st.hide_inner();
-            continue;
-        }
-        if let Some(spec) = pending_spec_slot().lock().take() {
-            if st.logical_visible { let _ = st.apply_spec(spec, false); continue; }
-        }
-        if let Some(vol) = pending_volume_slot().lock().take() {
-            if st.logical_visible { st.show_volume_inner(vol); continue; }
-        }
+        if cur_gen != 0 && PENDING_HIDE_GEN.compare_exchange(cur_gen, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() { st.hide_inner(); continue; }
+        if let Some(spec) = pending_spec_slot().lock().take() { if st.logical_visible { let _ = st.apply_spec(spec, false); continue; } }
+        if let Some(vol) = pending_volume_slot().lock().take() { if st.logical_visible { st.show_volume_inner(vol); continue; } }
         let want_cap = HIDDEN_FOR_CAPTURE.load(Ordering::SeqCst);
         if st.capture_hidden != want_cap { st.apply_capture_hidden(want_cap); continue; }
         break;
@@ -146,22 +134,13 @@ impl IDropTarget_Impl for PillDropTarget_Impl {
         if !eff.is_null() { unsafe { *eff = DROPEFFECT_COPY; } } // SAFETY: OLE 输出指针有效。
         if VISIBLE.load(Ordering::SeqCst) {
             let (t, prev) = (now_ms(), LAST_DRAG_MS.load(Ordering::Relaxed));
-            if prev == 0 || t.saturating_sub(prev) >= DRAG_THROTTLE_MS {
-                LAST_DRAG_MS.store(t, Ordering::Relaxed);
-                emit_event(IslandPillEvent::DragOver);
-            }
+            if prev == 0 || t.saturating_sub(prev) >= DRAG_THROTTLE_MS { LAST_DRAG_MS.store(t, Ordering::Relaxed); emit_event(IslandPillEvent::DragOver); }
         }
         Ok(())
     }
-    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, eff: *mut DROPEFFECT) -> windows::core::Result<()> {
-        if !eff.is_null() { unsafe { *eff = DROPEFFECT_COPY; } } // SAFETY: OLE 输出指针有效。
-        Ok(())
-    }
+    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, eff: *mut DROPEFFECT) -> windows::core::Result<()> { if !eff.is_null() { unsafe { *eff = DROPEFFECT_COPY; } } Ok(()) } // SAFETY: OLE 输出指针有效。
     fn DragLeave(&self) -> windows::core::Result<()> { Ok(()) }
-    fn Drop(&self, _: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, eff: *mut DROPEFFECT) -> windows::core::Result<()> {
-        if !eff.is_null() { unsafe { *eff = DROPEFFECT_NONE; } } // SAFETY: OLE 输出指针有效。
-        Ok(())
-    }
+    fn Drop(&self, _: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, eff: *mut DROPEFFECT) -> windows::core::Result<()> { if !eff.is_null() { unsafe { *eff = DROPEFFECT_NONE; } } Ok(()) } // SAFETY: OLE 输出指针有效。
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -210,13 +189,25 @@ fn compute_layout(spec: &NativeIslandPillSpec) -> Option<PillLayout> {
 }
 
 fn current_hhmm() -> String { chrono::Local::now().format("%H:%M").to_string() }
+fn live_clock_parts() -> (String, String, f32) {
+    let now = chrono::Local::now();
+    let wd = match now.weekday() {
+        chrono::Weekday::Mon => "周一", chrono::Weekday::Tue => "周二", chrono::Weekday::Wed => "周三",
+        chrono::Weekday::Thu => "周四", chrono::Weekday::Fri => "周五", chrono::Weekday::Sat => "周六",
+        chrono::Weekday::Sun => "周日",
+    };
+    let hhmm = format!("{:02}:{:02}", now.hour(), now.minute());
+    let label = format!("{}月{}日 {wd}\t{hhmm}", now.month(), now.day());
+    let prog = ((now.hour() * 60 + now.minute()) as f32 / 1440.0).clamp(0.04, 1.0);
+    (hhmm, label, prog)
+}
 fn ms_until_next_minute() -> u32 {
     let now = chrono::Local::now();
     (60u32.saturating_sub(now.second().min(59)) * 1000 - now.timestamp_subsec_millis().min(999)).clamp(250, 61_000) + 60
 }
 
 struct IslandPillState {
-    surface: LayeredSurface, drop_registered: bool,
+    surface: LayeredSurface, drop_registered: bool, drop_retry_done: bool,
     spec: Option<NativeIslandPillSpec>, layout: Option<PillLayout>,
     active_ticker_idx: usize, live_clock: String, volume_overlay: Option<NativeIslandVolumeSpec>,
     logical_visible: bool, capture_hidden: bool,
@@ -236,16 +227,24 @@ impl IslandPillState {
     fn new() -> AppResult<Self> {
         let surface = LayeredSurface::new_with_proc("DatoIslandPill", true, Some(island_pill_wndproc), Some(on_timer))?;
         SURFACE_HWND.store(surface.hwnd_u64(), Ordering::SeqCst);
+        let mut st = Self {
+            surface, drop_registered: false, drop_retry_done: false, spec: None, layout: None,
+            active_ticker_idx: 0, live_clock: current_hhmm(), volume_overlay: None,
+            logical_visible: false, capture_hidden: false,
+        };
+        st.ensure_drop_target();
+        Ok(st)
+    }
+
+    fn ensure_drop_target(&mut self) {
+        if self.drop_registered || self.surface.hwnd().is_invalid() { return; }
         let target: IDropTarget = PillDropTarget.into();
-        // SAFETY: Tauri UI 线程已初始化 OLE；失败时静默降级不阻断药丸显示。
-        let drop_registered = unsafe { RegisterDragDrop(surface.hwnd(), &target) }.is_ok();
-        Ok(Self {
-            surface, drop_registered, spec: None, layout: None, active_ticker_idx: 0,
-            live_clock: current_hhmm(), volume_overlay: None, logical_visible: false, capture_hidden: false,
-        })
+        // SAFETY: 先确保当前 UI 线程已初始化 OLE（忽略 S_FALSE），再注册拖放目标。
+        unsafe { let _ = OleInitialize(None); self.drop_registered = RegisterDragDrop(self.surface.hwnd(), &target).is_ok(); }
     }
 
     fn apply_spec(&mut self, spec: NativeIslandPillSpec, force_show: bool) -> Option<u64> {
+        if !self.drop_registered && !self.drop_retry_done { self.drop_retry_done = true; self.ensure_drop_target(); }
         let layout = compute_layout(&spec)?;
         self.surface.resize_dib(layout.win_w, layout.win_h).ok()?;
         self.surface.set_capturable(spec.capturable);
@@ -258,12 +257,8 @@ impl IslandPillState {
         if self.render_and_present().is_err() { self.hide_inner(); return None; }
         self.logical_visible = true;
         self.capture_hidden = HIDDEN_FOR_CAPTURE.load(Ordering::SeqCst);
-        if self.capture_hidden {
-            // SAFETY: hwnd 归本实例所有。
-            unsafe { let _ = ShowWindow(self.surface.hwnd(), SW_HIDE); }
-        } else if force_show || !self.surface.is_visible() {
-            self.surface.show_no_activate();
-        }
+        if self.capture_hidden { unsafe { let _ = ShowWindow(self.surface.hwnd(), SW_HIDE); } } // SAFETY: hwnd 归本实例所有。
+        else if force_show || !self.surface.is_visible() { self.surface.show_no_activate(); }
         VISIBLE.store(!self.capture_hidden, Ordering::SeqCst);
         self.sync_timers();
         Some(self.surface.hwnd_u64())
@@ -273,8 +268,12 @@ impl IslandPillState {
         self.surface.kill_timer(CLOCK_TIMER_ID);
         self.surface.kill_timer(TICKER_TIMER_ID);
         let (Some(spec), true) = (self.spec.as_ref(), self.logical_visible) else { return };
-        let clk = if spec.is_ticker { spec.ticker_slots.get(self.active_ticker_idx) } else { spec.ticker_slots.first() }.is_none_or(|s| s.key == "clock");
-        if clk { self.surface.set_timer(CLOCK_TIMER_ID, ms_until_next_minute()); }
+        let need_clock = if spec.is_ticker {
+            spec.ticker_slots.is_empty() || spec.ticker_slots.iter().any(|s| s.key == "clock" || s.key.starts_with("calendar"))
+        } else {
+            spec.ticker_slots.first().is_none_or(|s| s.key == "clock")
+        };
+        if need_clock { self.surface.set_timer(CLOCK_TIMER_ID, ms_until_next_minute()); }
         if spec.is_ticker && spec.ticker_slots.len() > 1 && spec.ticker_interval_sec > 0 {
             self.surface.set_timer(TICKER_TIMER_ID, spec.ticker_interval_sec.clamp(1, 60).saturating_mul(1000));
         }
@@ -293,7 +292,13 @@ impl IslandPillState {
 
     fn on_clock_tick(&mut self) {
         if !self.logical_visible { self.surface.kill_timer(CLOCK_TIMER_ID); return; }
-        self.live_clock = current_hhmm();
+        let (hhmm, label, prog) = live_clock_parts();
+        self.live_clock = hhmm;
+        if let Some(spec) = self.spec.as_mut() {
+            for sl in &mut spec.ticker_slots {
+                if sl.key == "clock" { (sl.label, sl.progress) = (label.clone(), Some(prog)); }
+            }
+        }
         let _ = self.render_and_present();
         self.surface.set_timer(CLOCK_TIMER_ID, ms_until_next_minute());
     }
@@ -322,8 +327,7 @@ impl IslandPillState {
         if !self.logical_visible { return; }
         let hwnd = self.surface.hwnd();
         if hidden {
-            // SAFETY: 抓屏期间同步隐藏窗口（保留 DIB）。
-            unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } // SAFETY: 抓屏期间同步隐藏窗口（保留 DIB）。
             VISIBLE.store(false, Ordering::SeqCst);
         } else {
             // SAFETY: 抓屏结束恢复置顶无焦点显示。
@@ -336,16 +340,15 @@ impl IslandPillState {
     }
 
     fn hide_inner(&mut self) {
-        self.surface.kill_timer(CLOCK_TIMER_ID);
-        self.surface.kill_timer(TICKER_TIMER_ID);
-        self.surface.kill_timer(VOLUME_TIMER_ID);
+        for id in [CLOCK_TIMER_ID, TICKER_TIMER_ID, VOLUME_TIMER_ID, HOVER_TIMER_ID] { self.surface.kill_timer(id); }
+        HOVER_ARMED.store(false, Ordering::SeqCst);
+        TRACKING_LEAVE.store(false, Ordering::SeqCst);
         self.surface.hide();
         (self.spec, self.layout, self.volume_overlay) = (None, None, None);
         (self.logical_visible, self.capture_hidden) = (false, false);
         let _ = pending_volume_slot().lock().take();
         *HIT_RECTS.lock() = HitRects::default();
         VISIBLE.store(false, Ordering::SeqCst);
-        LAST_HOVER_MS.store(0, Ordering::SeqCst);
         LAST_DRAG_MS.store(0, Ordering::SeqCst);
     }
 }
@@ -358,7 +361,8 @@ pub fn show(spec: NativeIslandPillSpec, on_event: EventCallback) -> Option<u64> 
     PENDING_HIDE_GEN.store(0, Ordering::SeqCst);
     let _ = pending_spec_slot().lock().take();
     let _ = pending_volume_slot().lock().take();
-    LAST_HOVER_MS.store(0, Ordering::SeqCst);
+    HOVER_ARMED.store(false, Ordering::SeqCst);
+    TRACKING_LEAVE.store(false, Ordering::SeqCst);
     LAST_DRAG_MS.store(0, Ordering::SeqCst);
 
     if SURFACE_HWND.load(Ordering::SeqCst) == 0 { guard.state = None; }
@@ -428,7 +432,24 @@ fn cursor_screen_pos() -> (i32, i32) {
     if unsafe { GetCursorPos(&mut pt) }.is_ok() { (pt.x, pt.y) } else { (0, 0) }
 }
 
-fn on_timer(_hwnd: HWND, id: usize) {
+fn cancel_hover_timer(hwnd: HWND) {
+    HOVER_ARMED.store(false, Ordering::SeqCst);
+    // SAFETY: hwnd 归本窗口所有，KillTimer 对未武装定时器无副作用。
+    unsafe { let _ = KillTimer(Some(hwnd), HOVER_TIMER_ID); }
+}
+
+fn on_timer(hwnd: HWND, id: usize) {
+    if id == HOVER_TIMER_ID {
+        cancel_hover_timer(hwnd);
+        if VISIBLE.load(Ordering::SeqCst) {
+            let (cx, cy) = cursor_screen_pos();
+            let (hx, hy) = *HOVER_CURSOR.lock();
+            let hit = *HIT_RECTS.lock();
+            let pos = if hit.contains(cx, cy) { Some((cx, cy)) } else if cx == 0 && cy == 0 && hit.contains(hx, hy) { Some((hx, hy)) } else { None };
+            if let Some((x, y)) = pos { emit_event(IslandPillEvent::Hover { x, y }); }
+        }
+        return;
+    }
     let stepped = CheckoutGuard::enter().and_then(|mut guard| match id {
         CLOCK_TIMER_ID => { let _ = guard.run(IslandPillState::on_clock_tick); None }
         TICKER_TIMER_ID => guard.run(|st| st.step_ticker(1)).flatten(),
@@ -458,19 +479,30 @@ unsafe extern "system" fn island_pill_wndproc(hwnd: HWND, msg: u32, wparam: WPAR
         }
         WM_MOUSEMOVE => {
             if VISIBLE.load(Ordering::SeqCst) {
-                let (t, prev) = (now_ms(), LAST_HOVER_MS.load(Ordering::Relaxed));
-                if prev == 0 || t.saturating_sub(prev) >= HOVER_THROTTLE_MS {
-                    LAST_HOVER_MS.store(t, Ordering::Relaxed);
-                    let (x, y) = cursor_screen_pos();
-                    emit_event(IslandPillEvent::Hover { x, y });
+                if !TRACKING_LEAVE.swap(true, Ordering::SeqCst) {
+                    let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                    // SAFETY: tme 结构体在栈上初始化完毕且 hwnd 归本窗口所有。
+                    if unsafe { TrackMouseEvent(&mut tme) }.is_err() { TRACKING_LEAVE.store(false, Ordering::SeqCst); }
+                }
+                *HOVER_CURSOR.lock() = cursor_screen_pos();
+                if !HOVER_ARMED.swap(true, Ordering::SeqCst) {
+                    // SAFETY: 140ms 悬停意图定时，过滤鼠标扫过顶边误唤醒。
+                    if unsafe { SetTimer(Some(hwnd), HOVER_TIMER_ID, HOVER_INTENT_MS, None) } == 0 { HOVER_ARMED.store(false, Ordering::SeqCst); }
                 }
             }
             return LRESULT(0);
         }
-        WM_LBUTTONDOWN => { if VISIBLE.load(Ordering::SeqCst) { emit_event(IslandPillEvent::Click); } return LRESULT(0); }
-        WM_RBUTTONUP => { if VISIBLE.load(Ordering::SeqCst) { emit_event(IslandPillEvent::RightClick); } return LRESULT(0); }
+        WM_MOUSELEAVE => { TRACKING_LEAVE.store(false, Ordering::SeqCst); cancel_hover_timer(hwnd); return LRESULT(0); }
+        WM_LBUTTONDOWN => { cancel_hover_timer(hwnd); if VISIBLE.load(Ordering::SeqCst) { emit_event(IslandPillEvent::Click); } return LRESULT(0); }
+        WM_LBUTTONUP => { cancel_hover_timer(hwnd); return LRESULT(0); }
+        WM_RBUTTONUP => { cancel_hover_timer(hwnd); if VISIBLE.load(Ordering::SeqCst) { emit_event(IslandPillEvent::RightClick); } return LRESULT(0); }
         WM_MOUSEWHEEL => {
             if VISIBLE.load(Ordering::SeqCst) {
+                cancel_hover_timer(hwnd);
+                *HOVER_CURSOR.lock() = cursor_screen_pos();
+                HOVER_ARMED.store(true, Ordering::SeqCst);
+                // SAFETY: 滚轮切槽期间将悬停意图推迟 450ms，避免切槽时误唤醒 WebView2。
+                if unsafe { SetTimer(Some(hwnd), HOVER_TIMER_ID, WHEEL_HOVER_DEFER_MS, None) } == 0 { HOVER_ARMED.store(false, Ordering::SeqCst); }
                 let (t, prev) = (now_ms(), LAST_WHEEL_MS.load(Ordering::Relaxed));
                 if prev == 0 || t.saturating_sub(prev) >= WHEEL_THROTTLE_MS {
                     LAST_WHEEL_MS.store(t, Ordering::Relaxed);
@@ -491,37 +523,34 @@ unsafe extern "system" fn island_pill_wndproc(hwnd: HWND, msg: u32, wparam: WPAR
         }
         WM_APP_UPDATE => {
             if let Some(spec) = pending_spec_slot().lock().take() {
-                if let Some(mut guard) = CheckoutGuard::enter() {
-                    let _ = guard.run(|st| { if st.logical_visible { let _ = st.apply_spec(spec, false); } });
-                } else { *pending_spec_slot().lock() = Some(spec); }
+                if let Some(mut g) = CheckoutGuard::enter() { let _ = g.run(|st| { if st.logical_visible { let _ = st.apply_spec(spec, false); } }); }
+                else { *pending_spec_slot().lock() = Some(spec); }
             }
             return LRESULT(0);
         }
         WM_APP_VOLUME => {
             if let Some(vol) = pending_volume_slot().lock().take() {
-                if let Some(mut guard) = CheckoutGuard::enter() {
-                    let _ = guard.run(|st| { if st.logical_visible { st.show_volume_inner(vol); } });
-                } else { *pending_volume_slot().lock() = Some(vol); }
+                if let Some(mut g) = CheckoutGuard::enter() { let _ = g.run(|st| { if st.logical_visible { st.show_volume_inner(vol); } }); }
+                else { *pending_volume_slot().lock() = Some(vol); }
             }
             return LRESULT(0);
         }
         WM_APP_CAPTURE_HIDE => {
             let hidden = HIDDEN_FOR_CAPTURE.load(Ordering::SeqCst);
-            if let Some(mut guard) = CheckoutGuard::enter() { let _ = guard.run(|st| st.apply_capture_hidden(hidden)); }
+            if let Some(mut g) = CheckoutGuard::enter() { let _ = g.run(|st| st.apply_capture_hidden(hidden)); }
             return LRESULT(0);
         }
         WM_NCDESTROY => {
-            // SAFETY: 销毁前兜底注销 OLE 拖放目标。
-            unsafe { let _ = RevokeDragDrop(hwnd); }
+            cancel_hover_timer(hwnd);
+            TRACKING_LEAVE.store(false, Ordering::SeqCst);
+            unsafe { let _ = RevokeDragDrop(hwnd); } // SAFETY: 销毁前兜底注销 OLE 拖放目标。
             SURFACE_HWND.store(0, Ordering::SeqCst);
             VISIBLE.store(false, Ordering::SeqCst);
             HIDDEN_FOR_CAPTURE.store(false, Ordering::SeqCst);
             *HIT_RECTS.lock() = HitRects::default();
-            // SAFETY: 转发默认窗口过程。
-            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }; // SAFETY: 转发默认窗口过程。
         }
-        // SAFETY: 转发默认窗口过程。
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }, // SAFETY: 转发默认窗口过程。
     }
 }
 

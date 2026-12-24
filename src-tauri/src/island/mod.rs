@@ -51,10 +51,14 @@ pub struct IslandHoverPayload {
     pub y: f64,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+const ISLAND_DEV_ACTION_EVENT: &str = "island-dev-action";
+
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct IslandWakePayload {
     intent: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ticker_key: Option<String>,
 }
 
 /// 前端切入原生灵动岛静息药丸时交接的即时 UI 状态。
@@ -76,13 +80,13 @@ enum WakeIntent {
 }
 
 impl WakeIntent {
-    fn as_event_str(self) -> Option<&'static str> {
+    fn as_event_str(self) -> &'static str {
         match self {
-            Self::Hover => Some("hover"),
-            Self::Expand => Some("expand"),
-            Self::Ask => Some("ask"),
-            Self::Drag => Some("drag"),
-            Self::Banner => None,
+            Self::Hover => "hover",
+            Self::Expand => "expand",
+            Self::Ask => "ask",
+            Self::Drag => "drag",
+            Self::Banner => "banner",
         }
     }
 }
@@ -100,6 +104,9 @@ struct IslandState {
     memory_low: bool,
     prev_foreground: Option<WindowHandle>,
     native_pill_active: bool,
+    waking: bool,
+    focusable: bool,
+    handoff_gen: u64,
     destroy_gen: u64,
     active_ticker_key: Option<String>,
     pending_todo_count: u32,
@@ -119,6 +126,9 @@ static ISLAND: Mutex<IslandState> = Mutex::new(IslandState {
     memory_low: false,
     prev_foreground: None,
     native_pill_active: false,
+    waking: false,
+    focusable: false,
+    handoff_gen: 0,
     destroy_gen: 0,
     active_ticker_key: None,
     pending_todo_count: 0,
@@ -308,8 +318,15 @@ fn build_native_pill_spec(app: &AppHandle) -> Option<(NativeIslandPillSpec, Moni
     let is_ticker = cfg.collapsed_mode != "classic";
     let has_widget = |id: &str| cfg.widgets.iter().any(|w| w == id);
 
+    let selected_weather_city = if cfg.weather_selected >= 0 {
+        cfg.weather_cities.get(cfg.weather_selected as usize)
+    } else {
+        None
+    };
     let media = cfg.show_media.then(live::current_media).flatten().filter(|m| m.active);
-    let weather = has_widget("weather").then(weather::latest_snapshot).flatten();
+    let weather = has_widget("weather")
+        .then(|| weather::latest_snapshot(app, selected_weather_city))
+        .flatten();
     let screen_time = (sr_sync && has_widget("screentime"))
         .then(crate::screen_record::island_bridge::latest_payload)
         .flatten();
@@ -504,11 +521,7 @@ fn sync_native_fullscreen_watch_blocking(app: &AppHandle) {
     }
     let _sync_guard = NATIVE_FS_SYNC_LOCK.lock();
     let native_active = ISLAND.lock().native_pill_active;
-    let want = native_active && {
-        let st = state(app);
-        let s = st.settings.read();
-        s.island.enabled && s.island.hide_in_fullscreen
-    };
+    let want = native_active && state(app).settings.read().island.enabled;
     if !want {
         let old = native_fs_guard().lock().take();
         drop(old);
@@ -546,12 +559,12 @@ fn check_native_pill_fullscreen(app: &AppHandle) {
             st.hidden_for_capture,
         )
     };
-    if !active || hidden_cap {
+    if !active {
         return;
     }
     let rect_fs = !bounds.is_empty() && platform::is_fullscreen_on_monitor(bounds);
     crate::screen_record::reminders::set_island_fullscreen_hint(app, rect_fs);
-    if !hide_in_fs && !was_hidden {
+    if hidden_cap || (!hide_in_fs && !was_hidden) {
         return;
     }
     let should_hide = hide_in_fs && rect_fs;
@@ -586,6 +599,50 @@ fn make_pill_event_handler(app: AppHandle) -> Arc<dyn Fn(IslandPillEvent) + Send
     })
 }
 
+fn push_pending_replay(
+    replays: &mut Vec<(&'static str, serde_json::Value)>,
+    event_name: &'static str,
+    val: serde_json::Value,
+) {
+    let replace_same = matches!(
+        event_name,
+        events::ISLAND_MEDIA
+            | events::SCREEN_RECORD_ISLAND
+            | events::GIF_STATE
+            | events::LONGSHOT_STATE
+            | events::OCR_ENGINE_DOWNLOAD
+            | events::OCR_LATEX_DOWNLOAD
+            | events::UPDATE_STATUS
+    );
+    if replace_same {
+        if let Some(existing) = replays.iter_mut().find(|(n, _)| *n == event_name) {
+            existing.1 = val;
+            return;
+        }
+    }
+    if replays.len() >= 8 {
+        replays.remove(0);
+    }
+    replays.push((event_name, val));
+}
+
+fn wake_or_queue_banner(app: &AppHandle, event_name: &'static str, val: serde_json::Value) {
+    let wake_val = {
+        let mut st = ISLAND.lock();
+        if st.native_pill_active {
+            Some(val)
+        } else {
+            if st.waking || !crate::lifecycle::is_ready(WINDOW) {
+                push_pending_replay(&mut st.pending_replays, event_name, val);
+            }
+            None
+        }
+    };
+    if let Some(val) = wake_val {
+        wake_island_from_native_pill(app, WakeIntent::Banner, None, Some((event_name, val)));
+    }
+}
+
 fn listen_wake_banner(app: &AppHandle, event_name: &'static str, require_hud: bool) {
     let app_cb = app.clone();
     app.listen_any(event_name, move |ev| {
@@ -599,25 +656,19 @@ fn listen_wake_banner(app: &AppHandle, event_name: &'static str, require_hud: bo
         let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
             return;
         };
-        let wake_replay = {
-            let mut st = ISLAND.lock();
-            if st.native_pill_active {
-                let was_ready = crate::lifecycle::is_ready(WINDOW);
-                Some((!was_ready).then_some((event_name, val)))
-            } else {
-                if !crate::lifecycle::is_ready(WINDOW) && app_cb.get_webview_window(WINDOW).is_some() {
-                    if st.pending_replays.len() >= 8 {
-                        st.pending_replays.remove(0);
-                    }
-                    st.pending_replays.push((event_name, val));
-                }
-                None
-            }
-        };
-        if let Some(replay) = wake_replay {
-            wake_island_from_native_pill(&app_cb, WakeIntent::Banner, None, replay);
-        }
+        wake_or_queue_banner(&app_cb, event_name, val);
     });
+}
+
+fn download_event_active(val: &serde_json::Value) -> bool {
+    let has_stage = val
+        .get("stage")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| !s.is_empty());
+    let has_error = val
+        .get("error")
+        .is_some_and(|e| !e.is_null() && e.as_str() != Some(""));
+    has_stage && !has_error
 }
 
 fn ensure_native_island_listeners(app: &AppHandle) {
@@ -654,9 +705,33 @@ fn ensure_native_island_listeners(app: &AppHandle) {
         platform::show_native_island_volume(NativeIslandVolumeSpec { percent, muted });
     });
 
+    // 媒体状态：若开启同步滚动歌词胶囊且正在播放则按需唤醒 WebView2，否则仅原位刷新封面/圆泡
+    let app_media = app.clone();
+    app.listen_any(events::ISLAND_MEDIA, move |ev| {
+        let (enabled, want_lyric_wake) = {
+            let st = state(&app_media);
+            let s = st.settings.read();
+            (s.island.enabled, s.island.show_media && s.island.lyric_pill)
+        };
+        if !enabled {
+            return;
+        }
+        if want_lyric_wake {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) {
+                let playing = val.get("playing").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                if playing {
+                    wake_or_queue_banner(&app_media, events::ISLAND_MEDIA, val);
+                    return;
+                }
+            }
+        }
+        if ISLAND.lock().native_pill_active {
+            refresh_native_island_pill(&app_media);
+        }
+    });
+
     // 后台数据更新：原位刷新原生药丸（绝不重置 40s WebView2 销毁计时器）
     for ev_name in [
-        events::ISLAND_MEDIA,
         events::ISLAND_WEATHER,
         events::NOTES_TRIGGERS_CHANGED,
         events::NOTES_CHANGED,
@@ -669,38 +744,106 @@ fn ensure_native_island_listeners(app: &AppHandle) {
         });
     }
 
-    // 屏幕时间联动：仅在跨过分心轻提阈值弹横幅时唤醒 WebView2，其余静默原位刷新原生药丸
+    // 屏幕时间联动：仅在跨过分心轻提阈值弹横幅时唤醒 WebView2（含 waking 期间补队），其余静默原位刷新原生药丸
     let app_sr = app.clone();
     app.listen_any(events::SCREEN_RECORD_ISLAND, move |ev| {
-        if !ISLAND.lock().native_pill_active {
+        if !state(&app_sr).settings.read().island.enabled {
             return;
         }
         let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
-            refresh_native_island_pill(&app_sr);
+            if ISLAND.lock().native_pill_active {
+                refresh_native_island_pill(&app_sr);
+            }
             return;
         };
         if val.get("triggerDriftBanner").and_then(serde_json::Value::as_bool).unwrap_or(false) {
-            let was_ready = crate::lifecycle::is_ready(WINDOW);
-            wake_island_from_native_pill(
-                &app_sr,
-                WakeIntent::Banner,
-                None,
-                (!was_ready).then_some((events::SCREEN_RECORD_ISLAND, val)),
-            );
-        } else {
+            wake_or_queue_banner(&app_sr, events::SCREEN_RECORD_ISLAND, val);
+        } else if ISLAND.lock().native_pill_active {
             refresh_native_island_pill(&app_sr);
         }
     });
 
-    // 强提醒横幅：唤醒 WebView2 并零双发重放
+    // 强提醒横幅：唤醒 WebView2 并可靠重放（覆盖 8s–40s 挂起与冷启动区间）
     listen_wake_banner(app, events::ISLAND_WEATHER_ALERT, false);
     listen_wake_banner(app, events::ISLAND_HEALTH_REMINDER, false);
     listen_wake_banner(app, events::ISLAND_DEVICE, true);
     listen_wake_banner(app, events::ISLAND_POWER, true);
 
-    // 便签定时触发器（非 deck 路由）：按需唤醒灵动岛播报横幅
+    // 录屏、长截图、模型下载、应用更新等长耗时实时任务：激活时唤醒 WebView2 展示进度环
+    let app_gif = app.clone();
+    app.listen_any(events::GIF_STATE, move |ev| {
+        if !state(&app_gif).settings.read().island.enabled {
+            return;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
+            return;
+        };
+        let active = val.get("active").and_then(serde_json::Value::as_bool).unwrap_or(false)
+            || val.get("recording").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        if active {
+            wake_or_queue_banner(&app_gif, events::GIF_STATE, val);
+        }
+    });
+
+    let app_ls = app.clone();
+    app.listen_any(events::LONGSHOT_STATE, move |ev| {
+        if !state(&app_ls).settings.read().island.enabled {
+            return;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
+            return;
+        };
+        if val.get("active").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+            wake_or_queue_banner(&app_ls, events::LONGSHOT_STATE, val);
+        }
+    });
+
+    for ev_name in [events::OCR_ENGINE_DOWNLOAD, events::OCR_LATEX_DOWNLOAD] {
+        let app_dl = app.clone();
+        app.listen_any(ev_name, move |ev| {
+            if !state(&app_dl).settings.read().island.enabled {
+                return;
+            }
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
+                return;
+            };
+            if download_event_active(&val) {
+                wake_or_queue_banner(&app_dl, ev_name, val);
+            }
+        });
+    }
+
+    let app_upd = app.clone();
+    app.listen_any(events::UPDATE_STATUS, move |ev| {
+        if !state(&app_upd).settings.read().island.enabled {
+            return;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
+            return;
+        };
+        if matches!(
+            val.get("stage").and_then(serde_json::Value::as_str),
+            Some("downloading" | "verifying" | "installing")
+        ) {
+            wake_or_queue_banner(&app_upd, events::UPDATE_STATUS, val);
+        }
+    });
+
+    // 灵动岛开发者实验室快捷调试指令：无条件唤醒并重放
+    let app_dev = app.clone();
+    app.listen_any(ISLAND_DEV_ACTION_EVENT, move |ev| {
+        if !state(&app_dev).settings.read().island.enabled {
+            return;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
+            return;
+        };
+        wake_or_queue_banner(&app_dev, ISLAND_DEV_ACTION_EVENT, val);
+    });
+
+    // 便签定时触发器：使用 app.listen 仅订阅全局广播（忽略 notes-deck 的 emit_to 重放），按需唤醒灵动岛播报横幅
     let app_trig = app.clone();
-    app.listen_any(events::NOTES_TRIGGER_FIRED, move |ev| {
+    app.listen(events::NOTES_TRIGGER_FIRED, move |ev| {
         {
             let st = state(&app_trig);
             let s = st.settings.read();
@@ -711,27 +854,7 @@ fn ensure_native_island_listeners(app: &AppHandle) {
         let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
             return;
         };
-        if val.get("target").and_then(serde_json::Value::as_str) == Some("deck") {
-            return;
-        }
-        let wake_replay = {
-            let mut st = ISLAND.lock();
-            if st.native_pill_active {
-                let was_ready = crate::lifecycle::is_ready(WINDOW);
-                Some((!was_ready).then_some((events::NOTES_TRIGGER_FIRED, val)))
-            } else {
-                if !crate::lifecycle::is_ready(WINDOW) && app_trig.get_webview_window(WINDOW).is_some() {
-                    if st.pending_replays.len() >= 8 {
-                        st.pending_replays.remove(0);
-                    }
-                    st.pending_replays.push((events::NOTES_TRIGGER_FIRED, val));
-                }
-                None
-            }
-        };
-        if let Some(replay) = wake_replay {
-            wake_island_from_native_pill(&app_trig, WakeIntent::Banner, None, replay);
-        }
+        wake_or_queue_banner(&app_trig, events::NOTES_TRIGGER_FIRED, val);
     });
 }
 
@@ -751,7 +874,9 @@ fn refresh_native_island_pill_blocking(app: &AppHandle, allow_show: bool) {
         return;
     };
     let hide_in_fs = state(app).settings.read().island.hide_in_fullscreen;
-    let is_fs = hide_in_fs && platform::is_fullscreen_on_monitor(monitor.bounds);
+    let rect_fs = platform::is_fullscreen_on_monitor(monitor.bounds);
+    crate::screen_record::reminders::set_island_fullscreen_hint(app, rect_fs);
+    let is_fs = hide_in_fs && rect_fs;
 
     let (active, hidden_cap) = {
         let mut st = ISLAND.lock();
@@ -804,20 +929,34 @@ pub fn enter_native_pill(app: &AppHandle, handoff: Option<IslandNativePillHandof
         }
         st.pending_todo_count = h.pending_todo_count;
     }
-    {
+    let start_handoff_gen = {
         let st = ISLAND.lock();
-        if st.pointer_inside || st.native_pill_active {
+        if st.pointer_inside
+            || st.focusable
+            || st.hidden_for_capture
+            || st.native_pill_active
+            || st.waking
+        {
             return;
         }
-    }
+        st.handoff_gen
+    };
     let Some((spec, monitor)) = build_native_pill_spec(app) else {
         return;
     };
-    let is_fs = cfg.hide_in_fullscreen && platform::is_fullscreen_on_monitor(monitor.bounds);
+    let rect_fs = platform::is_fullscreen_on_monitor(monitor.bounds);
+    crate::screen_record::reminders::set_island_fullscreen_hint(app, rect_fs);
+    let is_fs = cfg.hide_in_fullscreen && rect_fs;
 
     let gen = {
         let mut st = ISLAND.lock();
-        if st.pointer_inside || st.native_pill_active {
+        if st.pointer_inside
+            || st.focusable
+            || st.hidden_for_capture
+            || st.native_pill_active
+            || st.waking
+            || st.handoff_gen != start_handoff_gen
+        {
             return;
         }
         st.monitor_bounds = monitor.bounds;
@@ -838,8 +977,21 @@ pub fn enter_native_pill(app: &AppHandle, handoff: Option<IslandNativePillHandof
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
         {
-            let st = ISLAND.lock();
+            let mut st = ISLAND.lock();
             if !st.native_pill_active || st.destroy_gen != gen {
+                return;
+            }
+            if st.pointer_inside
+                || st.focusable
+                || st.hidden_for_capture
+                || st.handoff_gen != start_handoff_gen
+            {
+                st.native_pill_active = false;
+                st.memory_low = false;
+                st.destroy_gen = st.destroy_gen.wrapping_add(1);
+                drop(st);
+                sync_native_fullscreen_watch(&ui);
+                wake_watcher();
                 return;
             }
         }
@@ -903,30 +1055,47 @@ pub fn enter_native_pill(app: &AppHandle, handoff: Option<IslandNativePillHandof
     });
 }
 
+struct WakingGuard(u64);
+
+impl Drop for WakingGuard {
+    fn drop(&mut self) {
+        let mut st = ISLAND.lock();
+        if st.handoff_gen == self.0 {
+            st.waking = false;
+        }
+    }
+}
+
 fn wake_island_from_native_pill(
     app: &AppHandle,
     intent: WakeIntent,
     hover_xy: Option<(i32, i32)>,
     queued_event: Option<(&'static str, serde_json::Value)>,
 ) {
-    {
+    let wake_gen = {
         let mut st = ISLAND.lock();
         if !st.native_pill_active {
+            if let Some(ev) = queued_event {
+                if st.waking || !crate::lifecycle::is_ready(WINDOW) {
+                    push_pending_replay(&mut st.pending_replays, ev.0, ev.1);
+                }
+            }
             return;
         }
         st.native_pill_active = false;
+        st.waking = true;
         st.memory_low = false;
         st.destroy_gen = st.destroy_gen.wrapping_add(1);
+        st.handoff_gen = st.handoff_gen.wrapping_add(1);
         if hover_xy.is_some() || matches!(intent, WakeIntent::Hover | WakeIntent::Expand) {
             st.pointer_inside = true;
         }
         if let Some(ev) = queued_event {
-            if st.pending_replays.len() >= 8 {
-                st.pending_replays.remove(0);
-            }
-            st.pending_replays.push(ev);
+            push_pending_replay(&mut st.pending_replays, ev.0, ev.1);
         }
-    }
+        st.handoff_gen
+    };
+    let waking_guard = WakingGuard(wake_gen);
 
     sync_native_fullscreen_watch(app);
     start_watcher(app);
@@ -934,42 +1103,65 @@ fn wake_island_from_native_pill(
 
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
+        let waking_guard = waking_guard;
         let enabled = state(&ui).settings.read().island.enabled;
         if !enabled || ISLAND.lock().native_pill_active {
             return;
         }
+        let existed = ui.get_webview_window(WINDOW).is_some();
         crate::lifecycle::when_ready(&ui, WINDOW, create_window, move |app, win| {
-            let enabled = state(app).settings.read().island.enabled;
-            if !enabled || ISLAND.lock().native_pill_active {
-                return;
-            }
-            place_on_primary(&win);
-            apply_region(&win);
-            platform::set_webview_memory_low(&win, false);
-            let (origin, scale, hidden_fs, hidden_cap, replays) = {
-                let mut st = ISLAND.lock();
-                let replays = std::mem::take(&mut st.pending_replays);
-                (
-                    st.origin,
-                    st.scale.max(0.5),
-                    st.hidden_for_fullscreen,
-                    st.hidden_for_capture,
-                    replays,
-                )
+            let deliver = {
+                let app = app.clone();
+                let win_cb = win.clone();
+                move || {
+                    let _guard = waking_guard;
+                    let enabled = state(&app).settings.read().island.enabled;
+                    if !enabled || ISLAND.lock().native_pill_active {
+                        return;
+                    }
+                    place_on_primary(&win_cb);
+                    apply_region(&win_cb);
+                    platform::set_webview_memory_low(&win_cb, false);
+                    let (origin, scale, hidden_fs, hidden_cap, ticker_key, replays) = {
+                        let mut st = ISLAND.lock();
+                        if st.handoff_gen == wake_gen {
+                            st.waking = false;
+                        }
+                        let replays = std::mem::take(&mut st.pending_replays);
+                        (
+                            st.origin,
+                            st.scale.max(0.5),
+                            st.hidden_for_fullscreen,
+                            st.hidden_for_capture,
+                            st.active_ticker_key.clone(),
+                            replays,
+                        )
+                    };
+                    if (!hidden_fs || intent == WakeIntent::Ask) && !hidden_cap {
+                        let _ = platform::show_without_activate(&win_cb);
+                    }
+                    if let Some((sx, sy)) = hover_xy {
+                        emit_hover(&app, true, sx, sy, origin, scale);
+                    }
+                    let _ = app.emit_to(
+                        WINDOW,
+                        events::ISLAND_WAKE,
+                        IslandWakePayload {
+                            intent: intent.as_event_str(),
+                            ticker_key,
+                        },
+                    );
+                    for (ev_name, payload) in replays {
+                        let _ = app.emit_to(WINDOW, ev_name, payload);
+                    }
+                    platform::hide_native_island_pill();
+                }
             };
-            if !hidden_fs && !hidden_cap {
-                let _ = platform::show_without_activate(&win);
+            if existed {
+                platform::wake_webview(&win, deliver);
+            } else {
+                deliver();
             }
-            if let Some((sx, sy)) = hover_xy {
-                emit_hover(app, true, sx, sy, origin, scale);
-            }
-            if let Some(intent_str) = intent.as_event_str() {
-                let _ = app.emit_to(WINDOW, events::ISLAND_WAKE, IslandWakePayload { intent: intent_str });
-            }
-            for (ev_name, payload) in replays {
-                let _ = app.emit_to(WINDOW, ev_name, payload);
-            }
-            platform::hide_native_island_pill();
         });
     });
 }
@@ -984,9 +1176,12 @@ pub fn reconfigure(app: &AppHandle) {
             st.pointer_inside = false;
             st.memory_low = false;
             st.native_pill_active = false;
+            st.waking = false;
+            st.focusable = false;
             st.hidden_for_fullscreen = false;
             st.pending_replays.clear();
             st.destroy_gen = st.destroy_gen.wrapping_add(1);
+            st.handoff_gen = st.handoff_gen.wrapping_add(1);
         }
         sync_native_fullscreen_watch(app);
         let ui = app.clone();
@@ -1015,7 +1210,7 @@ pub fn reconfigure(app: &AppHandle) {
     if allow_native {
         let keep_webview = {
             let st = ISLAND.lock();
-            !st.native_pill_active && app.get_webview_window(WINDOW).is_some()
+            !st.native_pill_active && (st.waking || app.get_webview_window(WINDOW).is_some())
         };
         if !keep_webview {
             // 冷启动或已处于原生药丸态：零 WebView2 直接渲染原生分层静息药丸
@@ -1090,14 +1285,15 @@ pub fn try_notice(app: &AppHandle, kind: &'static str, message: &str) -> bool {
             return false;
         }
     }
-    {
-        let st = ISLAND.lock();
-        if st.native_pill_active || st.hidden_for_fullscreen || st.hidden_for_capture {
-            return false;
-        }
-    }
     if !crate::lifecycle::is_ready(WINDOW) || app.get_webview_window(WINDOW).is_none() {
         return false;
+    }
+    {
+        let mut st = ISLAND.lock();
+        if st.native_pill_active || st.waking || st.hidden_for_fullscreen || st.hidden_for_capture {
+            return false;
+        }
+        st.handoff_gen = st.handoff_gen.wrapping_add(1);
     }
     set_idle_memory(app, false);
     app.emit_to(
@@ -1154,9 +1350,18 @@ fn ensure_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(WINDOW) {
         place_on_primary(&win);
         apply_region(&win);
-        let st = ISLAND.lock();
-        if !st.hidden_for_fullscreen && !st.hidden_for_capture && crate::lifecycle::is_ready(WINDOW) {
+        let ready = crate::lifecycle::is_ready(WINDOW);
+        let (should_show, replays) = {
+            let mut st = ISLAND.lock();
+            let show = !st.hidden_for_fullscreen && !st.hidden_for_capture && ready;
+            let replays = if ready { std::mem::take(&mut st.pending_replays) } else { Vec::new() };
+            (show, replays)
+        };
+        if should_show {
             let _ = platform::show_without_activate(&win);
+        }
+        for (ev_name, payload) in replays {
+            let _ = app.emit_to(WINDOW, ev_name, payload);
         }
         return;
     }
@@ -1165,9 +1370,18 @@ fn ensure_window(app: &AppHandle) {
         place_on_primary(&win);
         apply_region(&win);
         let enabled = state(app).settings.read().island.enabled;
-        let st = ISLAND.lock();
-        if enabled && !st.native_pill_active && !st.hidden_for_fullscreen && !st.hidden_for_capture {
+        let (should_show, replays) = {
+            let mut st = ISLAND.lock();
+            let active = enabled && !st.native_pill_active;
+            let show = active && !st.hidden_for_fullscreen && !st.hidden_for_capture;
+            let replays = if active { std::mem::take(&mut st.pending_replays) } else { Vec::new() };
+            (show, replays)
+        };
+        if should_show {
             let _ = platform::show_without_activate(&win);
+        }
+        for (ev_name, payload) in replays {
+            let _ = app.emit_to(WINDOW, ev_name, payload);
         }
     });
 }
@@ -1277,6 +1491,7 @@ pub fn set_idle_memory(app: &AppHandle, low: bool) {
 }
 
 fn apply_focusable(win: &WebviewWindow, focusable: bool) {
+    ISLAND.lock().focusable = focusable;
     if focusable && !platform::window_is_foreground(win) {
         if let Some(prev) = platform::foreground_window() {
             ISLAND.lock().prev_foreground = Some(prev);
@@ -1294,6 +1509,13 @@ fn apply_focusable(win: &WebviewWindow, focusable: bool) {
 
 /// 切换灵动岛是否可接键盘焦点（平时 WS_EX_NOACTIVATE 不抢焦点，进入问答 / 翻译 / 快捷待办输入时临时允许打字）。
 pub fn set_focusable(app: &AppHandle, focusable: bool) {
+    {
+        let mut st = ISLAND.lock();
+        st.focusable = focusable;
+        if focusable {
+            st.handoff_gen = st.handoff_gen.wrapping_add(1);
+        }
+    }
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = ui.get_webview_window(WINDOW) {
@@ -1307,7 +1529,12 @@ pub fn toggle_ask(app: &AppHandle) {
     if !state(app).settings.read().island.enabled {
         return;
     }
-    if ISLAND.lock().native_pill_active {
+    let native_active = {
+        let mut st = ISLAND.lock();
+        st.handoff_gen = st.handoff_gen.wrapping_add(1);
+        st.native_pill_active
+    };
+    if native_active {
         wake_island_from_native_pill(app, WakeIntent::Ask, None, None);
         return;
     }
@@ -1342,29 +1569,30 @@ impl CaptureHideGuard {
         if !state(app).settings.read().island.enabled {
             return None;
         }
-        let has_native = platform::is_native_island_pill_visible();
         let has_webview = app.get_webview_window(WINDOW).is_some();
-        if !has_native && !has_webview {
-            return None;
-        }
-        {
+        let native_active = {
             let mut st = ISLAND.lock();
-            if st.hidden_for_fullscreen || st.hidden_for_capture {
+            let has_native = st.native_pill_active || platform::is_native_island_pill_visible();
+            if (!has_native && !has_webview) || st.hidden_for_fullscreen || st.hidden_for_capture {
                 return None;
             }
             st.hidden_for_capture = true;
-        }
+            has_native
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         let ui = app.clone();
         let _ = app.run_on_main_thread(move || {
+            let native_was_visible = platform::is_native_island_pill_visible();
             platform::set_native_island_pill_hidden_for_capture(true);
-            if let Some(win) = ui.get_webview_window(WINDOW) {
+            let webview_was_visible = ui.get_webview_window(WINDOW).is_some_and(|win| {
+                let vis = platform::is_window_visible(&win);
                 platform::hide_window(&win);
-            }
-            let _ = tx.send(());
+                vis
+            });
+            let _ = tx.send(native_was_visible || webview_was_visible);
         });
-        let _ = rx.recv_timeout(Duration::from_millis(80));
-        if has_native {
+        let hid_any = rx.recv_timeout(Duration::from_millis(80)).unwrap_or(native_active);
+        if native_active || hid_any {
             std::thread::sleep(Duration::from_millis(24));
         }
         Some(Self { app: app.clone() })
@@ -1373,30 +1601,38 @@ impl CaptureHideGuard {
 
 impl Drop for CaptureHideGuard {
     fn drop(&mut self) {
-        let (should_show, native_active) = {
-            let mut st = ISLAND.lock();
-            st.hidden_for_capture = false;
-            (
-                !st.hidden_for_fullscreen && state(&self.app).settings.read().island.enabled,
-                st.native_pill_active,
-            )
-        };
+        ISLAND.lock().hidden_for_capture = false;
         let ui = self.app.clone();
         let _ = self.app.run_on_main_thread(move || {
-            platform::set_native_island_pill_hidden_for_capture(false);
-            if should_show && native_active && !platform::is_native_island_pill_visible() {
-                refresh_native_island_pill(&ui);
-            } else if should_show && !native_active {
+            let enabled = state(&ui).settings.read().island.enabled;
+            let (hidden_cap, hidden_fs, native_active) = {
+                let st = ISLAND.lock();
+                (st.hidden_for_capture, st.hidden_for_fullscreen, st.native_pill_active)
+            };
+            if hidden_cap {
+                return;
+            }
+            let should_show = enabled && !hidden_fs;
+            if !should_show {
+                platform::hide_native_island_pill();
+                platform::set_native_island_pill_hidden_for_capture(false);
+                return;
+            }
+            if native_active {
+                platform::set_native_island_pill_hidden_for_capture(false);
+                if !platform::is_native_island_pill_visible() {
+                    refresh_native_island_pill(&ui);
+                }
+            } else {
+                platform::set_native_island_pill_hidden_for_capture(false);
                 if let Some(win) = ui.get_webview_window(WINDOW) {
                     if crate::lifecycle::is_ready(WINDOW) {
                         let _ = platform::show_without_activate(&win);
                     }
                 }
+                wake_watcher();
             }
         });
-        if should_show && !native_active {
-            wake_watcher();
-        }
     }
 }
 

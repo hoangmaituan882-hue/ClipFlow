@@ -482,6 +482,7 @@ pub fn refresh_visuals(app: &AppHandle) {
             apply_window_effects(app, &window);
         }
     }
+    crate::island::refresh_native_island_pill(app);
     let _ = app.emit(events::VISUALS_CHANGED, visual_capabilities(app));
 }
 

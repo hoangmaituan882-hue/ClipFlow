@@ -203,18 +203,46 @@ static FETCH_LOCK: std::sync::OnceLock<AsyncMutex<()>> = std::sync::OnceLock::ne
 static POLL_STARTED: AtomicBool = AtomicBool::new(false);
 static WEATHER_WAKE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
 
-/// 返回最近一次加载或拉取到的天气快照（零网络开销，供原生灵动岛静息药丸渲染）。
-pub fn latest_snapshot() -> Option<WeatherSnapshot> {
-    if let Some(snap) = LATEST_SNAPSHOT.lock().clone() {
-        return Some(snap);
+fn selected_city_from_settings(app: &AppHandle) -> Option<WeatherCity> {
+    let st = state(app);
+    let s = st.settings.read();
+    let idx = s.island.weather_selected;
+    if idx >= 0 {
+        s.island.weather_cities.get(idx as usize).cloned()
+    } else {
+        None
     }
-    STORE
-        .lock()
+}
+
+/// 按当前选中城市（或自动定位城市）返回本地磁盘/内存缓存中的天气快照（零网络开销，供原生灵动岛静息药丸渲染）。
+pub fn latest_snapshot(app: &AppHandle, selected_city: Option<&WeatherCity>) -> Option<WeatherSnapshot> {
+    ensure_loaded(&cache_path(app));
+    if let Some(city) = selected_city {
+        let key = site_key(city);
+        if let Some(snap) = STORE.lock().cache.snapshots.get(&key).cloned() {
+            return Some(snap);
+        }
+        return LATEST_SNAPSHOT
+            .lock()
+            .as_ref()
+            .filter(|snap| site_key(&snap.city) == key)
+            .cloned();
+    }
+    let guard = STORE.lock();
+    if let Some(auto_city) = guard.cache.auto_city.as_ref() {
+        let key = site_key(auto_city);
+        if let Some(snap) = guard.cache.snapshots.get(&key).cloned() {
+            return Some(snap);
+        }
+    }
+    let fallback = guard
         .cache
         .snapshots
         .values()
         .max_by_key(|s| s.fetched_at_ms)
-        .cloned()
+        .cloned();
+    drop(guard);
+    LATEST_SNAPSHOT.lock().clone().or(fallback)
 }
 
 fn record_latest_snapshot(snap: &WeatherSnapshot) {
@@ -378,6 +406,10 @@ pub fn start(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         // 尽早加载本地磁盘天气缓存，确保冷启动原生灵动岛即可读取上次天气
         ensure_loaded(&cache_path(&handle));
+        let chosen = selected_city_from_settings(&handle);
+        if latest_snapshot(&handle, chosen.as_ref()).is_some() {
+            crate::island::refresh_native_island_pill(&handle);
+        }
         // 启动后稍等 3 秒再做首帧静默刷新，不抢启动冷帧
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(3)) => {}
