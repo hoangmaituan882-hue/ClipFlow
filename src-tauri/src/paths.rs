@@ -293,8 +293,15 @@ impl AppPaths {
                 .unwrap_or_else(|| paths.root.clone());
             if std::fs::create_dir_all(&meta_dir).is_ok() {
                 let payload = serde_json::json!({
+                    "schemaVersion": 1,
+                    "companionContract": "clipflow-companion-v1",
                     "dataDir": paths.root.to_string_lossy(),
                     "dbPath": paths.db_file().to_string_lossy(),
+                    "views": [
+                        "v_companion_meta_v1",
+                        "v_companion_apps_v1",
+                        "v_companion_screen_sessions_v1"
+                    ],
                     "updatedAtMs": chrono::Utc::now().timestamp_millis(),
                 });
                 let _ = std::fs::write(

@@ -504,6 +504,38 @@ pub fn set_no_activate(window: &WebviewWindow) {
     sys::effects::set_no_activate(window);
 }
 
+/// 动态切换无焦点浮窗是否允许接管键盘焦点（Windows 移除/恢复 `WS_EX_NOACTIVATE`）。
+pub fn set_window_focusable(window: &WebviewWindow, focusable: bool) {
+    sys::effects::set_window_focusable(window, focusable);
+}
+
+/// 划词翻译面板外部点击判定：
+/// - `Some(point)` 表示应向面板派发 `TRANSLATE_OUTSIDE`（Windows 携带面板内逻辑坐标以便二次判断）
+/// - `None` 表示点击仍在面板内，无需派发
+pub fn outside_click_for_popup(window: &WebviewWindow) -> Option<Option<[f64; 2]>> {
+    #[cfg(windows)]
+    {
+        let on_popup = cursor_position().and_then(|c| {
+            let own = native_handle(window).ok()?;
+            (window_at(c.0, c.1)?.0 == own).then_some(c)
+        });
+        let point = on_popup.and_then(|c| {
+            let pos = window.inner_position().ok()?;
+            let s = window.scale_factor().ok()?.max(0.5);
+            Some([f64::from(c.0 - pos.x) / s, f64::from(c.1 - pos.y) / s])
+        });
+        Some(point)
+    }
+    #[cfg(not(windows))]
+    {
+        if !cursor_in_window(window) {
+            Some(None)
+        } else {
+            None
+        }
+    }
+}
+
 /// 建一个浮层窗口：能浮在别的程序（包括全屏的）上面，收键盘时不把用户正在用的程序切走。
 /// 浮层一律用它建，不要直接 `builder.build()`（macOS 上窗口的种类在创建那一刻就定了）。
 pub fn build_floating(
@@ -879,6 +911,104 @@ pub fn hidden_command(program: &Path) -> std::process::Command {
 /// 让子进程随本进程退出（包括崩溃、被强制结束）而结束，不留孤儿进程。
 pub fn tie_to_current_process(child: &std::process::Child) {
     sys::process::tie_to_current_process(child);
+}
+
+/// 指定 PID 进程是否仍存活。
+pub fn is_process_alive(pid: u32) -> bool {
+    sys::process::is_process_alive(pid)
+}
+
+/// 按可执行文件路径查找正在运行的进程 PID。
+pub fn find_process_by_exe(target_exe: &Path) -> Option<u32> {
+    sys::process::find_process_by_exe(target_exe)
+}
+
+/// 将指定 PID 的主窗口置前（跳过 0×0 隐形托盘辅助窗）。
+pub fn focus_process_window(pid: u32) {
+    sys::process::focus_process_window(pid);
+}
+
+/// 优雅关闭指定 PID 进程（先发窗口关闭消息，超时后强制终止）。
+pub fn stop_process(pid: u32) {
+    sys::process::stop_process(pid);
+}
+
+/// 文件选择对话框的可执行文件扩展名过滤（Windows 返回 `Some(&["exe"])`）。
+pub fn executable_file_extensions() -> Option<&'static [&'static str]> {
+    #[cfg(windows)]
+    {
+        Some(&["exe"])
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// 校验文件路径是否为当前平台允许的可执行程序。
+pub fn is_executable_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        true
+    }
+}
+
+/// 按平台文件系统语义判断两个路径是否指向同一物理位置（Windows 忽略大小写与分隔符差异）。
+pub fn paths_equal(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        #[cfg(windows)]
+        {
+            return ca
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&cb.to_string_lossy());
+        }
+        #[cfg(not(windows))]
+        {
+            return ca == cb;
+        }
+    }
+    #[cfg(windows)]
+    {
+        let na = a.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+        let nb = b.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+        na.trim_end_matches('\\') == nb.trim_end_matches('\\')
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 去除 Windows 扩展路径前缀（`\\?\` / `\\?\UNC\`）以便展示或持久化。
+pub fn strip_verbatim_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.into_owned()
+    }
+}
+
+/// 当前设备的系统主机名。
+pub fn device_name() -> Option<String> {
+    sys::system_info::device_name()
+}
+
+/// 在系统文件管理器中定位并选中指定文件；返回 `false` 时由调用方回退打开父目录。
+pub fn reveal_in_file_manager(path: &Path) -> bool {
+    sys::system_info::reveal_in_file_manager(path)
 }
 
 // ───────────────────────── 系统 OCR ─────────────────────────

@@ -991,6 +991,34 @@ pub fn set_no_activate(window: &WebviewWindow) {
     }
 }
 
+/// 动态切换无焦点浮窗是否允许接管键盘焦点（灵动岛问答 / 快捷输入时临时移除 `WS_EX_NOACTIVATE`）。
+pub fn set_window_focusable(window: &WebviewWindow, focusable: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED;
+
+    let Ok(h) = window.hwnd() else { return };
+    // SAFETY: h 是存活的 Tauri 窗口；修改 GWL_EXSTYLE 后立即 SWP_FRAMECHANGED 刷新缓存样式。
+    unsafe {
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let next = if focusable {
+            ex & !(WS_EX_NOACTIVATE.0 as isize)
+        } else {
+            ex | (WS_EX_NOACTIVATE.0 as isize)
+        };
+        if next != ex {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, next);
+            let _ = SetWindowPos(
+                h,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
 /// 把键盘焦点可靠交给窗口：
 /// Windows 上非前台进程（如从 `WS_EX_NOACTIVATE` 的边缘便签牌组 / 划词按钮点击弹出窗口）
 /// 直接调 `window.set_focus()`（底层 `SetForegroundWindow`）常被系统前台锁静默拦截，

@@ -345,57 +345,14 @@ pub fn set_idle_memory(app: &AppHandle, low: bool) {
     });
 }
 
-#[cfg(windows)]
 fn apply_focusable(win: &WebviewWindow, focusable: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_NOACTIVATE,
-    };
-    let Ok(h) = win.hwnd() else { return };
     if focusable && !platform::window_is_foreground(win) {
         if let Some(prev) = platform::foreground_window() {
             ISLAND.lock().prev_foreground = Some(prev);
         }
     }
-    // SAFETY: h 是存活的 Tauri 窗口；修改 GWL_EXSTYLE 后立即 SWP_FRAMECHANGED 刷新缓存样式，
-    // 退出输入时恢复 WS_EX_NOACTIVATE 并把焦点无感交还给先前的前台应用。
-    unsafe {
-        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-        let next = if focusable {
-            ex & !(WS_EX_NOACTIVATE.0 as isize)
-        } else {
-            ex | (WS_EX_NOACTIVATE.0 as isize)
-        };
-        if next != ex {
-            SetWindowLongPtrW(h, GWL_EXSTYLE, next);
-            let _ = SetWindowPos(
-                h,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-        }
-    }
+    platform::set_window_focusable(win, focusable);
     if focusable {
-        let _ = platform::take_focus(win);
-    } else if let Some(prev) = ISLAND.lock().prev_foreground.take() {
-        if platform::window_is_foreground(win) {
-            let _ = platform::focus_window(prev);
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn apply_focusable(win: &WebviewWindow, focusable: bool) {
-    if focusable {
-        if !platform::window_is_foreground(win) {
-            if let Some(prev) = platform::foreground_window() {
-                ISLAND.lock().prev_foreground = Some(prev);
-            }
-        }
         let _ = platform::take_focus(win);
     } else if let Some(prev) = ISLAND.lock().prev_foreground.take() {
         if platform::window_is_foreground(win) {

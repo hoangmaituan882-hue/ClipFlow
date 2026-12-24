@@ -50,6 +50,7 @@ mod screen_record;
 mod settings;
 mod state;
 mod storage;
+mod subsystem;
 mod sync;
 mod translate;
 mod tray;
@@ -851,6 +852,128 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+const SUBSYSTEMS: &[subsystem::SubsystemSpec] = &[
+    subsystem::SubsystemSpec {
+        name: "capture_overlay_prewarm",
+        phase: subsystem::SubsystemPhase::CoreUi,
+        start: capture::overlay::prewarm,
+        stop: None,
+    },
+    subsystem::SubsystemSpec {
+        name: "clipboard_panel_prewarm",
+        phase: subsystem::SubsystemPhase::CoreUi,
+        start: clipboard::panel::prewarm_if_configured,
+        stop: None,
+    },
+    subsystem::SubsystemSpec {
+        name: "window_lifecycle",
+        phase: subsystem::SubsystemPhase::CoreUi,
+        start: lifecycle::start,
+        stop: None,
+    },
+    subsystem::SubsystemSpec {
+        name: "selection_translate",
+        phase: subsystem::SubsystemPhase::Feature,
+        start: translate::selection::reconfigure,
+        stop: None,
+    },
+    subsystem::SubsystemSpec {
+        name: "notes",
+        phase: subsystem::SubsystemPhase::Feature,
+        start: |app| {
+            notes::reconfigure(app);
+            notes::desktop::restore(app);
+            notes::triggers::start(app);
+        },
+        stop: None,
+    },
+    subsystem::SubsystemSpec {
+        name: "island",
+        phase: subsystem::SubsystemPhase::Feature,
+        start: island::reconfigure,
+        stop: Some(|_| {
+            island::mixer::pause_watch();
+            island::osd_suppress::stop();
+        }),
+    },
+    subsystem::SubsystemSpec {
+        name: "input_stats",
+        phase: subsystem::SubsystemPhase::Feature,
+        start: input_stats::start,
+        stop: Some(input_stats::shutdown),
+    },
+    subsystem::SubsystemSpec {
+        name: "screen_record",
+        phase: subsystem::SubsystemPhase::Feature,
+        start: screen_record::start,
+        stop: Some(|_| screen_record::shutdown()),
+    },
+    subsystem::SubsystemSpec {
+        name: "clipboard",
+        phase: subsystem::SubsystemPhase::Feature,
+        start: clipboard::start,
+        stop: None,
+    },
+    subsystem::SubsystemSpec {
+        name: "sync",
+        phase: subsystem::SubsystemPhase::Feature,
+        start: sync::start,
+        stop: None,
+    },
+    subsystem::SubsystemSpec {
+        name: "otp",
+        phase: subsystem::SubsystemPhase::Feature,
+        start: otp::start,
+        stop: None,
+    },
+    subsystem::SubsystemSpec {
+        name: "mcp",
+        phase: subsystem::SubsystemPhase::Feature,
+        start: |app| {
+            let ui = app.clone();
+            std::thread::spawn(move || mcp::reconfigure(&ui));
+        },
+        stop: None,
+    },
+    subsystem::SubsystemSpec {
+        name: "plugins",
+        phase: subsystem::SubsystemPhase::Feature,
+        start: plugins::start,
+        stop: Some(plugins::shutdown),
+    },
+    subsystem::SubsystemSpec {
+        name: "update",
+        phase: subsystem::SubsystemPhase::Background,
+        start: update::start,
+        stop: None,
+    },
+    subsystem::SubsystemSpec {
+        name: "watchdog_and_web",
+        phase: subsystem::SubsystemPhase::Background,
+        start: |app| {
+            platform::watch_system_events(on_system_event);
+            watchdog::start(app, state(app).paths.logs());
+            web_watch::start(app);
+            webview_env::init(app);
+            #[cfg(debug_assertions)]
+            watchdog::run_demo(app);
+        },
+        stop: None,
+    },
+    subsystem::SubsystemSpec {
+        name: "capture_warmup_and_maintenance",
+        phase: subsystem::SubsystemPhase::Background,
+        start: |app| {
+            std::thread::spawn(platform::warm_up_capture);
+            maintenance::spawn(app);
+            cleanup::spawn_schedule(app);
+            let ui = app.clone();
+            std::thread::spawn(move || after_rename(&ui));
+        },
+        stop: None,
+    },
+];
+
 fn on_ready(app: &AppHandle) {
     let statuses = hotkeys::register_all(app);
     if statuses.iter().any(|s| !s.ok) {
@@ -864,36 +987,8 @@ fn on_ready(app: &AppHandle) {
             });
         });
     }
-    // 预建按下快捷键 / 选中文字就要立刻出来的：截图遮罩、剪贴板面板（划词小圆点在
-    // `reconfigure` 里按设置建）。别的窗口用到才建、闲置一阵就释放，见 lifecycle.rs
-    capture::overlay::prewarm(app);
-    clipboard::panel::prewarm_if_configured(app);
-    lifecycle::start(app);
-    translate::selection::reconfigure(app);
-    notes::reconfigure(app);
-    notes::desktop::restore(app);
-    notes::triggers::start(app);
-    island::reconfigure(app);
-    input_stats::start(app);
-    screen_record::start(app);
-    clipboard::start(app);
-    sync::start(app);
-    otp::start(app);
-    let ui = app.clone();
-    std::thread::spawn(move || mcp::reconfigure(&ui));
-    plugins::start(app);
-    update::start(app);
-    platform::watch_system_events(on_system_event);
-    watchdog::start(app, state(app).paths.logs());
-    web_watch::start(app);
-    webview_env::init(app);
-    #[cfg(debug_assertions)]
-    watchdog::run_demo(app);
-    std::thread::spawn(platform::warm_up_capture);
-    maintenance::spawn(app);
-    cleanup::spawn_schedule(app);
-    let ui = app.clone();
-    std::thread::spawn(move || after_rename(&ui));
+    // 预建按下快捷键 / 选中文字就要立刻出来的窗口，并按注册表有序拉起各后台子系统
+    state(app).subsystems.start_all(app, SUBSYSTEMS);
 
     platform::apply_theme(app, &state(app).settings.read().appearance.theme);
     // 开机自启时安静地待在托盘里（主窗口不建，用到才建）；手动启动时显示主窗口
@@ -1063,12 +1158,8 @@ fn shutdown(app: &AppHandle) {
     if DONE.swap(true, Ordering::SeqCst) {
         return;
     }
-    input_stats::shutdown(app);
-    screen_record::shutdown();
-    plugins::shutdown(app);
-    island::mixer::pause_watch();
-    island::osd_suppress::stop();
     if let Some(st) = app.try_state::<AppState>() {
+        st.subsystems.stop_all(app);
         // 退出时必须杀掉识字子进程，防止残留
         st.ocr.shutdown();
         // 删掉 mcp.json：命令行桥接就知道 DATO OCR 没在运行，不会去连一个没人听的端口

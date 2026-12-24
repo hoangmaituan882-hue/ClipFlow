@@ -204,22 +204,7 @@ pub(crate) fn flush_pending_unlinks(db: &crate::storage::Db) -> (usize, usize) {
 }
 
 fn same_physical_path(a: &Path, b: &Path) -> bool {
-    if a == b {
-        return true;
-    }
-    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        return ca == cb;
-    }
-    #[cfg(windows)]
-    {
-        let na = a.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
-        let nb = b.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
-        na.trim_end_matches('\\') == nb.trim_end_matches('\\')
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    crate::platform::paths_equal(a, b)
 }
 
 struct AutoMaintRuntime {
@@ -2162,24 +2147,13 @@ pub fn reveal_frame_in_folder(app: &AppHandle, frame_id: i64) -> AppResult<()> {
     if !abs.exists() {
         return Err(AppError::msg("截图文件不存在或已被移动"));
     }
-    #[cfg(target_os = "windows")]
-    {
-        let arg = format!("/select,{}", abs.to_string_lossy());
-        let _ = std::process::Command::new("explorer.exe").arg(arg).spawn();
+    if crate::platform::reveal_in_file_manager(&abs) {
         return Ok(());
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg("-R").arg(&abs).spawn();
-        return Ok(());
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let target = abs.parent().unwrap_or(abs.as_path());
-        app.opener()
-            .open_path(target.to_string_lossy(), None::<&str>)
-            .map_err(|e| AppError::msg(e.to_string()))
-    }
+    let target = abs.parent().unwrap_or(abs.as_path());
+    app.opener()
+        .open_path(target.to_string_lossy(), None::<&str>)
+        .map_err(|e| AppError::msg(e.to_string()))
 }
 
 #[cfg(test)]

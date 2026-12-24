@@ -127,6 +127,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (20, include_str!("../../migrations/020_screen_record_dynamics_staging.sql")),
     (21, include_str!("../../migrations/021_screen_record_deferred_ocr.sql")),
     (22, include_str!("../../migrations/022_notes_appearance_and_desktop.sql")),
+    (23, include_str!("../../migrations/023_companion_views.sql")),
 ];
 
 pub struct Db {
@@ -572,7 +573,20 @@ mod tests {
         db.with(|c| {
             let max_ver: i64 =
                 c.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))?;
-            assert_eq!(max_ver, 22);
+            assert_eq!(max_ver, MIGRATIONS.last().unwrap().0);
+
+            for expected_view in [
+                "v_companion_meta_v1",
+                "v_companion_apps_v1",
+                "v_companion_screen_sessions_v1",
+            ] {
+                let exists: i64 = c.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'view' AND name = ?1",
+                    [expected_view],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(exists, 1, "expected upgraded view {expected_view}");
+            }
 
             for expected_idx in [
                 "idx_sr_sessions_end_ms",
@@ -706,5 +720,73 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn companion_readonly_views_v1_expose_stable_contract() {
+        let db = Db::open_in_memory().unwrap();
+        let (ver, name): (i64, String) = db
+            .with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT contract_version, contract_name FROM v_companion_meta_v1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(ver, 1);
+        assert_eq!(name, "clipflow-companion-v1");
+
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO sr_apps (id, exe_key, display_name, default_stage, privacy_mode, updated_at)
+                 VALUES (1, 'code.exe', 'VS Code', 'flow', 'capture', 1000)",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO sr_title_dict (id, app_id, raw_title, subwindow_name, domain, git_repo)
+                 VALUES (1, 1, 'lib.rs - ClipFlow', 'lib.rs', NULL, 'ClipFlow')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO sr_sessions (id, start_ms, end_ms, app_id, title_id, stage, source, keystrokes)
+                 VALUES (1, 1000, 61000, 1, 1, 'flow', 'auto', 42)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let row: (i64, String, String, Option<String>, String, i64) = db
+            .with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT session_id, exe_key, display_name, git_repo, stage, keystrokes
+                     FROM v_companion_screen_sessions_v1
+                     WHERE start_ms >= 0 AND end_ms <= 120000",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
+                )?)
+            })
+            .unwrap();
+        assert_eq!(
+            row,
+            (
+                1,
+                "code.exe".to_string(),
+                "VS Code".to_string(),
+                Some("ClipFlow".to_string()),
+                "flow".to_string(),
+                42
+            )
+        );
     }
 }

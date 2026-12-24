@@ -21,6 +21,7 @@ use crate::cleanup::dir_size;
 use crate::error::{AppError, AppResult};
 use crate::events;
 use crate::net;
+use crate::platform;
 use crate::settings::PluginPref;
 use crate::state::state;
 
@@ -335,13 +336,13 @@ fn current_running_pid(
 ) -> Option<u32> {
     let svc = &state(app).plugins;
     if let Some(pid) = svc.tracked_pid(entry.id) {
-        if os::is_process_alive(pid) {
+        if platform::is_process_alive(pid) {
             return Some(pid);
         }
         svc.clear_pid(entry.id, Some(pid));
     }
     if let Some(exe_path) = exe {
-        if let Some(pid) = os::find_process_by_exe(exe_path) {
+        if let Some(pid) = platform::find_process_by_exe(exe_path) {
             svc.record_pid(entry.id, pid);
             return Some(pid);
         }
@@ -360,7 +361,9 @@ pub fn list(app: &AppHandle) -> Vec<PluginInfo> {
             let (install_mode, exe_path, manifest) = resolve_installation(app, entry, &pref);
             let installed = exe_path.is_some();
             let pid = current_running_pid(app, entry, exe_path.as_deref());
-            let memory_bytes = pid.and_then(os::process_working_set_bytes);
+            let memory_bytes = pid
+                .and_then(platform::process_memory)
+                .map(|m| m.working_set_bytes);
             let remote = st.plugins.get_remote(entry.id);
             let install_dir = exe_path
                 .as_ref()
@@ -1004,15 +1007,8 @@ fn sanitize_zip_rel_path(name: &str) -> AppResult<PathBuf> {
 
 fn resolve_source_exe(source: &Path, expected_exe_name: &str) -> AppResult<PathBuf> {
     if source.is_file() {
-        #[cfg(target_os = "windows")]
-        {
-            let is_exe = source
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
-            if !is_exe {
-                return Err(AppError::msg("请选择可执行文件（.exe）"));
-            }
+        if !platform::is_executable_path(source) {
+            return Err(AppError::msg("请选择可执行文件（.exe）"));
         }
         return Ok(source.to_path_buf());
     }
@@ -1057,7 +1053,7 @@ pub fn import_local(app: &AppHandle, id: &str, source_path: &str) -> AppResult<P
     std::fs::create_dir_all(&target_dir)?;
 
     let target_exe = target_dir.join(entry.exe_name);
-    if !same_path(&src_exe, &target_exe) {
+    if !platform::paths_equal(&src_exe, &target_exe) {
         std::fs::copy(&src_exe, &target_exe)
             .map_err(|e| AppError::msg(format!("复制插件程序失败：{e}")))?;
     }
@@ -1070,7 +1066,7 @@ pub fn import_local(app: &AppHandle, id: &str, source_path: &str) -> AppResult<P
 
     let src_fonts = src_dir.join("fonts");
     let dst_fonts = target_dir.join("fonts");
-    if src_fonts.is_dir() && !same_path(&src_fonts, &dst_fonts) {
+    if src_fonts.is_dir() && !platform::paths_equal(&src_fonts, &dst_fonts) {
         copy_dir_recursive(&src_fonts, &dst_fonts)
             .map_err(|e| AppError::msg(format!("复制插件字体目录失败：{e}")))?;
     }
@@ -1103,7 +1099,7 @@ pub fn link_local(app: &AppHandle, id: &str, exe_path: &str) -> AppResult<Plugin
     let entry = require_catalog(id)?;
     let resolved = resolve_source_exe(Path::new(exe_path.trim()), entry.exe_name)?;
     let canonical = std::fs::canonicalize(&resolved).unwrap_or(resolved);
-    let cleaned = strip_verbatim_str(&canonical);
+    let cleaned = platform::strip_verbatim_path(&canonical);
 
     let mut next = state(app).settings();
     let pref = next.plugins.items.entry(entry.id.to_string()).or_default();
@@ -1126,7 +1122,7 @@ pub fn launch(app: &AppHandle, id: &str) -> AppResult<PluginInfo> {
     let exe = exe_path.ok_or_else(|| AppError::msg("插件尚未安装，请先从 GitHub 下载或关联本地程序"))?;
 
     if let Some(pid) = current_running_pid(app, entry, Some(&exe)) {
-        os::focus_process_window(pid);
+        platform::focus_process_window(pid);
         return list(app)
             .into_iter()
             .find(|p| p.id == entry.id)
@@ -1177,7 +1173,7 @@ pub fn stop(app: &AppHandle, id: &str) -> AppResult<PluginInfo> {
     let (_, exe_path, _) = resolve_installation(app, entry, &pref);
 
     if let Some(pid) = current_running_pid(app, entry, exe_path.as_deref()) {
-        os::stop_process(pid);
+        platform::stop_process(pid);
         state(app).plugins.clear_pid(entry.id, Some(pid));
         let _ = app.emit(events::PLUGINS_CHANGED, ());
         tracing::info!(plugin = entry.id, pid, "已停止伴侣插件");
@@ -1269,231 +1265,6 @@ pub fn shutdown(app: &AppHandle) {
             let _ = stop(app, entry.id);
         }
     }
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
-    let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
-    #[cfg(target_os = "windows")]
-    {
-        ca.to_string_lossy().eq_ignore_ascii_case(&cb.to_string_lossy())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        ca == cb
-    }
-}
-
-fn strip_verbatim_str(p: &Path) -> String {
-    let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        s.into_owned()
-    }
-}
-
-#[cfg(target_os = "windows")]
-mod os {
-    use std::path::Path;
-    use std::time::{Duration, Instant};
-
-    use windows::core::{BOOL, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, STILL_ACTIVE, WPARAM};
-    use windows::Win32::System::ProcessStatus::{
-        EnumProcesses, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
-    };
-    use windows::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
-        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsIconic, PostMessageW,
-        SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW, WM_CLOSE,
-    };
-
-    pub fn is_process_alive(pid: u32) -> bool {
-        if pid == 0 {
-            return false;
-        }
-        unsafe {
-            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                return false;
-            };
-            let mut code: u32 = 0;
-            let alive = GetExitCodeProcess(handle, &mut code).is_ok()
-                && code == STILL_ACTIVE.0 as u32;
-            let _ = CloseHandle(handle);
-            alive
-        }
-    }
-
-    /// 查询正在运行的伴侣插件的实测工作集内存（字节）。
-    pub fn process_working_set_bytes(pid: u32) -> Option<u64> {
-        if pid == 0 {
-            return None;
-        }
-        unsafe {
-            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                return None;
-            };
-            let mut pmc = PROCESS_MEMORY_COUNTERS {
-                cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-                ..Default::default()
-            };
-            let ok = GetProcessMemoryInfo(handle, &mut pmc, pmc.cb).is_ok();
-            let _ = CloseHandle(handle);
-            ok.then_some(pmc.WorkingSetSize as u64)
-        }
-    }
-
-    pub fn find_process_by_exe(target_exe: &Path) -> Option<u32> {
-        let target = std::fs::canonicalize(target_exe)
-            .ok()
-            .map(|p| super::strip_verbatim_str(&p))
-            .unwrap_or_else(|| target_exe.to_string_lossy().into_owned());
-
-        let mut pids = vec![0u32; 1024];
-        let mut bytes_returned = 0u32;
-        unsafe {
-            if EnumProcesses(
-                pids.as_mut_ptr(),
-                (pids.len() * std::mem::size_of::<u32>()) as u32,
-                &mut bytes_returned,
-            )
-            .is_err()
-            {
-                return None;
-            }
-        }
-        let count = (bytes_returned as usize) / std::mem::size_of::<u32>();
-        let mut buf = vec![0u16; 512];
-        for &pid in &pids[..count] {
-            if pid == 0 {
-                continue;
-            }
-            unsafe {
-                let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                    continue;
-                };
-                let mut len = buf.len() as u32;
-                let ok = QueryFullProcessImageNameW(
-                    handle,
-                    PROCESS_NAME_WIN32,
-                    PWSTR(buf.as_mut_ptr()),
-                    &mut len,
-                )
-                .is_ok();
-                let _ = CloseHandle(handle);
-                if ok && len > 0 {
-                    let path = String::from_utf16_lossy(&buf[..len as usize]);
-                    if path.eq_ignore_ascii_case(&target) {
-                        return Some(pid);
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    struct EnumTarget {
-        pid: u32,
-        hwnds: Vec<HWND>,
-    }
-
-    unsafe extern "system" fn collect_pid_windows(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let target = &mut *(lparam.0 as *mut EnumTarget);
-        let mut win_pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
-        if win_pid == target.pid {
-            target.hwnds.push(hwnd);
-        }
-        BOOL(1)
-    }
-
-    fn windows_of_pid(pid: u32) -> Vec<HWND> {
-        let mut target = EnumTarget {
-            pid,
-            hwnds: Vec::new(),
-        };
-        unsafe {
-            let _ = EnumWindows(
-                Some(collect_pid_windows),
-                LPARAM(&mut target as *mut EnumTarget as isize),
-            );
-        }
-        target.hwnds
-    }
-
-    /// 聚焦已有插件窗口：只唤起有实际尺寸的主窗（跳过 0×0 隐形托盘辅助窗）。
-    pub fn focus_process_window(pid: u32) {
-        let hwnds = windows_of_pid(pid);
-        for hwnd in hwnds {
-            unsafe {
-                let mut rect = RECT::default();
-                if GetWindowRect(hwnd, &mut rect).is_err() {
-                    continue;
-                }
-                let w = rect.right - rect.left;
-                let h = rect.bottom - rect.top;
-                if w < 60 || h < 40 {
-                    continue;
-                }
-                if IsIconic(hwnd).as_bool() {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
-                } else {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
-                }
-                let _ = SetForegroundWindow(hwnd);
-                break;
-            }
-        }
-    }
-
-    /// 先向插件窗口发 `WM_CLOSE` 让其优雅清理托盘并保存配置；超时后再 `TerminateProcess`。
-    pub fn stop_process(pid: u32) {
-        for hwnd in windows_of_pid(pid) {
-            unsafe {
-                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-        }
-        let deadline = Instant::now() + Duration::from_millis(1200);
-        while Instant::now() < deadline {
-            if !is_process_alive(pid) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(60));
-        }
-        unsafe {
-            if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
-                let _ = TerminateProcess(handle, 0);
-                let _ = CloseHandle(handle);
-            }
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-mod os {
-    use std::path::Path;
-
-    pub fn is_process_alive(_pid: u32) -> bool {
-        false
-    }
-
-    pub fn process_working_set_bytes(_pid: u32) -> Option<u64> {
-        None
-    }
-
-    pub fn find_process_by_exe(_target_exe: &Path) -> Option<u32> {
-        None
-    }
-
-    pub fn focus_process_window(_pid: u32) {}
-
-    pub fn stop_process(_pid: u32) {}
 }
 
 #[cfg(test)]

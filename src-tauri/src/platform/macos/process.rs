@@ -12,3 +12,15 @@ pub fn hidden_command(program: &Path) -> Command {
 /// 以后要带子进程的话：没有 Windows 那种作业对象，得在子进程里盯着父进程
 /// （kqueue 的 `NOTE_EXIT`，或定时看 `getppid()` 有没有变成 1）。
 pub fn tie_to_current_process(_child: &Child) {}
+
+pub fn is_process_alive(_pid: u32) -> bool {
+    false
+}
+
+pub fn find_process_by_exe(_target_exe: &Path) -> Option<u32> {
+    None
+}
+
+pub fn focus_process_window(_pid: u32) {}
+
+pub fn stop_process(_pid: u32) {}

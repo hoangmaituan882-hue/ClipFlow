@@ -669,22 +669,8 @@ fn outside_click(app: &AppHandle) {
         if !platform::is_window_visible(&window) {
             return;
         }
-        #[cfg(windows)]
-        {
-            let on_popup = platform::cursor_position().and_then(|c| {
-                let own = platform::native_handle(&window).ok()?;
-                (platform::window_at(c.0, c.1)?.0 == own).then_some(c)
-            });
-            let point = on_popup.and_then(|c| {
-                let pos = window.inner_position().ok()?;
-                let s = window.scale_factor().ok()?.max(0.5);
-                Some([f64::from(c.0 - pos.x) / s, f64::from(c.1 - pos.y) / s])
-            });
+        if let Some(point) = platform::outside_click_for_popup(&window) {
             let _ = ui.emit_to(WINDOW, events::TRANSLATE_OUTSIDE, point);
-        }
-        #[cfg(not(windows))]
-        if !platform::cursor_in_window(&window) {
-            let _ = ui.emit_to(WINDOW, events::TRANSLATE_OUTSIDE, None::<[f64; 2]>);
         }
     });
 }

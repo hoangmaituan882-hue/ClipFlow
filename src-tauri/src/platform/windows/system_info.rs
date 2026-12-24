@@ -53,6 +53,18 @@ pub fn remove_autostart_entry(name: &str) -> bool {
     status.is_ok()
 }
 
+pub fn device_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok().filter(|n| !n.is_empty())
+}
+
+pub fn reveal_in_file_manager(path: &std::path::Path) -> bool {
+    let arg = format!("/select,{}", path.to_string_lossy());
+    std::process::Command::new("explorer.exe")
+        .arg(arg)
+        .spawn()
+        .is_ok()
+}
+
 /// 有电池的算笔记本。BatteryFlag：128 = 没有电池，255 = 不知道（按台式机算）。
 pub fn device_kind() -> &'static str {
     let mut power = SYSTEM_POWER_STATUS::default();

@@ -474,6 +474,8 @@ pub fn set_no_activate(window: &WebviewWindow) {
     });
 }
 
+pub fn set_window_focusable(_window: &WebviewWindow, _focusable: bool) {}
+
 /// 系统圆角、窗口裁剪都是 Windows 的做法；macOS 上面板的圆角由毛玻璃背板自己裁（见 `set_backdrop`）。
 pub fn set_rounded(_window: &WebviewWindow, _rounded: bool) {}
 

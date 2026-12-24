@@ -17,6 +17,7 @@ use crate::platform::SystemVisuals;
 use crate::plugins::PluginService;
 use crate::settings::Settings;
 use crate::storage::Db;
+use crate::subsystem::SubsystemRegistry;
 use crate::sync::SyncService;
 use crate::translate::TranslateService;
 use crate::update::UpdateService;
@@ -37,6 +38,7 @@ pub struct AppState {
     pub pins: PinRegistry,
     pub plugins: PluginService,
     pub hotkeys: HotkeyRegistry,
+    pub subsystems: SubsystemRegistry,
     pub visuals: RwLock<SystemVisuals>,
     _log_guard: Option<WorkerGuard>,
 }
@@ -63,6 +65,7 @@ impl AppState {
             pins: PinRegistry::default(),
             plugins: PluginService::default(),
             hotkeys: HotkeyRegistry::default(),
+            subsystems: SubsystemRegistry::default(),
             visuals: RwLock::new(platform::system_visuals()),
             _log_guard: log_guard,
         }

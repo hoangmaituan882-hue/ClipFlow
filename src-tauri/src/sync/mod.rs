@@ -132,17 +132,7 @@ pub fn default_device_name() -> String {
 }
 
 fn read_device_name() -> String {
-    #[cfg(windows)]
-    let name = std::env::var("COMPUTERNAME").ok();
-    #[cfg(not(windows))]
-    let name = std::process::Command::new("scutil")
-        .args(["--get", "ComputerName"])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string());
-    name.filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "DATO OCR".into())
+    crate::platform::device_name().unwrap_or_else(|| "DATO OCR".into())
 }
 
 pub fn device_name(app: &AppHandle) -> String {

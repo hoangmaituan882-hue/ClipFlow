@@ -10,7 +10,7 @@
 //   node scripts/verify.mjs l3 --suite live    # 联网翻译/邮箱联机测试
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -87,44 +87,67 @@ function getChangedFiles() {
   return { all: [...all], untracked: untrackedSet };
 }
 
-function checkPlatformBoundary() {
-  // 1. 检查已跟踪改动中 platform/ 之外的新增 #[cfg(windows)] / use windows::
-  const diff = execCapture(
-    'git',
-    ['diff', 'HEAD', '--', 'src-tauri/src/', ':!src-tauri/src/platform/'],
-    repoRoot,
-  );
-  const violations = [];
-  let curFile = '';
-  for (const line of diff.stdout.split(/\r?\n/)) {
-    if (line.startsWith('+++ b/')) {
-      curFile = line.slice(6);
-    } else if (
-      line.startsWith('+') &&
-      !line.startsWith('+++') &&
-      /(#\[cfg\(windows\)\]|use\s+windows::)/.test(line)
-    ) {
-      violations.push(`${curFile}: ${line.slice(1).trim()}`);
-    }
+// 仅允许极少数进程入口/错误转换与待迁出的历史硬件后端文件豁免（绝不新增，持续清零）
+const LEGACY_PLATFORM_ALLOWLIST = new Set([
+  // 进程入口（mimalloc 分配器）与错误类型转换
+  'src-tauri/src/main.rs',
+  'src-tauri/src/error.rs',
+  // 待迁入 platform/ 的 Tauri 壳层与硬件后端历史存量
+  'src-tauri/src/tray.rs',
+  'src-tauri/src/update.rs',
+  'src-tauri/src/webview_env.rs',
+  'src-tauri/src/wm.rs',
+  'src-tauri/src/island/controls.rs',
+  'src-tauri/src/island/live.rs',
+  'src-tauri/src/island/mixer.rs',
+  'src-tauri/src/island/osd_suppress.rs',
+  'src-tauri/src/screen_record/pulse_sensors.rs',
+]);
+
+function walkRustFiles(dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walkRustFiles(full, out);
+    else if (entry.name.endsWith('.rs')) out.push(full);
   }
-  // 2. 检查新增未跟踪的 platform/ 之外 .rs 文件
-  const { untracked } = getChangedFiles();
-  for (const f of untracked) {
-    if (f.startsWith('src-tauri/src/') && !f.startsWith('src-tauri/src/platform/') && f.endsWith('.rs')) {
-      const text = readFileSync(join(repoRoot, f), 'utf8');
-      for (const [idx, line] of text.split(/\r?\n/).entries()) {
-        if (/(#\[cfg\(windows\)\]|use\s+windows::)/.test(line)) {
-          violations.push(`${f}:${idx + 1}: ${line.trim()}`);
+  return out;
+}
+
+function checkPlatformBoundary() {
+  const rsRoot = join(tauriDir, 'src');
+  const violations = [];
+  const allowlistHits = new Set();
+  const pattern = /(#\[cfg\([^)]*windows|\buse\s+windows::)/;
+
+  for (const full of walkRustFiles(rsRoot)) {
+    const rel = full.slice(repoRoot.length + 1).replace(/\\/g, '/');
+    if (rel.startsWith('src-tauri/src/platform/')) continue;
+    const text = readFileSync(full, 'utf8');
+    const lines = text.split(/\r?\n/);
+    let matched = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (pattern.test(lines[i])) {
+        matched = true;
+        if (!LEGACY_PLATFORM_ALLOWLIST.has(rel)) {
+          violations.push(`${rel}:${i + 1}: ${lines[i].trim()}`);
         }
       }
     }
+    if (matched && LEGACY_PLATFORM_ALLOWLIST.has(rel)) {
+      allowlistHits.add(rel);
+    }
   }
+
   if (violations.length > 0) {
-    console.error('跨平台边界违规（platform/ 外禁止新增 #[cfg(windows)] 或 use windows::）：');
+    console.error('跨平台边界违规（platform/ 外禁止出现 #[cfg(*windows*)] 或 use windows::）：');
     for (const v of violations) console.error(`  - ${v}`);
     return false;
   }
-  console.log('跨平台边界 OK：platform/ 外零新增平台耦合');
+  const stale = [...LEGACY_PLATFORM_ALLOWLIST].filter((f) => !allowlistHits.has(f));
+  if (stale.length > 0) {
+    console.log(`跨平台白名单可缩减（以下文件已无平台耦合）：${stale.join(', ')}`);
+  }
+  console.log(`跨平台边界 OK：全仓扫描通过（历史待迁白名单 ${allowlistHits.size} 个）`);
   return true;
 }
 

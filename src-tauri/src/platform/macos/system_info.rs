@@ -41,6 +41,24 @@ pub fn pictures_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Pictures"))
 }
 
+pub fn device_name() -> Option<String> {
+    std::process::Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|n| !n.is_empty())
+}
+
+pub fn reveal_in_file_manager(path: &std::path::Path) -> bool {
+    std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn()
+        .is_ok()
+}
+
 /// 改名前的旧登录项。Mac 版是改名之后才有的，没有旧的要清。
 pub fn remove_autostart_entry(_name: &str) -> bool {
     false

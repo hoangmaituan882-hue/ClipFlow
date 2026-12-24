@@ -29,14 +29,10 @@ pub async fn plugins_download_install(app: AppHandle, id: String) -> AppResult<P
 #[tauri::command]
 pub async fn plugins_pick_exe(app: AppHandle) -> AppResult<Option<String>> {
     blocking(move || {
-        #[cfg(target_os = "windows")]
-        let dialog = app
-            .dialog()
-            .file()
-            .set_title("选择插件可执行文件")
-            .add_filter("可执行文件", &["exe"]);
-        #[cfg(not(target_os = "windows"))]
-        let dialog = app.dialog().file().set_title("选择插件可执行文件");
+        let mut dialog = app.dialog().file().set_title("选择插件可执行文件");
+        if let Some(exts) = crate::platform::executable_file_extensions() {
+            dialog = dialog.add_filter("可执行文件", exts);
+        }
         let picked = dialog.blocking_pick_file();
         Ok(picked
             .and_then(|p| p.into_path().ok())
