@@ -335,7 +335,10 @@ export function SettingsPage({
           className="settings-side__search"
           value={query}
           placeholder={t('settings.search.placeholder')}
-          onChange={setQuery}
+          onChange={(v) => {
+            if (v) pendingAnchorRef.current = null;
+            setQuery(v);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Escape' && query) {
               e.stopPropagation();

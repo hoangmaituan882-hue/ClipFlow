@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { notes } from '@/lib/ipc';
+import { notes } from '@/lib/ipc/workspace';
 import type { NoteCollectorState } from '@/lib/types';
 
 export function IslandCollectorBanner({

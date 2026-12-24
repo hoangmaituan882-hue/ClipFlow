@@ -67,8 +67,7 @@ import { get, glassAt, initialOverlay, set, useOverlay, type CaptureStructured, 
 // 确保快捷键触发截图遮罩冷启动零额外负担。
 const LazyTablesInPlace = lazy(() => import('./InPlaceResult').then((m) => ({ default: m.TablesInPlace })));
 const LazyFormulasInPlace = lazy(() => import('./InPlaceResult').then((m) => ({ default: m.FormulasInPlace })));
-const LazyRecordPrepOverlay = lazy(() => import('./RecordOverlay').then((m) => ({ default: m.RecordPrepOverlay })));
-const LazyRecordLiveOverlay = lazy(() => import('./RecordOverlay').then((m) => ({ default: m.RecordLiveOverlay })));
+const LazyRecordOverlay = lazy(() => import('./RecordOverlay'));
 const LazyLongshotUI = lazy(() => import('./LongshotUI').then((m) => ({ default: m.LongshotUI })));
 const LazyCodeBadges = lazy(() => import('./CodeResults').then((m) => ({ default: m.CodeBadges })));
 const LazyCodeResults = lazy(() => import('./CodeResults').then((m) => ({ default: m.CodeResults })));
@@ -596,7 +595,9 @@ function startRecording() {
   const settings = useSettingsStore.getState().settings;
   // 播放时间用的字形先给 Rust（它画进动图时用；此时 RecordOverlay 已加载，模块缓存立即命中）
   if (settings?.record.progress === 'time') {
-    void import('./RecordUI').then((m) => m.sendGlyphs());
+    void import('./RecordUI')
+      .then((m) => m.sendGlyphs())
+      .catch(() => undefined);
   }
   const go = () => {
     window.clearInterval(countdownTimer);
@@ -2325,7 +2326,8 @@ export default function CaptureView() {
           </div>
           {recordPrep ? (
             <Suspense fallback={null}>
-              <LazyRecordPrepOverlay
+              <LazyRecordOverlay
+                mode="prep"
                 selection={selection}
                 s={s}
                 viewport={viewport}
@@ -2368,7 +2370,7 @@ export default function CaptureView() {
       )}
       {phase === 'gif' && selection && (
         <Suspense fallback={null}>
-          <LazyRecordLiveOverlay selection={selection} s={s} viewport={viewport} engine={engine} />
+          <LazyRecordOverlay mode="live" selection={selection} s={s} viewport={viewport} engine={engine} />
         </Suspense>
       )}
       <MagnifierLayer viewport={viewport} />

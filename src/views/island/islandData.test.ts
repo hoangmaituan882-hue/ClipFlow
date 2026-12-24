@@ -13,6 +13,7 @@ import {
   clampPanelSize,
   compactCount,
   computeAdaptiveScale,
+  countPendingNoteTodos,
   equalizerHeights,
   evalQuickMath,
   eventCountdown,
@@ -178,6 +179,44 @@ describe('islandData', () => {
     const toggled = toggleNoteTodoLine(note.body, 1);
     expect(toggled).toContain('- [x] Write specs @14:30');
     expect(toggleNoteTodoLine(toggled, 1)).toContain('- [ ] Write specs @14:30');
+    expect(countPendingNoteTodos([note])).toBe(2);
+  });
+
+  it('countPendingNoteTodos matches extractNoteTodos pending count across non-active, blank, and >12 items', () => {
+    const baseNote = (id: string, status: NoteItem['status'], body: string): NoteItem => ({
+      revision: 1,
+      id,
+      title: id,
+      body,
+      color: 'butter',
+      font: 'system',
+      status,
+      sortOrder: 0,
+      pinned: false,
+      createdAt: 0,
+      updatedAt: 0,
+      archivedAt: null,
+    });
+    const archived = baseNote('arch', 'archived', '- [ ] Ignored archived\n- [ ] Also ignored');
+    const mixed = baseNote(
+      'mix',
+      'active',
+      '- [x] Done 1\r\n- [X] Done 2\n- [✓] Done 3\n- [ ]   \n- [ ] Real 1\n[ ] Real 2\n* [ ] Real 3',
+    );
+    expect(countPendingNoteTodos([archived, mixed])).toBe(
+      extractNoteTodos([archived, mixed]).filter((i) => !i.done).length,
+    );
+    expect(countPendingNoteTodos([archived, mixed])).toBe(3);
+
+    const manyPending = baseNote(
+      'many',
+      'active',
+      Array.from({ length: 15 }, (_, i) => `- [ ] Task ${i + 1}`).join('\n'),
+    );
+    expect(countPendingNoteTodos([manyPending])).toBe(12);
+    expect(countPendingNoteTodos([manyPending])).toBe(
+      extractNoteTodos([manyPending]).filter((i) => !i.done).length,
+    );
   });
 
   it('evaluates safe offline quick-math, bases, functions, and unit conversions without eval', () => {

@@ -168,7 +168,9 @@ const LazyIslandCollectorBanner = lazy(() =>
 );
 
 function triggerReminderChime() {
-  void import('@/views/notes/noteSound').then((m) => m.playNoteReminderChime());
+  void import('@/views/notes/noteSound')
+    .then((m) => m.playNoteReminderChime())
+    .catch(() => undefined);
 }
 
 const TodoCalendarPanel = lazy(() =>
