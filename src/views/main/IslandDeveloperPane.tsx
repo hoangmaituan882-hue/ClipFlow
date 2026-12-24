@@ -50,28 +50,7 @@ import {
 } from '@/views/island/IslandWidgets';
 import { WeatherGlyph } from '@/views/island/WeatherGlyph';
 
-const DEV_TAB_STORAGE_KEY = 'clipflow:island-studio-dev-tab';
-
-export function requestIslandDeveloperTab() {
-  try {
-    window.sessionStorage.setItem(DEV_TAB_STORAGE_KEY, '1');
-  } catch {
-    // ignore storage errors
-  }
-  window.dispatchEvent(new CustomEvent('clipflow:island-studio-developer'));
-}
-
-export function consumeIslandDeveloperTab(): boolean {
-  try {
-    if (window.sessionStorage.getItem(DEV_TAB_STORAGE_KEY) === '1') {
-      window.sessionStorage.removeItem(DEV_TAB_STORAGE_KEY);
-      return true;
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return false;
-}
+export { consumeIslandDeveloperTab, requestIslandDeveloperTab } from './islandDevFlag';
 
 type DevAction = EventMap['island-dev-action'];
 type GalleryViewMode = 'both' | 'collapsed' | 'peek';
