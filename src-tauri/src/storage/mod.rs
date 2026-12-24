@@ -788,5 +788,34 @@ mod tests {
                 42
             )
         );
+
+        let app_row: (i64, String, String) = db
+            .with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT app_id, exe_key, display_name FROM v_companion_apps_v1 WHERE app_id = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(app_row, (1, "code.exe".to_string(), "VS Code".to_string()));
+
+        let plan: Vec<String> = db
+            .with_read(|c| {
+                let mut stmt = c.prepare(
+                    "EXPLAIN QUERY PLAN
+                     SELECT session_id FROM v_companion_screen_sessions_v1
+                     WHERE start_ms >= 0 AND start_ms < 120000",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .unwrap();
+        assert!(
+            plan.iter().any(|p| p.contains("idx_sr_sessions_time")),
+            "expected companion view query to push down onto idx_sr_sessions_time, got: {plan:?}"
+        );
     }
 }

@@ -18,13 +18,22 @@ pub enum SubsystemPhase {
     Background,
 }
 
-#[derive(Clone, Copy)]
-pub struct SubsystemSpec {
+pub struct LifecycleEntry<C> {
     pub name: &'static str,
     pub phase: SubsystemPhase,
-    pub start: fn(&AppHandle),
-    pub stop: Option<fn(&AppHandle)>,
+    pub start: fn(&C),
+    pub stop: Option<fn(&C)>,
 }
+
+impl<C> Clone for LifecycleEntry<C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C> Copy for LifecycleEntry<C> {}
+
+pub type SubsystemSpec = LifecycleEntry<AppHandle>;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,28 +44,46 @@ pub struct SubsystemRecord {
     pub active: bool,
 }
 
-/// 挂在 `AppState` 上的子系统注册表，保证启动可观测、停机严格逆序且幂等。
-#[derive(Default)]
-pub struct SubsystemRegistry {
+/// 挂在 `AppState` 上的子系统注册表，保证启动可观测、半启动可回收、停机严格逆序且幂等。
+pub struct LifecycleRegistry<C> {
     started: AtomicBool,
     stopped: AtomicBool,
-    specs: Mutex<Vec<SubsystemSpec>>,
+    specs: Mutex<Vec<LifecycleEntry<C>>>,
     records: Mutex<Vec<SubsystemRecord>>,
 }
 
-impl SubsystemRegistry {
-    /// 按声明顺序依次启动全部子系统（仅执行一次），记录耗时并对慢启动发出告警。
-    pub fn start_all(&self, app: &AppHandle, specs: &[SubsystemSpec]) {
+impl<C> Default for LifecycleRegistry<C> {
+    fn default() -> Self {
+        Self {
+            started: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            specs: Mutex::new(Vec::new()),
+            records: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+pub type SubsystemRegistry = LifecycleRegistry<AppHandle>;
+
+impl<C> LifecycleRegistry<C> {
+    /// 按声明顺序依次启动全部子系统（仅执行一次）；每启完一项立即登记，若中途收到停机信号则提前中止。
+    pub fn start_all(&self, ctx: &C, specs: &[LifecycleEntry<C>]) {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
         }
-        let mut started_specs = Vec::with_capacity(specs.len());
-        let mut records = Vec::with_capacity(specs.len());
         let total_t0 = Instant::now();
+        let mut started_count = 0usize;
 
         for &spec in specs {
+            if self.stopped.load(Ordering::SeqCst) {
+                tracing::info!(
+                    subsystem = spec.name,
+                    "检测到停机信号，中止后续子系统启动"
+                );
+                break;
+            }
             let t0 = Instant::now();
-            (spec.start)(app);
+            (spec.start)(ctx);
             let elapsed_ms = t0.elapsed().as_millis() as u64;
             if elapsed_ms >= 200 {
                 tracing::warn!(
@@ -67,26 +94,25 @@ impl SubsystemRegistry {
             } else {
                 tracing::debug!(subsystem = spec.name, elapsed_ms, "子系统已启动");
             }
-            started_specs.push(spec);
-            records.push(SubsystemRecord {
+            self.specs.lock().push(spec);
+            self.records.lock().push(SubsystemRecord {
                 name: spec.name,
                 phase: spec.phase,
                 start_ms: elapsed_ms,
                 active: true,
             });
+            started_count += 1;
         }
 
-        *self.specs.lock() = started_specs;
-        *self.records.lock() = records;
         tracing::info!(
-            count = specs.len(),
+            count = started_count,
             total_ms = total_t0.elapsed().as_millis() as u64,
             "后台子系统注册表启动完成"
         );
     }
 
-    /// 严格按启动的逆序停止全部注册了 `stop` 钩子的子系统（幂等）。
-    pub fn stop_all(&self, app: &AppHandle) {
+    /// 严格按启动的逆序停止全部已登记且带 `stop` 钩子的子系统（幂等）。
+    pub fn stop_all(&self, ctx: &C) {
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -94,7 +120,7 @@ impl SubsystemRegistry {
         for spec in specs.iter().rev() {
             if let Some(stop_fn) = spec.stop {
                 let t0 = Instant::now();
-                stop_fn(app);
+                stop_fn(ctx);
                 tracing::debug!(
                     subsystem = spec.name,
                     elapsed_ms = t0.elapsed().as_millis() as u64,
@@ -118,42 +144,89 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stop_runs_in_reverse_order_and_is_idempotent() {
-        let log: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-        // 直接测试生命周期状态机核心逆序与幂等属性（不依赖真实 AppHandle）
-        let started = AtomicBool::new(false);
-        let stopped = AtomicBool::new(false);
-        let names = ["core", "clipboard", "screen_record", "plugins"];
+    fn registry_starts_in_order_stops_in_reverse_and_is_idempotent() {
+        type Log = Mutex<Vec<&'static str>>;
+        let log: Log = Mutex::new(Vec::new());
+        let reg: LifecycleRegistry<Log> = LifecycleRegistry::default();
+        let specs: [LifecycleEntry<Log>; 3] = [
+            LifecycleEntry {
+                name: "core",
+                phase: SubsystemPhase::CoreUi,
+                start: |l: &Log| l.lock().push("start:core"),
+                stop: Some(|l: &Log| l.lock().push("stop:core")),
+            },
+            LifecycleEntry {
+                name: "clipboard",
+                phase: SubsystemPhase::Feature,
+                start: |l: &Log| l.lock().push("start:clipboard"),
+                stop: None,
+            },
+            LifecycleEntry {
+                name: "plugins",
+                phase: SubsystemPhase::Feature,
+                start: |l: &Log| l.lock().push("start:plugins"),
+                stop: Some(|l: &Log| l.lock().push("stop:plugins")),
+            },
+        ];
 
-        assert!(!started.swap(true, Ordering::SeqCst));
-        for n in names {
-            log.lock().push(n);
-        }
-        assert!(started.swap(true, Ordering::SeqCst));
+        reg.start_all(&log, &specs);
+        reg.start_all(&log, &specs); // 幂等
+        assert_eq!(reg.snapshot().len(), 3);
+        assert!(reg.snapshot().iter().all(|r| r.active));
 
-        let run_stop = || {
-            if stopped.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            for &n in names.iter().rev() {
-                log.lock().push(n);
-            }
-        };
-        run_stop();
-        run_stop();
-
+        reg.stop_all(&log);
+        reg.stop_all(&log); // 幂等
+        assert!(reg.snapshot().iter().all(|r| !r.active));
         assert_eq!(
             *log.lock(),
             vec![
-                "core",
-                "clipboard",
-                "screen_record",
-                "plugins",
-                "plugins",
-                "screen_record",
-                "clipboard",
-                "core",
+                "start:core",
+                "start:clipboard",
+                "start:plugins",
+                "stop:plugins",
+                "stop:core",
             ]
+        );
+    }
+
+    #[test]
+    fn registry_aborts_remaining_starts_when_stopped_midway() {
+        struct Ctx {
+            reg: LifecycleRegistry<Ctx>,
+            log: Mutex<Vec<&'static str>>,
+        }
+        let ctx = Ctx {
+            reg: LifecycleRegistry::default(),
+            log: Mutex::new(Vec::new()),
+        };
+        let specs = [
+            LifecycleEntry {
+                name: "first",
+                phase: SubsystemPhase::CoreUi,
+                start: |c: &Ctx| c.log.lock().push("start:first"),
+                stop: Some(|c: &Ctx| c.log.lock().push("stop:first")),
+            },
+            LifecycleEntry {
+                name: "trigger_stop",
+                phase: SubsystemPhase::Feature,
+                start: |c: &Ctx| {
+                    c.log.lock().push("start:trigger_stop");
+                    c.reg.stop_all(c);
+                },
+                stop: Some(|c: &Ctx| c.log.lock().push("stop:trigger_stop")),
+            },
+            LifecycleEntry {
+                name: "never_started",
+                phase: SubsystemPhase::Background,
+                start: |c: &Ctx| c.log.lock().push("start:never_started"),
+                stop: Some(|c: &Ctx| c.log.lock().push("stop:never_started")),
+            },
+        ];
+
+        ctx.reg.start_all(&ctx, &specs);
+        assert_eq!(
+            *ctx.log.lock(),
+            vec!["start:first", "start:trigger_stop", "stop:first"]
         );
     }
 }

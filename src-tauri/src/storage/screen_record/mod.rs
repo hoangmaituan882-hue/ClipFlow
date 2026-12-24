@@ -46,8 +46,8 @@ use frames_search::list_frames_in_range_inner;
 use sessions::{carve_away_sessions_in_range, row_to_app, SavepointGuard};
 
 pub const BRIEF_GLANCE_MS: i64 = 45_000;
-pub(super) const MERGE_GAP_MS: i64 = 2_500;
-pub(super) const COMPANION_MERGE_GAP_MS: i64 = 16_000;
+const MERGE_GAP_MS: i64 = 2_500;
+const COMPANION_MERGE_GAP_MS: i64 = 16_000;
 
 /// 将任意 `[start_ms, end_ms]` 按本地午夜 `00:00:00.000` 切分为若干不跨日的片段（无 26h 上限，供周/月跨日并集聚合读取使用，B7）。
 pub(crate) fn split_across_local_midnights_unbounded(start_ms: i64, end_ms: i64) -> Vec<(i64, i64)> {

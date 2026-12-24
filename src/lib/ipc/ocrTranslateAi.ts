@@ -58,7 +58,7 @@ export const translate = {
   popupPreview: (show: boolean) => call<void>('translate_popup_preview', { show }),
 };
 
-// ───────────────────────── 系统 ─────────────────────────
+// ───────────────────────── AI ─────────────────────────
 
 export const ai = {
   /** 用户自己加进对话的图片（PNG / JPEG 的 data URL）放进内存图库，返回图库 id */

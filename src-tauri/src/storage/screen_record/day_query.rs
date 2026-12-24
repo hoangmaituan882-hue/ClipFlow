@@ -19,7 +19,7 @@ pub(crate) fn load_sessions_in_range(
     load_sessions_in_range_inner(conn, start_ms, end_ms, false)
 }
 
-pub(super) fn load_sessions_in_range_inner(
+fn load_sessions_in_range_inner(
     conn: &Connection,
     start_ms: i64,
     end_ms: i64,
@@ -133,7 +133,7 @@ pub(super) fn add_to_totals(totals: &mut StageTotals, stage: &str, dur_ms: i64) 
     }
 }
 
-pub(super) fn stage_priority_idx(stage: &str) -> usize {
+fn stage_priority_idx(stage: &str) -> usize {
     match stage {
         "flow" => 0,
         "create" => 1,
@@ -144,7 +144,7 @@ pub(super) fn stage_priority_idx(stage: &str) -> usize {
     }
 }
 
-pub(super) fn idx_to_stage_str(idx: usize) -> &'static str {
+fn idx_to_stage_str(idx: usize) -> &'static str {
     match idx {
         0 => "flow",
         1 => "create",
@@ -570,7 +570,7 @@ pub(super) fn load_companions_in_range(
     Ok(out)
 }
 
-pub(super) fn note_color_hex(color: &str) -> String {
+fn note_color_hex(color: &str) -> String {
     match color.trim().to_ascii_lowercase().as_str() {
         "coral" => "#e86850".into(),
         "green" => "#27995c".into(),

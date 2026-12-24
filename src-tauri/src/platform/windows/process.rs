@@ -68,17 +68,6 @@ pub fn tie_to_current_process(child: &Child) {
     }
 }
 
-fn strip_verbatim_str(p: &Path) -> String {
-    let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        s.into_owned()
-    }
-}
-
 pub fn is_process_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -99,7 +88,7 @@ pub fn is_process_alive(pid: u32) -> bool {
 pub fn find_process_by_exe(target_exe: &Path) -> Option<u32> {
     let target = std::fs::canonicalize(target_exe)
         .ok()
-        .map(|p| strip_verbatim_str(&p))
+        .map(|p| super::super::strip_verbatim_path(&p))
         .unwrap_or_else(|| target_exe.to_string_lossy().into_owned());
 
     let mut pids = vec![0u32; 1024];

@@ -81,7 +81,7 @@ pub fn overlap_with_auto_ms(conn: &Connection, start_ms: i64, end_ms: i64) -> Ap
     Ok(((end_ms - start_ms) - free_ms).max(0))
 }
 
-pub(super) fn clean_manual_tag(tag: Option<&str>) -> Option<String> {
+fn clean_manual_tag(tag: Option<&str>) -> Option<String> {
     tag.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(32).collect())
