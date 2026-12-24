@@ -21,7 +21,7 @@ import { isReducedMotion, playEntranceAnimation, useMotionStore } from '@/lib/mo
 import { isMac, modKey, shotUrl, windowLabel } from '@/lib/platform';
 import type { CaptureTables, LaidCell, PinInfo, PinText, PopItem } from '@/lib/types';
 import type { PlacedFormula } from '@/views/capture/store';
-import { Spinner } from '@/ui/controls';
+import { Spinner } from '@/ui/controls/spinner';
 import { notify } from '@/ui/host';
 import '@/views/capture/capture.css';
 import { splitFormula } from '@/views/ocr/formulaParse';

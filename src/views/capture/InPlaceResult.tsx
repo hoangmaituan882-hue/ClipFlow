@@ -17,12 +17,14 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useElementSize } from '@/lib/hooks';
-import { capture, ocr, system } from '@/lib/ipc';
+import { capture } from '@/lib/ipc/capture';
+import { ocr } from '@/lib/ipc/ocrTranslateAi';
+import { system } from '@/lib/ipc/system';
 import { shotUrl } from '@/lib/platform';
 import { useSettings } from '@/lib/settings';
 import type { CaptureTable, CaptureTables, LaidCell, RegionRect } from '@/lib/types';
 import { Spinner } from '@/ui/controls/spinner';
-import { notify, Tooltip } from '@/ui/overlays';
+import { notify, Tooltip } from '@/ui/host';
 import { parseTable, splitFormula } from '@/views/ocr/StructuredResult';
 import { tableGrid, toExcelText, toHtmlTable, toMarkdown, type Cell } from '@/views/ocr/structured';
 

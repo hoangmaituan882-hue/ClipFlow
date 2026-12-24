@@ -37,10 +37,11 @@ import { useTranslation } from 'react-i18next';
 import i18n from '@/i18n';
 import { useEvent } from '@/lib/events';
 import { useElementSize } from '@/lib/hooks';
-import { gif, record, system } from '@/lib/ipc';
+import { gif, record } from '@/lib/ipc/capture';
+import { system } from '@/lib/ipc/system';
 import { useSettings, useSettingsStore } from '@/lib/settings';
 import type { RecordFormat, RecordSettings, Settings } from '@/lib/types';
-import { Select, Slider, Switch } from '@/ui/controls';
+import { Select, Slider, Switch } from '@/ui/controls/radix';
 import { notify, Tooltip } from '@/ui/host';
 
 import type { AnnotationEngine } from '@/views/annotate/engine';

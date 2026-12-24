@@ -867,10 +867,10 @@ fn install_downloaded_artifact(
     };
     write_manifest(&target_dir, &manifest)?;
 
-    let mut next = state(app).settings();
-    let pref = next.plugins.items.entry(entry.id.to_string()).or_default();
-    pref.linked_path = None;
-    state(app).update_settings(app, next)?;
+    crate::settings::update_settings_with(app, |next| {
+        let pref = next.plugins.items.entry(entry.id.to_string()).or_default();
+        pref.linked_path = None;
+    })?;
 
     list(app)
         .into_iter()
@@ -1081,10 +1081,10 @@ pub fn import_local(app: &AppHandle, id: &str, source_path: &str) -> AppResult<P
     };
     write_manifest(&target_dir, &manifest)?;
 
-    let mut next = state(app).settings();
-    let pref = next.plugins.items.entry(entry.id.to_string()).or_default();
-    pref.linked_path = None;
-    state(app).update_settings(app, next)?;
+    crate::settings::update_settings_with(app, |next| {
+        let pref = next.plugins.items.entry(entry.id.to_string()).or_default();
+        pref.linked_path = None;
+    })?;
 
     let _ = app.emit(events::PLUGINS_CHANGED, ());
     tracing::info!(plugin = entry.id, target = %target_exe.display(), "已导入伴侣插件");
@@ -1101,10 +1101,11 @@ pub fn link_local(app: &AppHandle, id: &str, exe_path: &str) -> AppResult<Plugin
     let canonical = std::fs::canonicalize(&resolved).unwrap_or(resolved);
     let cleaned = platform::strip_verbatim_path(&canonical);
 
-    let mut next = state(app).settings();
-    let pref = next.plugins.items.entry(entry.id.to_string()).or_default();
-    pref.linked_path = Some(cleaned.clone());
-    state(app).update_settings(app, next)?;
+    let cleaned_for_save = cleaned.clone();
+    crate::settings::update_settings_with(app, |next| {
+        let pref = next.plugins.items.entry(entry.id.to_string()).or_default();
+        pref.linked_path = Some(cleaned_for_save);
+    })?;
 
     let _ = app.emit(events::PLUGINS_CHANGED, ());
     tracing::info!(plugin = entry.id, path = %cleaned, "已关联本机伴侣插件");
@@ -1208,12 +1209,12 @@ pub fn uninstall(app: &AppHandle, id: &str, keep_data: bool) -> AppResult<Plugin
         }
     }
 
-    let mut next = state(app).settings();
-    if let Some(p) = next.plugins.items.get_mut(entry.id) {
-        p.linked_path = None;
-        p.auto_start = false;
-    }
-    state(app).update_settings(app, next)?;
+    crate::settings::update_settings_with(app, |next| {
+        if let Some(p) = next.plugins.items.get_mut(entry.id) {
+            p.linked_path = None;
+            p.auto_start = false;
+        }
+    })?;
     let _ = app.emit(events::PLUGINS_CHANGED, ());
     tracing::info!(plugin = entry.id, install_mode, keep_data, "已卸载/解除关联伴侣插件");
 

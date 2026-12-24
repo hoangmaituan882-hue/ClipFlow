@@ -94,6 +94,9 @@ pub(crate) fn record_call(tool: &str, ok: bool, elapsed_ms: u64, error: Option<S
 
 /// 按设置开 / 关。启动时和改了 MCP 设置时调用。
 pub fn reconfigure(app: &AppHandle) {
+    if SHUTTING_DOWN.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     let s = state(app).settings.read().mcp.clone();
     let port = effective_port(s.port);
     // 先拿令牌：第一次要生成，生成时会锁 RUNNING，不能在下面锁住之后再拿
@@ -127,8 +130,8 @@ pub fn reconfigure(app: &AppHandle) {
 
 /// 应用退出时停止本地 MCP HTTP 服务并清理 `mcp.json` 发现文件。
 pub fn shutdown(app: &AppHandle) {
-    let mut running = RUNNING.lock();
     SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Release);
+    let mut running = RUNNING.lock();
     *running = None;
     let _ = std::fs::remove_file(state(app).paths.mcp_file());
 }

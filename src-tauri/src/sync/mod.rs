@@ -265,9 +265,9 @@ pub fn reconfigure(app: &AppHandle) {
 pub fn shutdown(app: &AppHandle) {
     let st = state(app);
     let svc = &st.sync;
-    let _guard = svc.reconfiguring.lock();
     svc.shutting_down
         .store(true, std::sync::atomic::Ordering::Release);
+    let _guard = svc.reconfiguring.lock();
     if let Some(task) = svc.join_task.lock().take() {
         task.abort();
     }
@@ -1097,6 +1097,15 @@ pub fn join(app: &AppHandle, code: String, address: Option<String>) -> AppResult
             ..Default::default()
         }
     });
+    let st = state(app);
+    let mut join_slot = st.sync.join_task.lock();
+    if st
+        .sync
+        .shutting_down
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Ok(());
+    }
     let task_app = app.clone();
     let handle = tauri::async_runtime::spawn(async move {
         let app = task_app;
@@ -1113,7 +1122,7 @@ pub fn join(app: &AppHandle, code: String, address: Option<String>) -> AppResult
             }
         });
     });
-    *state(app).sync.join_task.lock() = Some(handle);
+    *join_slot = Some(handle);
     Ok(())
 }
 

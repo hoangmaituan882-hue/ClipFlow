@@ -10,7 +10,7 @@
 //   node scripts/verify.mjs l3 --suite live    # 联网翻译/邮箱联机测试
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -153,38 +153,116 @@ function walkRustFiles(dir, out = []) {
   return out;
 }
 
+function stripRustComments(src) {
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === '"' && src[i - 1] !== "'") {
+      out += ch;
+      i += 1;
+      while (i < src.length) {
+        out += src[i];
+        if (src[i] === '\\' && i + 1 < src.length) {
+          out += src[i + 1];
+          i += 2;
+          continue;
+        }
+        i += 1;
+        if (src[i - 1] === '"') break;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < src.length && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < src.length && depth > 0) {
+        if (src[i] === '/' && src[i + 1] === '*') {
+          depth += 1;
+          i += 2;
+        } else if (src[i] === '*' && src[i + 1] === '/') {
+          depth -= 1;
+          i += 2;
+        } else {
+          if (src[i] === '\n') out += '\n';
+          i += 1;
+        }
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 function checkPlatformBoundary() {
   const rsRoot = join(tauriDir, 'src');
   const winViolations = [];
   const macViolations = [];
   const winAllowlistHits = new Set();
   const macAllowlistHits = new Set();
-  const winPattern = /(#\[cfg(?:_attr)?\([^)]*windows|\b(?:use\s+)?windows(?:_core|_sys)?::)/;
-  const macPattern =
-    /(#\[cfg(?:_attr)?\([^)]*macos|\b(?:use\s+)?(?:objc2|cocoa|core_foundation|core_graphics)::)/;
+  const winCrateRe = /\b(?:use\s+)?(?:windows(?:_core|_sys|_numerics|_collections)?|webview2_com)::/;
+  const macCrateRe =
+    /\b(?:use\s+)?(?:objc2(?:_[a-z0-9_]+)?|block2|dispatch2|security_framework|cocoa|core_foundation|core_graphics)::/;
 
   for (const full of walkRustFiles(rsRoot)) {
     const rel = full.slice(repoRoot.length + 1).replace(/\\/g, '/');
     if (rel.startsWith('src-tauri/src/platform/')) continue;
-    const text = readFileSync(full, 'utf8');
-    const lines = text.split(/\r?\n/);
+    const raw = readFileSync(full, 'utf8');
+    const code = stripRustComments(raw);
+    const lines = code.split(/\r?\n/);
     let winMatched = false;
     let macMatched = false;
+
     for (let i = 0; i < lines.length; i += 1) {
-      const codeOnly = lines[i].replace(/\/\/.*$/, '');
-      if (winPattern.test(codeOnly)) {
+      if (winCrateRe.test(lines[i])) {
         winMatched = true;
         if (!LEGACY_PLATFORM_ALLOWLIST.has(rel)) {
           winViolations.push(`${rel}:${i + 1}: ${lines[i].trim()}`);
         }
       }
-      if (macPattern.test(codeOnly)) {
+      if (macCrateRe.test(lines[i])) {
         macMatched = true;
         if (!LEGACY_MACOS_ALLOWLIST.has(rel)) {
           macViolations.push(`${rel}:${i + 1}: ${lines[i].trim()}`);
         }
       }
     }
+
+    for (const m of code.matchAll(/#\[cfg(?:_attr)?\s*\(/g)) {
+      const start = m.index;
+      let i = start + m[0].length - 1;
+      let depth = 0;
+      while (i < code.length) {
+        if (code[i] === '(') depth += 1;
+        else if (code[i] === ')') {
+          depth -= 1;
+          if (depth === 0) break;
+        }
+        i += 1;
+      }
+      const attr = code.slice(start, i + 1);
+      const lineNo = code.slice(0, start).split('\n').length;
+      if (/\bwindows\b/.test(attr)) {
+        winMatched = true;
+        if (!LEGACY_PLATFORM_ALLOWLIST.has(rel)) {
+          winViolations.push(`${rel}:${lineNo}: ${attr.replace(/\s+/g, ' ').trim()}`);
+        }
+      }
+      if (/\bmacos\b/.test(attr)) {
+        macMatched = true;
+        if (!LEGACY_MACOS_ALLOWLIST.has(rel)) {
+          macViolations.push(`${rel}:${lineNo}: ${attr.replace(/\s+/g, ' ').trim()}`);
+        }
+      }
+    }
+
     if (winMatched && LEGACY_PLATFORM_ALLOWLIST.has(rel)) winAllowlistHits.add(rel);
     if (macMatched && LEGACY_MACOS_ALLOWLIST.has(rel)) macAllowlistHits.add(rel);
   }
@@ -194,7 +272,7 @@ function checkPlatformBoundary() {
     for (const v of winViolations) console.error(`  - ${v}`);
   }
   if (macViolations.length > 0) {
-    console.error('跨平台边界违规（platform/ 外禁止新增 #[cfg(*macos*)] 或 objc2/cocoa 调用）：');
+    console.error('跨平台边界违规（platform/ 外禁止新增 #[cfg(*macos*)] 或 objc2/macOS crate 调用）：');
     for (const v of macViolations) console.error(`  - ${v}`);
   }
   if (winViolations.length > 0 || macViolations.length > 0) return false;
@@ -219,7 +297,8 @@ function checkFileSizeGuardrail(includeBranchDiff = false) {
   const softWarnings = [];
   for (const f of all) {
     if (!/\.(rs|ts|tsx|css)$/.test(f) || f.startsWith('src/i18n/')) continue;
-    const lines = readFileSync(join(repoRoot, f), 'utf8').split(/\r?\n/).length;
+    const raw = readFileSync(join(repoRoot, f), 'utf8').replace(/\r?\n$/, '');
+    const lines = raw ? raw.split(/\r?\n/).length : 0;
     if (added.has(f)) {
       if (lines > 1000) hardErrors.push(`${f} (${lines} 行 > 新增上限 1000 行)`);
       else if (lines > 800) softWarnings.push(`${f} (${lines} 行，建议控制在 800 行内)`);
@@ -367,15 +446,23 @@ function checkBundleBudget() {
   const html = readFileSync(htmlPath, 'utf8');
   const errors = [];
   if (/lucide-icons-[^"']+\.js/.test(html)) {
-    errors.push('dist/index.html 禁止预加载 lucide-icons（会导致轻量浮窗冷启动多加载 >100KB 图标包）');
+    errors.push('dist/index.html 禁止预加载 lucide-icons（会导致轻量浮窗冷启动多加载 >100kB 图标包）');
   }
-  const idxMatch = html.match(/src="\/assets\/(index-[^"]+\.js)"/);
-  if (idxMatch) {
+  const idxMatch = html.match(/<script[^>]+type=["']module["'][^>]+src=["']\.?\/assets\/([^"']+\.js)["']/);
+  if (!idxMatch) {
+    errors.push('未能从 dist/index.html 解析入口 module script 路径（fail-closed）');
+  } else {
     const idxPath = join(repoRoot, 'dist/assets', idxMatch[1]);
-    if (existsSync(idxPath)) {
-      const kb = readFileSync(idxPath).length / 1024;
+    if (!existsSync(idxPath)) {
+      errors.push(`dist/index.html 引用的入口文件不存在：dist/assets/${idxMatch[1]}`);
+    } else {
+      const kb = statSync(idxPath).size / 1000;
       if (kb > 180) {
-        errors.push(`入口包 ${idxMatch[1]} 为 ${kb.toFixed(1)} KB（超出上限 180 KB，请检查是否误引 barrel 或合并懒加载块）`);
+        errors.push(`入口包 ${idxMatch[1]} 为 ${kb.toFixed(1)} kB（超出上限 180 kB，请检查是否误引 barrel 或合并懒加载块）`);
+      }
+      const idxCode = readFileSync(idxPath, 'utf8');
+      if (/from\s*["']\.\/lucide-icons-[^"']+\.js["']/.test(idxCode)) {
+        errors.push(`入口包 ${idxMatch[1]} 禁止静态导入 lucide-icons`);
       }
     }
   }
@@ -384,7 +471,7 @@ function checkBundleBudget() {
     for (const e of errors) console.error(`  - ${e}`);
     return false;
   }
-  console.log('前端产物体积预算 OK（入口无 lucide-icons 预加载且 index <= 180 KB）');
+  console.log('前端产物体积预算 OK（入口无 lucide-icons 预加载/静态依赖且 index <= 180 kB）');
   return true;
 }
 

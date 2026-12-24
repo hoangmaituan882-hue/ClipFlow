@@ -48,7 +48,7 @@ import { isReducedMotion, useMotionStore } from '@/lib/motion';
 import { shotUrl } from '@/lib/platform';
 import { useSettings } from '@/lib/settings';
 import type { EditorAction, EditorDoc } from '@/lib/types';
-import { Spinner } from '@/ui/controls';
+import { Spinner } from '@/ui/controls/spinner';
 import { notify, Tooltip } from '@/ui/host';
 import { AnnotationEngine, toolOf, type AnnotationHandle } from '@/views/annotate/engine';
 import { BRUSH_RANGE, defaultToolOptions, PEN_RANGE, watermarkOf, type Tool, type ToolOptions } from '@/views/annotate/model';
