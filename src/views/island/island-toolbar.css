@@ -405,20 +405,26 @@
   color: #ffffffa6;
 }
 
-.itb-panel .isl-cc__main {
+.itb-panel.is-controls .isl-cc__main {
   padding: 5px 13px 13px;
   gap: 9px;
 }
 
-.itb-panel .isl-cc__pill,
-.itb-panel .isl-cc__cbtn {
+.itb-panel.is-controls .isl-cc__pill,
+.itb-panel.is-controls .isl-cc__cbtn {
   border-radius: 14px;
   box-shadow: none;
   background: #ffffff10;
   font-size: 12px;
 }
 
-.itb-panel .isl-cc__pill[role=button] {
+.itb-panel.is-controls .isl-cc__pill:hover,
+.itb-panel.is-controls .isl-cc__cbtn:hover:not(:disabled) {
+  background: #ffffff1c;
+  box-shadow: none;
+}
+
+.itb-panel.is-controls .isl-cc__pill[role=button] {
   grid-row: 1;
   flex-direction: column;
   align-items: flex-start;
@@ -428,29 +434,29 @@
   border-radius: 18px;
 }
 
-.itb-panel .isl-cc__pill[role=button] .isl-cc__pinfo {
+.itb-panel.is-controls .isl-cc__pill[role=button] .isl-cc__pinfo {
   width: 100%;
 }
 
-.itb-panel .isl-cc__pill[role=button] strong {
+.itb-panel.is-controls .isl-cc__pill[role=button] strong {
   font-size: 14px;
 }
 
-.itb-panel .isl-cc__pill[role=button] .isl-cc__pinfo span {
+.itb-panel.is-controls .isl-cc__pill[role=button] .isl-cc__pinfo span {
   font-size: 12px;
 }
 
-.itb-panel .isl-cc__pill[role=button] .isl-cc__pico {
+.itb-panel.is-controls .isl-cc__pill[role=button] .isl-cc__pico {
   width: 32px;
   height: 32px;
 }
 
-.itb-panel .isl-cc__pill.is-active .isl-cc__pico {
+.itb-panel.is-controls .isl-cc__pill.is-active .isl-cc__pico {
   background: #141309;
   color: var(--accent);
 }
 
-.itb-panel .isl-cc__pmore {
+.itb-panel.is-controls .isl-cc__pmore {
   position: absolute;
   top: 10px;
   right: 9px;
@@ -458,44 +464,62 @@
   height: 32px;
 }
 
-.itb-panel .isl-cc__pill.is-active,
-.itb-panel .isl-cc__cbtn.is-active {
+.itb-panel.is-controls .isl-cc__pill.is-active,
+.itb-panel.is-controls .isl-cc__cbtn.is-active {
   background: var(--accent);
   color: #171403;
   box-shadow: none;
 }
 
-.itb-panel .isl-cc__cbtn.is-danger {
-  background: #ff5f4626;
+.itb-panel.is-controls .isl-cc__pill.is-active:hover,
+.itb-panel.is-controls .isl-cc__cbtn.is-active:hover,
+.itb-panel.is-controls .isl-cc__cbtn.is-active:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, #fff);
+  color: #171403;
+  box-shadow: none;
 }
 
-.itb-panel .isl-cc__circles {
+.itb-panel.is-controls .isl-cc__cbtn.is-danger {
+  background: #ff5f4626;
+  box-shadow: none;
+}
+
+.itb-panel.is-controls .isl-cc__cbtn.is-danger:hover,
+.itb-panel.is-controls .isl-cc__cbtn.is-danger:hover:not(:disabled) {
+  background: #ff5f463a;
+  color: #ff8a82;
+  box-shadow: none;
+}
+
+.itb-panel.is-controls .isl-cc__circles {
   order: 2;
   padding: 0;
   gap: 6px;
 }
 
-.itb-panel .isl-cc__cbtn {
+.itb-panel.is-controls .isl-cc__cbtn {
   flex: 1;
   height: 46px;
 }
 
-.itb-panel .isl-cc__sliders {
+.itb-panel.is-controls .isl-cc__sliders {
   gap: 8px;
   flex-direction: column-reverse;
 }
 
-.itb-panel .isl-cc__srow,
-.itb-panel .isl-cc__range {
+.itb-panel.is-controls .isl-cc__srow,
+.itb-panel.is-controls .isl-cc__range {
   height: 36px;
 }
 
-.itb-panel .isl-cc__slabel {
+.itb-panel.is-controls .isl-cc__slabel,
+:lang(zh) .itb-panel .isl-cc__slabel,
+:lang(ja) .itb-panel .isl-cc__slabel {
   min-width: 24px;
   justify-content: center;
 }
 
-.itb-panel .isl-cc__slabel span {
+.itb-panel.is-controls .isl-cc__slabel span {
   position: absolute;
   clip-path: inset(50%);
 }

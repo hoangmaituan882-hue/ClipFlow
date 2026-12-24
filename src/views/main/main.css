@@ -644,6 +644,10 @@ html[data-view='main'][data-glass='off'] #root {
 [data-reduced-motion='true'] .clip-detail__body {
   animation: cn-fade-in 120ms ease-out backwards;
 }
+[data-settled='1'] .shot,
+[data-settled='1'] .ocr-item {
+  animation: none;
+}
 .ocr-item:hover {
   box-shadow: var(--cn-shadow-md), 0 0 0 0.5px var(--cn-separator);
 }

@@ -145,34 +145,65 @@ export function LibraryPage() {
     overscan: 4,
   });
 
+  // 仅在真实截图 ID 列表发生增删变更时播放 FLIP（滚动、缩放与尾部翻页追加绝不触发）
+  const shotIds = useMemo(() => shots.map((s) => s.id), [shots]);
+  const shotIdsKey = useMemo(() => shotIds.join(','), [shotIds]);
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const prevScrollTopRef = useRef(0);
+  const prevIdsRef = useRef<number[]>([]);
+  const prevIdsKeyRef = useRef('');
+
+  // 首屏卡片完成入场或发生首次滚动后标记为 settled，避免虚拟滚动复用挂载时重播入场延迟
+  const [settled, setSettled] = useState(false);
+  const hasShots = shots.length > 0;
+  useEffect(() => {
+    if (settled || !hasShots) return;
+    const id = window.setTimeout(() => setSettled(true), 320);
+    const el = bodyRef.current;
+    const onScroll = () => setSettled(true);
+    el?.addEventListener('scroll', onScroll, { passive: true, once: true });
+    return () => {
+      window.clearTimeout(id);
+      el?.removeEventListener('scroll', onScroll);
+    };
+  }, [settled, hasShots]);
+
   useLayoutEffect(() => {
+    prevRectsRef.current = new Map();
     virt.measure();
   }, [virt, cols, cardHeight]);
 
   const vItems = virt.getVirtualItems();
   const lastVirtualIndex = vItems[vItems.length - 1]?.index ?? -1;
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = query;
   useEffect(() => {
-    if (rows.length > 0 && lastVirtualIndex >= rows.length - 5 && hasNextPage && !isFetchingNextPage) {
+    if (
+      rows.length > 0 &&
+      lastVirtualIndex >= rows.length - 5 &&
+      hasNextPage &&
+      !isFetchingNextPage &&
+      !isFetchNextPageError
+    ) {
       void fetchNextPage();
     }
-  }, [lastVirtualIndex, rows.length, hasNextPage, isFetchingNextPage, fetchNextPage]);
-
-  // 仅在真实截图 ID 列表发生增删变更时播放 FLIP（滚动与虚拟窗口移动绝不触发）
-  const shotIdsKey = useMemo(() => shots.map((s) => s.id).join(','), [shots]);
-  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
-  const prevScrollTopRef = useRef(0);
-  const prevIdsKeyRef = useRef('');
+  }, [lastVirtualIndex, rows.length, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
 
   useLayoutEffect(() => {
     prevRectsRef.current = new Map();
+    prevIdsRef.current = [];
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [filter, debounced]);
 
   useLayoutEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
+    const prevIds = prevIdsRef.current;
+    const isTailAppend =
+      prevIds.length > 0 &&
+      shotIds.length > prevIds.length &&
+      prevIds.every((id, i) => shotIds[i] === id);
     if (
+      !isTailAppend &&
       prevIdsKeyRef.current !== '' &&
       prevIdsKeyRef.current !== shotIdsKey &&
       prevRectsRef.current.size > 0 &&
@@ -184,10 +215,11 @@ export function LibraryPage() {
         easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
       });
     }
+    prevIdsRef.current = shotIds;
     prevIdsKeyRef.current = shotIdsKey;
     prevScrollTopRef.current = el.scrollTop;
     prevRectsRef.current = captureFlipRects(el);
-  }, [shotIdsKey]);
+  }, [shotIdsKey, shotIds]);
 
   const ctrlHeld = useKeyHeld('Control');
   const pickMode = ctrlHeld || picked.size > 0;
@@ -282,7 +314,7 @@ export function LibraryPage() {
         </div>
         <SearchField value={keyword} onChange={setKeyword} placeholder={t('library.search')} style={{ width: 220 }} />
       </div>
-      <div ref={bodyRef} className="page__body page__body--pickable" onClick={() => setSelected(null)}>
+      <div ref={bodyRef} className="page__body page__body--pickable" data-settled={settled ? '1' : undefined} onClick={() => setSelected(null)}>
         {query.isLoading ? (
           <div className="load-more">
             <Spinner size={20} />

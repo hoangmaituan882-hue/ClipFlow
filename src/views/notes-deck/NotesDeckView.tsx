@@ -979,6 +979,7 @@ export default function NotesDeckView() {
     !dragging &&
     !dockHover?.active &&
     !nudge &&
+    !pulseColor &&
     extendedIds.length === 0;
   const restingSignaledRef = useRef(false);
   useEffect(() => {

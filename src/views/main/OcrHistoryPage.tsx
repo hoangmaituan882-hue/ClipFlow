@@ -43,14 +43,35 @@ export function OcrHistoryPage() {
     overscan: 6,
   });
 
+  // 首屏卡片完成入场或发生首次滚动后标记为 settled，避免虚拟滚动复用挂载时重播入场延迟
+  const [settled, setSettled] = useState(false);
+  const hasItems = items.length > 0;
+  useEffect(() => {
+    if (settled || !hasItems) return;
+    const id = window.setTimeout(() => setSettled(true), 320);
+    const el = bodyRef.current;
+    const onScroll = () => setSettled(true);
+    el?.addEventListener('scroll', onScroll, { passive: true, once: true });
+    return () => {
+      window.clearTimeout(id);
+      el?.removeEventListener('scroll', onScroll);
+    };
+  }, [settled, hasItems]);
+
   const vItems = virt.getVirtualItems();
   const lastVirtualIndex = vItems[vItems.length - 1]?.index ?? -1;
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = query;
   useEffect(() => {
-    if (items.length > 0 && lastVirtualIndex >= items.length - 6 && hasNextPage && !isFetchingNextPage) {
+    if (
+      items.length > 0 &&
+      lastVirtualIndex >= items.length - 6 &&
+      hasNextPage &&
+      !isFetchingNextPage &&
+      !isFetchNextPageError
+    ) {
       void fetchNextPage();
     }
-  }, [lastVirtualIndex, items.length, hasNextPage, isFetchingNextPage, fetchNextPage]);
+  }, [lastVirtualIndex, items.length, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
 
   // 仅在记录 ID 列表发生真实增删变更时播放 FLIP（滚动与虚拟窗口移动不触发）
   const itemIdsKey = useMemo(() => items.map((r) => r.id).join(','), [items]);
@@ -152,7 +173,7 @@ export function OcrHistoryPage() {
         <span className="page__spacer" />
         <SearchField value={keyword} onChange={setKeyword} placeholder={t('ocrHistory.search')} style={{ width: 240 }} />
       </div>
-      <div ref={bodyRef} className="page__body page__body--pickable">
+      <div ref={bodyRef} className="page__body page__body--pickable" data-settled={settled ? '1' : undefined}>
         {query.isLoading ? (
           <div className="load-more">
             <Spinner size={20} />

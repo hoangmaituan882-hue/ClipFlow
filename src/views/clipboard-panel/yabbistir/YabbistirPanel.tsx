@@ -307,6 +307,10 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
   const [editorSelId, setEditorSelId] = useState<number | null>(null);
   const [stackIds, setStackIds] = useState<number[]>([]);
   const [stackDrag, setStackDrag] = useState<YabStackDrag | null>(null);
+  const stackDragRef = useRef<YabStackDrag | null>(null);
+  useLayoutEffect(() => {
+    stackDragRef.current = stackDrag;
+  }, [stackDrag]);
   const [typeBarOpen, setTypeBarOpen] = useState(false);
   const [activeTypeKind, setActiveTypeKind] = useState<YabItemKind | null>(null);
   const [nudge, setNudge] = useState<'left' | 'right' | null>(null);
@@ -1919,14 +1923,15 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
         hoverPreviewOpenRef.current = false;
         void clipboard.peekHide().catch(() => undefined);
       }
-      setColSelections((prev) => {
-        const cur = prev[activeCol.id] ?? 0;
-        const next = Math.min(Math.max(0, cur + delta), activeCol.rows.length - 1);
-        if (next === cur) return prev;
-        return { ...prev, [activeCol.id]: next };
-      });
+      const cur = selectedIndexOf(activeCol);
+      const next = Math.min(Math.max(0, cur + delta), activeCol.rows.length - 1);
+      if (next === cur) {
+        colListHandlesRef.current.get(activeCol.id)?.scrollToIndex(cur);
+        return;
+      }
+      setColSelections((prev) => (prev[activeCol.id] === next ? prev : { ...prev, [activeCol.id]: next }));
     },
-    [activeCol, spacePreview],
+    [activeCol, selectedIndexOf, spacePreview],
   );
 
   const moveColumn = useCallback(
@@ -2408,7 +2413,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
     (colIdx: number, colId: string, flatIdx: number, row: YabRow) => {
       pointerOnRowRef.current = true;
       window.clearTimeout(hoverLeaveTimerRef.current);
-      if ((!row.command && stackDrag !== null) || !acceptsHover()) return;
+      if ((!row.command && stackDragRef.current !== null) || !acceptsHover()) return;
       keyboardScrollRef.current = false;
       setFocusedCol(colIdx);
       setColSelections((p) => (p[colId] === flatIdx ? p : { ...p, [colId]: flatIdx }));
@@ -2421,7 +2426,7 @@ export function YabbistirPanel({ initialShow }: { initialShow: YabShowPayload })
         }, delay);
       }
     },
-    [stackDrag, acceptsHover, layer, spacePreview, showSidePreview],
+    [acceptsHover, layer, spacePreview, showSidePreview],
   );
 
   const handleRowMouseLeave = useCallback(() => {

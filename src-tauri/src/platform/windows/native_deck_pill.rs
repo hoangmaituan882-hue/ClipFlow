@@ -296,6 +296,7 @@ impl DeckPillState {
         self.surface.hide();
         (self.pulse, self.spec, self.layout) = (None, None, None);
         (self.logical_visible, self.capture_hidden) = (false, false);
+        let _ = pending_pulse_slot().lock().take();
         *HIT_SCREEN_RECT.lock() = ScreenRect::default();
         VISIBLE.store(false, Ordering::SeqCst);
         LAST_HOVER_MS.store(0, Ordering::SeqCst);
@@ -304,13 +305,17 @@ impl DeckPillState {
 
 /// 在 UI 线程显示或刷新原生边缘便签静息药丸；成功返回原生 HWND。
 pub fn show(spec: NativeDeckPillSpec, on_event: EventCallback) -> Option<u64> {
+    let mut guard = CheckoutGuard::enter()?;
     *event_cb_slot().lock() = Some(on_event);
     let _ = SHOW_GEN.fetch_add(1, Ordering::SeqCst);
     PENDING_HIDE_GEN.store(0, Ordering::SeqCst);
     let _ = pending_spec_slot().lock().take();
+    let _ = pending_pulse_slot().lock().take();
     LAST_HOVER_MS.store(0, Ordering::SeqCst);
 
-    let mut guard = CheckoutGuard::enter()?;
+    if SURFACE_HWND.load(Ordering::SeqCst) == 0 {
+        guard.state = None;
+    }
     if guard.state.is_none() {
         match DeckPillState::new() {
             Ok(st) => guard.state = Some(st),
@@ -356,7 +361,6 @@ pub fn hide() {
     if let Some(mut guard) = CheckoutGuard::enter() {
         if guard.run(DeckPillState::hide_inner).is_some() { return; }
         drop(guard);
-        VISIBLE.store(false, Ordering::SeqCst);
         let h = SURFACE_HWND.load(Ordering::SeqCst);
         if h != 0 {
             // SAFETY: 跨线程投递带代际号的隐藏消息，防误伤新显示。
@@ -364,7 +368,6 @@ pub fn hide() {
         }
         return;
     }
-    VISIBLE.store(false, Ordering::SeqCst);
     if show_gen != 0 { PENDING_HIDE_GEN.store(show_gen, Ordering::SeqCst); }
 }
 
@@ -476,8 +479,7 @@ unsafe extern "system" fn deck_pill_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM
             return LRESULT(0);
         }
         WM_APP_CAPTURE_HIDE => {
-            let hidden = wparam.0 != 0;
-            HIDDEN_FOR_CAPTURE.store(hidden, Ordering::SeqCst);
+            let hidden = HIDDEN_FOR_CAPTURE.load(Ordering::SeqCst);
             if let Some(mut guard) = CheckoutGuard::enter() {
                 let _ = guard.run(|st| st.apply_capture_hidden(hidden));
             }

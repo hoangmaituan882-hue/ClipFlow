@@ -29,7 +29,11 @@ export interface YabSection { id: string; title: string; rows: YabRow[] }
 export interface YabItemMeta { kind: YabItemKind; tags: string[] }
 export interface YabStackDrag { index: number; offsetY: number }
 export interface YabRowRect { top: number; bottom: number; left: number; right: number; height: number }
-export interface YabColumnListHandle { getRowRect: (flatIdx: number) => YabRowRect | null; scrollToTop: () => void }
+export interface YabColumnListHandle {
+  getRowRect: (flatIdx: number) => YabRowRect | null;
+  scrollToTop: () => void;
+  scrollToIndex: (flatIdx: number) => void;
+}
 
 export interface YabColumn {
   id: string;
@@ -186,7 +190,29 @@ export const YabColumnList = memo(function YabColumnList({
     scrollPaddingEnd: YAB_LIST_PAD_BOTTOM,
   });
 
-  // 暴露给父面板的行矩形查询与回顶句柄（基于 scrollTop + 预计算偏移，无需读取行 DOM）
+  const scrollRowIntoView = useCallback(
+    (flatIdx: number) => {
+      if (col.rows.length === 0) return;
+      if (isVirtualized) {
+        const virtIdx = flatToVirtIdx[flatIdx];
+        if (virtIdx !== undefined) virtualizer.scrollToIndex(virtIdx, { align: 'auto' });
+      } else {
+        const listEl = listRef.current;
+        const rowTop = flatRowOffsets[flatIdx];
+        if (listEl && rowTop !== undefined) {
+          const rowBottom = rowTop + YAB_ROW_H;
+          if (rowTop < listEl.scrollTop + YAB_LIST_PAD_TOP) {
+            listEl.scrollTop = Math.max(0, rowTop - YAB_LIST_PAD_TOP);
+          } else if (rowBottom > listEl.scrollTop + listEl.clientHeight - YAB_LIST_PAD_BOTTOM) {
+            listEl.scrollTop = Math.max(0, rowBottom - listEl.clientHeight + YAB_LIST_PAD_BOTTOM);
+          }
+        }
+      }
+    },
+    [col.rows.length, isVirtualized, flatToVirtIdx, flatRowOffsets, virtualizer],
+  );
+
+  // 暴露给父面板的行矩形查询与滚动句柄（基于 scrollTop + 预计算偏移，无需读取行 DOM）
   const handle = useMemo<YabColumnListHandle>(
     () => ({
       getRowRect: (flatIdx: number) => {
@@ -206,8 +232,9 @@ export const YabColumnList = memo(function YabColumnList({
       scrollToTop: () => {
         if (listRef.current) listRef.current.scrollTop = 0;
       },
+      scrollToIndex: scrollRowIntoView,
     }),
-    [flatRowOffsets],
+    [flatRowOffsets, scrollRowIntoView],
   );
 
   useEffect(() => {
@@ -219,8 +246,8 @@ export const YabColumnList = memo(function YabColumnList({
     };
   }, [isLeaving, col.id, handle, colHandlesRef]);
 
-  // 切换按类型展开的分类列时回到顶部
-  useEffect(() => {
+  // 切换按类型展开的分类列时回到顶部（同步布局阶段避免 1 帧空白闪烁）
+  useLayoutEffect(() => {
     if (col.kind === 'type' && listRef.current) listRef.current.scrollTop = 0;
   }, [col.kind, col.typeKind]);
 
@@ -230,23 +257,8 @@ export const YabColumnList = memo(function YabColumnList({
     const prev = prevSelIdxRef.current;
     prevSelIdxRef.current = selIdx;
     if (prev === selIdx || !isFocused || !keyboardScrollRef.current || col.rows.length === 0) return;
-
-    if (isVirtualized) {
-      const virtIdx = flatToVirtIdx[selIdx];
-      if (virtIdx !== undefined) virtualizer.scrollToIndex(virtIdx, { align: 'auto' });
-    } else {
-      const listEl = listRef.current;
-      const rowTop = flatRowOffsets[selIdx];
-      if (listEl && rowTop !== undefined) {
-        const rowBottom = rowTop + YAB_ROW_H;
-        if (rowTop < listEl.scrollTop + YAB_LIST_PAD_TOP) {
-          listEl.scrollTop = Math.max(0, rowTop - YAB_LIST_PAD_TOP);
-        } else if (rowBottom > listEl.scrollTop + listEl.clientHeight - YAB_LIST_PAD_BOTTOM) {
-          listEl.scrollTop = Math.max(0, rowBottom - listEl.clientHeight + YAB_LIST_PAD_BOTTOM);
-        }
-      }
-    }
-  }, [selIdx, isFocused, isVirtualized, col.rows.length, flatToVirtIdx, flatRowOffsets, virtualizer, keyboardScrollRef]);
+    scrollRowIntoView(selIdx);
+  }, [selIdx, isFocused, col.rows.length, scrollRowIntoView, keyboardScrollRef]);
 
   const pillY = col.rows.length > 0 ? (flatRowOffsets[selIdx] ?? null) : null;
 
