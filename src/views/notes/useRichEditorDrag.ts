@@ -1,7 +1,7 @@
 // NoteRichEditor 块级排序与行内时间块拖拽控制器：
 // - 支持待办/列表/标题/正文行的行间重排、行内嵌入待办、段落拆分插入与行内 `@trigger` 块拖放落墨。
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { syncCanvasTextAvoidance, type CanvasObstacleBox } from './noteCanvasAvoidance';
 import { syncTodoScribbleOverlays } from './noteSketchStrike';
@@ -56,8 +56,19 @@ export function useRichEditorDrag({
   const dropRangeRef = useRef<Range | null>(null);
   const hoveredLineElRef = useRef<HTMLElement | null>(null);
   const lineDropPlanRef = useRef<LineDropPlan | null>(null);
+  const activeCancelRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
   const [blockGrip, setBlockGrip] = useState<HoveredBlockGrip | null>(null);
   const [dragVis, setDragVis] = useState<BlockDragVisualState>(IDLE_DRAG_VIS);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeCancelRef.current?.();
+      activeCancelRef.current = null;
+    };
+  }, []);
 
   const caretRangeFromPointCompat = useCallback((x: number, y: number): Range | null => {
     const doc = document as Document & {
@@ -313,6 +324,7 @@ export function useRichEditorDrag({
       };
 
       const finish = (cancelled: boolean) => {
+        activeCancelRef.current = null;
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onCancel);
@@ -322,7 +334,7 @@ export function useRichEditorDrag({
         clearPartedLine();
         document.body.style.cursor = '';
         dragVisualEl.classList.remove('is-block-dragging');
-        setDragVis(IDLE_DRAG_VIS);
+        if (mountedRef.current) setDragVis(IDLE_DRAG_VIS);
 
         if (!dragging) return;
         window.setTimeout(() => {
@@ -331,7 +343,7 @@ export function useRichEditorDrag({
 
         const plan = lineDropPlanRef.current;
         lineDropPlanRef.current = null;
-        if (cancelled || !plan || !el.contains(plan.targetLine)) return;
+        if (cancelled || !mountedRef.current || !plan || !el.contains(plan.targetLine)) return;
 
         let landedEl: HTMLElement = sourceLine;
 
@@ -417,6 +429,8 @@ export function useRichEditorDrag({
 
       const onUp = () => finish(false);
       const onCancel = () => finish(true);
+      activeCancelRef.current?.();
+      activeCancelRef.current = () => finish(true);
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onCancel);
@@ -570,6 +584,7 @@ export function useRichEditorDrag({
       };
 
       const finish = (cancelled: boolean) => {
+        activeCancelRef.current = null;
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onCancel);
@@ -578,7 +593,7 @@ export function useRichEditorDrag({
         pendingTrigVis = null;
         document.body.style.cursor = '';
         sourceEl.classList.remove('is-drag-source');
-        setDragVis(IDLE_DRAG_VIS);
+        if (mountedRef.current) setDragVis(IDLE_DRAG_VIS);
 
         if (!dragging) return;
         window.setTimeout(() => {
@@ -587,7 +602,7 @@ export function useRichEditorDrag({
 
         const targetRange = dropRangeRef.current;
         dropRangeRef.current = null;
-        if (cancelled || !targetRange || !el.contains(targetRange.startContainer)) return;
+        if (cancelled || !mountedRef.current || !targetRange || !el.contains(targetRange.startContainer)) return;
 
         // 先在落点插入锚点，再移除源块，防止 DOM 变动破坏 targetRange
         const marker = document.createElement('span');
@@ -670,6 +685,8 @@ export function useRichEditorDrag({
 
       const onUp = () => finish(false);
       const onCancel = () => finish(true);
+      activeCancelRef.current?.();
+      activeCancelRef.current = () => finish(true);
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onCancel);

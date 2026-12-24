@@ -6,7 +6,7 @@ import './notes-markdown.css';
 import { Check } from 'lucide-react';
 import React, { useLayoutEffect, useRef } from 'react';
 
-import { system } from '@/lib/ipc';
+import { system } from '@/lib/ipc/system';
 import { renderChineseBreaks, zhHeadingProps } from '@/lib/typography';
 
 import { syncCanvasTextAvoidance, type CanvasObstacleBox } from './noteCanvasAvoidance';

@@ -95,17 +95,7 @@ const LazyNoteContextAppsSection = lazy(() =>
   import('../notes/NoteContextAppsSection').then((m) => ({ default: m.NoteContextAppsSection })),
 );
 
-type SmartFloatFn = (text: string, font: string, containerWidth: number) => number;
-let cachedSmartFloatWidthPct: SmartFloatFn | null = null;
-let smartFloatPromise: Promise<SmartFloatFn> | null = null;
-function loadSmartFloatWidthPct(): Promise<SmartFloatFn> {
-  if (cachedSmartFloatWidthPct) return Promise.resolve(cachedSmartFloatWidthPct);
-  smartFloatPromise ??= import('../notes/notePretextWrap').then((m) => {
-    cachedSmartFloatWidthPct = m.computeSmartFloatWidthPct;
-    return m.computeSmartFloatWidthPct;
-  });
-  return smartFloatPromise;
-}
+import { getCachedSmartFloatWidthPct, useSmartFloatWidthPct } from '../notes/lazySmartFloat';
 import { playNoteReminderChime } from '../notes/noteSound';
 import {
   formatCountdownDigits,
@@ -922,28 +912,12 @@ export default function NoteEditorView() {
     [commitImagesUpdate],
   );
 
-  const [smartFloatReady, setSmartFloatReady] = useState(() => cachedSmartFloatWidthPct !== null);
-  useEffect(() => {
-    if (images.length === 0 || cachedSmartFloatWidthPct) return;
-    let alive = true;
-    void loadSmartFloatWidthPct().then(() => {
-      if (alive) setSmartFloatReady(true);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [images.length]);
-
-  const smartFloatWidthPct = useMemo(
-    () =>
-      images.length === 0 || !smartFloatReady || !cachedSmartFloatWidthPct
-        ? 46
-        : cachedSmartFloatWidthPct(
-            textBody,
-            `${bodyWeight} ${bodySize}px ${bodyFont}`,
-            Math.max(180, (bodyWrapRef.current?.clientWidth ?? 312) - 32),
-          ),
-    [bodyFont, bodySize, bodyWeight, images.length, smartFloatReady, textBody],
+  const smartFloatWidthPct = useSmartFloatWidthPct(
+    images.length > 0,
+    textBody,
+    `${bodyWeight} ${bodySize}px ${bodyFont}`,
+    Math.max(180, (bodyWrapRef.current?.clientWidth ?? 312) - 32),
+    46,
   );
 
   const handlePlacementChange = useCallback(
@@ -961,10 +935,11 @@ export default function NoteEditorView() {
       if (enteringFloat && curImgs.length > 0) {
         const curW = curImgs[0]?.widthPct;
         const innerW = Math.max(180, (bodyWrapRef.current?.clientWidth ?? 312) - 32);
+        const cachedSmartFloat = getCachedSmartFloatWidthPct();
         const smartW =
           !curW || curW > 64
-            ? cachedSmartFloatWidthPct
-              ? cachedSmartFloatWidthPct(
+            ? cachedSmartFloat
+              ? cachedSmartFloat(
                   textBodyRef.current,
                   `${bodyWeight} ${bodySize}px ${bodyFont}`,
                   innerW,

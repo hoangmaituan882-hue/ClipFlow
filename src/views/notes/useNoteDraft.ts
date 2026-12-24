@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef } from 'react';
 
 import i18n from '@/i18n';
-import { AppError, notes } from '@/lib/ipc';
+import { AppError } from '@/lib/ipc/transport';
+import { notes } from '@/lib/ipc/workspace';
 import type { NoteItem } from '@/lib/types';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 
 import { mergeNoteText, type NoteText } from './noteMerge';
 import { isNoteConflict, queueNoteWrite, syncSavedTriggers } from './noteTodoActions';

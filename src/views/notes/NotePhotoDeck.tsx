@@ -20,7 +20,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { notes } from '@/lib/ipc';
+import { notes } from '@/lib/ipc/workspace';
 import { closeTopLayerDialog, getClampedClickOrigin, useRecedeBackdrop } from '@/lib/motion';
 import { assetUrl, loadDataDir } from '@/lib/platform';
 

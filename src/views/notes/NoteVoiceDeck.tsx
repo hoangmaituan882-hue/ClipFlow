@@ -26,7 +26,8 @@ import {
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { capture, notes } from '@/lib/ipc';
+import { capture } from '@/lib/ipc/capture';
+import { notes } from '@/lib/ipc/workspace';
 import { assetUrl, loadDataDir } from '@/lib/platform';
 import type { KnownAppEntry, NoteTrigger } from '@/lib/types';
 

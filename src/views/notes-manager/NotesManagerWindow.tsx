@@ -4,14 +4,18 @@
 import './notes-manager.css';
 
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useLiveInvalidation } from '@/lib/queries';
 import { useSettings } from '@/lib/settings';
 
-import { NotesManagerPanel } from './NotesManagerPanel';
-import { NotesShelfWindow } from './shelf/NotesShelfWorkspace';
+const LazyNotesManagerPanel = lazy(() =>
+  import('./NotesManagerPanel').then((m) => ({ default: m.NotesManagerPanel })),
+);
+const LazyNotesShelfWindow = lazy(() =>
+  import('./shelf/NotesShelfWorkspace').then((m) => ({ default: m.NotesShelfWindow })),
+);
 
 export default function NotesManagerWindow() {
   const { t } = useTranslation();
@@ -37,7 +41,11 @@ export default function NotesManagerWindow() {
   }, []);
 
   if (layout !== 'classic') {
-    return <NotesShelfWindow />;
+    return (
+      <Suspense fallback={null}>
+        <LazyNotesShelfWindow />
+      </Suspense>
+    );
   }
 
   const win = getCurrentWindow();
@@ -70,7 +78,9 @@ export default function NotesManagerWindow() {
         </div>
         <span className="hmn-mgr-titlebar__label">{t('notes.allNotes')}</span>
       </header>
-      <NotesManagerPanel />
+      <Suspense fallback={null}>
+        <LazyNotesManagerPanel />
+      </Suspense>
     </div>
   );
 }

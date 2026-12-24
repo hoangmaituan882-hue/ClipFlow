@@ -2,14 +2,14 @@ import { Ban, Clipboard, Download, ImagePlus, Move, Scissors } from 'lucide-reac
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { notes } from '@/lib/ipc';
+import { notes } from '@/lib/ipc/workspace';
 import type {
   CustomStickerAsset,
   NoteCutoutStatus,
   NoteStickerConfig,
   NoteStickerFrame,
 } from '@/lib/types';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 
 import { NoteStickerThumb } from './NoteStickerLayer';
 import {

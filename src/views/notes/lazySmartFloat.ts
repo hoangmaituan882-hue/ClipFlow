@@ -13,10 +13,15 @@ export function getCachedSmartFloatWidthPct(): SmartFloatFn | null {
 
 export function loadSmartFloatWidthPct(): Promise<SmartFloatFn> {
   if (cachedSmartFloatWidthPct) return Promise.resolve(cachedSmartFloatWidthPct);
-  smartFloatPromise ??= import('./notePretextWrap').then((m) => {
-    cachedSmartFloatWidthPct = m.computeSmartFloatWidthPct;
-    return m.computeSmartFloatWidthPct;
-  });
+  smartFloatPromise ??= import('./notePretextWrap')
+    .then((m) => {
+      cachedSmartFloatWidthPct = m.computeSmartFloatWidthPct;
+      return m.computeSmartFloatWidthPct;
+    })
+    .catch((err) => {
+      smartFloatPromise = null;
+      throw err;
+    });
   return smartFloatPromise;
 }
 
@@ -27,20 +32,28 @@ export function useSmartFloatWidthPct(
   containerWidth: number,
   fallbackPct = 46,
 ): number {
-  const [ready, setReady] = useState(() => cachedSmartFloatWidthPct !== null);
+  const [readyRev, setReadyRev] = useState(() => (cachedSmartFloatWidthPct ? 1 : 0));
   useEffect(() => {
-    if (!hasImages || cachedSmartFloatWidthPct) return;
+    if (!hasImages) return;
+    if (cachedSmartFloatWidthPct) {
+      setReadyRev((v) => (v === 0 ? 1 : v));
+      return;
+    }
     let alive = true;
-    void loadSmartFloatWidthPct().then(() => {
-      if (alive) setReady(true);
-    });
+    void loadSmartFloatWidthPct()
+      .then(() => {
+        if (alive) setReadyRev((v) => v + 1);
+      })
+      .catch(() => undefined);
     return () => {
       alive = false;
     };
   }, [hasImages]);
 
   return useMemo(() => {
-    if (!hasImages || !ready || !cachedSmartFloatWidthPct) return fallbackPct;
-    return cachedSmartFloatWidthPct(textBody, font, containerWidth);
-  }, [hasImages, ready, textBody, font, containerWidth, fallbackPct]);
+    void readyRev;
+    const fn = cachedSmartFloatWidthPct;
+    if (!hasImages || !fn) return fallbackPct;
+    return fn(textBody, font, containerWidth);
+  }, [hasImages, readyRev, textBody, font, containerWidth, fallbackPct]);
 }

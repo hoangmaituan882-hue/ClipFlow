@@ -126,6 +126,8 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
     if (!markdownMode) setPreviewMode(false);
   }, [markdownMode]);
   const [formatBarOpen, setFormatBarOpen] = useState(false);
+  const formatBarEverOpenRef = useRef(false);
+  if (formatBarOpen) formatBarEverOpenRef.current = true;
   const [formatState, setFormatState] = useState<RichFormatState>({
     blockType: 'body',
     bold: false,
@@ -1293,7 +1295,7 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                 );
               })()}
 
-              {formatBarOpen && (
+              {formatBarEverOpenRef.current && (
                 <Suspense fallback={null}>
                   <LazyNoteFormatToolbar
                     open={formatBarOpen}
