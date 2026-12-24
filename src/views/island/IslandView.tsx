@@ -45,47 +45,36 @@ import type {
   InputReport,
   InputStatsTick,
   IslandCollapsedMode,
-  IslandControlsSnapshot,
   IslandScreenTimePayload,
-  IslandSystemSnapshot,
   IslandTickerTimersPriority,
-  LyricsData,
-  MediaSnapshot,
   NoteItem,
   NoteTrigger,
   WeatherCity,
-  WeatherSnapshot,
   WeatherUnit,
 } from '@/lib/types';
 
-import { extractAlbumAccent } from './albumColor';
 import { resetAudioLevel } from './audioLevelStore';
+import { useIslandBanners } from './hooks/useIslandBanners';
+import { useIslandFocusTimers } from './hooks/useIslandFocusTimers';
+import { useIslandMedia } from './hooks/useIslandMedia';
+import { useIslandSystemTelemetry } from './hooks/useIslandSystemTelemetry';
+import { useIslandTasksAndRecording } from './hooks/useIslandTasksAndRecording';
+import { useIslandWeather } from './hooks/useIslandWeather';
 import type { AskAttachedFile, AskOverlayMode } from './IslandAskPanel';
 import {
-  bannerDurationMs,
   bannerShape,
   COLLAPSED_SHAPE as COLLAPSED,
-  enqueueBannerItem,
-  filterValidDeferredBanners,
   FOCUS_MULTI_SHAPE,
-  loadCompletedToday,
   loadCustomSizes,
-  loadQuickTimers,
   PANEL_SHAPES as PANEL,
   PEEK_SHAPE as PEEK,
-  pushDeferredBanner,
-  saveCompletedToday,
   saveCustomSizes,
-  saveQuickTimers,
   VOICE_SHAPE,
   WEATHER_SHAPES,
-  type DeferredBanner,
   type IslandShape as Shape,
-  type QueuedBanner,
 } from './islandBannerState';
 import type { ControlsSubView } from './IslandControlsPanel';
 import {
-  activeFocusList,
   activeLyricIndex,
   adaptiveLyricPillWidth,
   clampPanelSize,
@@ -94,39 +83,26 @@ import {
   extrapolatePositionMs,
   formatClock,
   ISLAND_WIDGETS,
-  loadPomodoroPrefs,
-  MAX_CONCURRENT_TIMERS,
   nextEvent,
-  pickNextTimerColor,
-  savePomodoroPrefs,
   selectActivities,
   shouldYieldWheel,
   toggleNoteTodoLine,
   triggersToEvents,
   yearProgress,
   type ActivityKind,
-  type FocusState,
-  type FocusTimerMode,
   type IslandEvent,
   type IslandPanelId,
   type IslandSizeDelta,
   type IslandTodoItem,
   type IslandWidgetId,
-  type PomodoroPrefs,
-  type QuickFocusTimer,
-  type RecordingState,
-  type StartQuickTimerOptions,
 } from './islandData';
 import type { DropZoneKind, ShelfFileItem } from './IslandExtraWidgets';
 import { IslandHeroMorph } from './IslandHeroMorph';
 import { ASK_DETACH_SPRING, CLOSE_SPRING, OPEN_SPRING, peekDelay } from './islandMotion';
 import {
   BannerContent,
-  MediaPanel,
   OrbitBubble,
   OrbitGooPair,
-  type IslandBanner,
-  type MediaAction,
   type OrbitExitMode,
   type OrbitMotionCtx,
 } from './IslandLive';
@@ -139,14 +115,8 @@ import {
   type NotchTickerSlot,
 } from './islandTickerModel';
 import type { WeatherCardSize } from './IslandWeatherPanel';
-import {
-  CompactRow,
-  InputPanel,
-  PeekCard,
-  YearPanel,
-} from './IslandWidgets';
+import { CompactRow, PeekCard } from './IslandWidgets';
 import { createRegionSender, islandBubbleBoxes, islandPillBox, type RegionRect } from './regionSender';
-import { appendCpuSample, type CpuSample } from './systemMonitor';
 import { toolbarClock, toolbarDate, toolbarTop, type ToolbarPanel } from './toolbarLayout';
 
 // 24h 常驻灵动岛内存瘦身：折叠态 / 微卡 / 临时横幅保持同步首帧渲染，所有展开态重型面板按需懒加载，
@@ -158,9 +128,12 @@ const IslandControlsPanel = lazy(() =>
 );
 const ShelfPanel = lazy(() => import('./IslandExtraWidgets').then((m) => ({ default: m.ShelfPanel })));
 const IslandFocusPanel = lazy(() => import('./IslandFocusPanel').then((m) => ({ default: m.IslandFocusPanel })));
+const MediaPanel = lazy(() => import('./IslandMediaPanel').then((m) => ({ default: m.MediaPanel })));
 const IslandScreenTimePanel = lazy(() =>
   import('./IslandScreenTimePanel').then((m) => ({ default: m.IslandScreenTimePanel })),
 );
+const YearPanel = lazy(() => import('./IslandSecondaryPanels').then((m) => ({ default: m.YearPanel })));
+const InputPanel = lazy(() => import('./IslandSecondaryPanels').then((m) => ({ default: m.InputPanel })));
 const SystemPanel = lazy(() => import('./IslandSystemPanel').then((m) => ({ default: m.SystemPanel })));
 const IslandToolbar = lazy(() => import('./IslandToolbar').then((m) => ({ default: m.IslandToolbar })));
 const LazyIslandCollectorBanner = lazy(() =>
@@ -303,11 +276,6 @@ function pathToShelfFile(filePath: string): ShelfFileItem {
   return { path: filePath, name, ext, isImage };
 }
 
-function normalizePct(v: number | null | undefined): number {
-  if (typeof v !== 'number' || !Number.isFinite(v)) return 0;
-  return v <= 1 ? Math.round(v * 100) : Math.round(Math.min(100, Math.max(0, v)));
-}
-
 export default function IslandView() {
   const { i18n, t } = useTranslation();
   const reduce = useReducedMotion() ?? false;
@@ -356,11 +324,6 @@ export default function IslandView() {
   const [pinned, setPinned] = useState(false);
   const [triggers, setTriggers] = useState<NoteTrigger[]>([]);
   const [noteItems, setNoteItems] = useState<NoteItem[]>([]);
-  const [quickTimers, setQuickTimers] = useState<QuickFocusTimer[]>(loadQuickTimers);
-  const [pomoPrefs, setPomoPrefs] = useState<PomodoroPrefs>(loadPomodoroPrefs);
-  const [completedMode, setCompletedMode] = useState<'focus' | 'break' | null>(null);
-  const [completedToday, setCompletedToday] = useState<number>(loadCompletedToday);
-  const [focusTyping, setFocusTyping] = useState(false);
   const [tickerKey, setTickerKey] = useState<string | null>(null);
   const [tickerDir, setTickerDir] = useState(1);
   const [tickerHoverPaused, setTickerHoverPaused] = useState(false);
@@ -372,38 +335,14 @@ export default function IslandView() {
   const [shelfFiles, setShelfFiles] = useState<ShelfFileItem[]>([]);
   const [fileDragOver, setFileDragOver] = useState(false);
   const [dropZone, setDropZone] = useState<DropZoneKind>('stage');
-  const [sysSnap, setSysSnap] = useState<IslandSystemSnapshot | null>(null);
-  const [cpuHistory, setCpuHistory] = useState<CpuSample[] | null>(null);
-  const [micMuted, setMicMuted] = useState<boolean | null>(null);
-  const [keepAwake, setKeepAwake] = useState(false);
-
-  // 实时活动：媒体 / 歌词 / 声波 / 封面主题色 / 录屏 / 内部后台进度 / 临时提示胶囊
-  const [media, setMedia] = useState<MediaSnapshot | null>(null);
-  const [artUrl, setArtUrl] = useState<string | null>(null);
-  const [albumAccent, setAlbumAccent] = useState('#ff4560');
-  const [lyrics, setLyrics] = useState<LyricsData | null>(null);
-  const [lyricsLoading, setLyricsLoading] = useState(false);
-  const [lyricsOpen, setLyricsOpen] = useState(false);
-  const [recording, setRecording] = useState<RecordingState | null>(null);
-  const [taskInfo, setTaskInfo] = useState<{ label: string; pct: number } | null>(null);
-  const [banner, setBanner] = useState<IslandBanner | null>(null);
   const [screenTimeData, setScreenTimeData] = useState<IslandScreenTimePayload | null>(null);
-  const dndActiveRef = useRef(false);
-  const deferredBannersRef = useRef<DeferredBanner[]>([]);
-  const bannerQueueRef = useRef<QueuedBanner[]>([]);
-  const dndFlushTimerRef = useRef<number | null>(null);
-  const queueNextTimerRef = useRef<number | null>(null);
   const srNotifCfg = settings?.screenRecord?.notifications;
   const dndDeferTimers = srNotifCfg?.dndDeferTimers !== false;
   const dndMaxDeferMs = Math.max(5, srNotifCfg?.dndMaxDeferMinutes ?? 30) * 60_000;
 
-  // 两段式待办月历、天气状态、一键语音速记与脱离式 AI 问答 / 翻译胶囊
+  // 两段式待办月历、一键语音速记与脱离式 AI 问答 / 翻译胶囊
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [todoTyping, setTodoTyping] = useState(false);
-  const [weatherSnap, setWeatherSnap] = useState<WeatherSnapshot | null>(null);
-  const [weatherLoading, setWeatherLoading] = useState(false);
-  const [weatherError, setWeatherError] = useState<string | null>(null);
-  const [weatherTyping, setWeatherTyping] = useState(false);
   const [controlsSub, setControlsSub] = useState<ControlsSubView>('main');
   const [controlsTyping, setControlsTyping] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -451,7 +390,6 @@ export default function IslandView() {
   }, []);
 
   const hoverTimerRef = useRef<number | null>(null);
-  const bannerTimerRef = useRef<number | null>(null);
   const lastWheelRef = useRef(0);
   const pointerInsideRef = useRef(false);
   const interactingRef = useRef(false);
@@ -467,8 +405,6 @@ export default function IslandView() {
   pinnedRef.current = pinned;
   const voiceOpenRef = useRef(voiceOpen);
   voiceOpenRef.current = voiceOpen;
-  const bannerRef = useRef(banner);
-  bannerRef.current = banner;
   const noteItemsRef = useRef(noteItems);
   noteItemsRef.current = noteItems;
   const askModeRef = useRef(askMode);
@@ -486,8 +422,9 @@ export default function IslandView() {
   const collapsedWRef = useRef(COLLAPSED.w);
   const orbitAnchorWRef = useRef(COLLAPSED.w);
   const prevInCollapsedRef = useRef(true);
+  const chimeEnabledRef = useRef(true);
 
-  /* ── 数据加载与实时订阅 ── */
+  /* ── 数据加载与领域控制器 ── */
   const loadTriggers = useCallback(() => {
     void notes
       .listTriggers()
@@ -520,20 +457,6 @@ export default function IslandView() {
   useEffect(() => {
     loadTriggers();
     loadNotes();
-    void island
-      .mediaGet()
-      .then((snap) => {
-        if (snap) setMedia(snap);
-      })
-      .catch(() => undefined);
-    void island
-      .systemGet()
-      .then((snap) => {
-        setSysSnap(snap);
-        setMicMuted(snap.micMuted);
-        setKeepAwake(snap.keepAwake);
-      })
-      .catch(() => undefined);
     void screenRecord
       .islandState()
       .then(setScreenTimeData)
@@ -552,97 +475,9 @@ export default function IslandView() {
       setTick(next);
     }
   });
-  useEvent('island-media', (snap) => setMedia(snap));
-  useEvent('island-weather', (snap) => {
-    setWeatherSnap(snap);
-    setWeatherError(null);
-    setWeatherLoading(false);
-  });
 
   const weatherWidgetOn = baseWidgets.includes('weather');
-  const weatherCityKey = useMemo(() => {
-    if (weatherSelected >= 0 && weatherSelected < weatherCities.length) {
-      const c = weatherCities[weatherSelected]!;
-      return `${weatherSelected}:${c.locationId || `${c.latitude.toFixed(2)},${c.longitude.toFixed(2)}`}`;
-    }
-    return 'auto';
-  }, [weatherSelected, weatherCities]);
-
-  const loadWeather = useCallback((force = false) => {
-    setWeatherLoading(true);
-    setWeatherError(null);
-    void island
-      .weatherGet(force)
-      .then((snap) => {
-        setWeatherSnap(snap);
-        setWeatherLoading(false);
-      })
-      .catch((err) => {
-        setWeatherError(err instanceof Error ? err.message : String(err));
-        setWeatherLoading(false);
-      });
-  }, []);
-
-  // 收起态显示天气且启用天气组件时，挂载与切换城市即刻同步一次
-  useEffect(() => {
-    if (!weatherWidgetOn || !weatherCompact) return;
-    loadWeather(false);
-  }, [weatherWidgetOn, weatherCompact, weatherCityKey, loadWeather]);
-
-  // 展开天气或 Bento 页时按需拉取（命中后端 15 分钟缓存时零网络开销）
-  useEffect(() => {
-    if (!weatherWidgetOn) return;
-    if (dropdown === 'weather' || (mode === 'expanded' && (active === 'weather' || active === 'bento'))) {
-      loadWeather(false);
-    }
-  }, [mode, active, dropdown, weatherWidgetOn, weatherCityKey, loadWeather]);
-
-  const handleSelectWeatherCity = useCallback(
-    (idx: number) => {
-      void useSettingsStore
-        .getState()
-        .update((d) => {
-          d.island.weatherSelected = idx;
-        })
-        .then(() => loadWeather(false))
-        .catch(() => undefined);
-    },
-    [loadWeather],
-  );
-
-  const handleAddWeatherCity = useCallback(
-    (city: WeatherCity) => {
-      void useSettingsStore
-        .getState()
-        .update((d) => {
-          const list = d.island.weatherCities ?? [];
-          const existing = list.findIndex(
-            (c) =>
-              (c.locationId && city.locationId && c.locationId === city.locationId && c.name === city.name) ||
-              (c.name === city.name && Math.abs(c.latitude - city.latitude) < 0.02 && Math.abs(c.longitude - city.longitude) < 0.02),
-          );
-          if (existing >= 0) {
-            d.island.weatherSelected = existing;
-          } else {
-            const next = [...list, city].slice(0, 10);
-            d.island.weatherCities = next;
-            d.island.weatherSelected = next.length - 1;
-          }
-        })
-        .then(() => loadWeather(false))
-        .catch(() => undefined);
-    },
-    [loadWeather],
-  );
-
-  const handleCycleWeatherSize = useCallback(() => {
-    const nextSize: WeatherCardSize = weatherSize === 'compact' ? 'medium' : weatherSize === 'medium' ? 'tall' : 'compact';
-    void useSettingsStore
-      .getState()
-      .update((d) => {
-        d.island.weatherCardSize = nextSize;
-      })
-      .catch(() => undefined);
+  const handleClearWeatherCustomSize = useCallback(() => {
     setCustomSizes((prev) => {
       if (!('weather' in prev)) return prev;
       const next = { ...prev };
@@ -650,176 +485,138 @@ export default function IslandView() {
       saveCustomSizes(next);
       return next;
     });
-  }, [weatherSize]);
-
-  const handleRemoveWeatherCity = useCallback(
-    (idx: number) => {
-      void useSettingsStore
-        .getState()
-        .update((d) => {
-          const list = [...(d.island.weatherCities ?? [])];
-          if (idx < 0 || idx >= list.length) return;
-          list.splice(idx, 1);
-          d.island.weatherCities = list;
-          if (d.island.weatherSelected === idx) {
-            d.island.weatherSelected = -1;
-          } else if (d.island.weatherSelected > idx) {
-            d.island.weatherSelected -= 1;
-          }
-        })
-        .then(() => loadWeather(false))
-        .catch(() => undefined);
-    },
-    [loadWeather],
-  );
-
-  // 录屏实时活动
-  useEvent('gif-state', (ev) => {
-    if (ev.active) {
-      setRecording({ active: true, elapsedMs: 0, frames: 0 });
-    } else {
-      setRecording(null);
-    }
-  });
-  useEvent('gif-progress', (p) => {
-    setRecording((prev) => (prev ? { active: true, elapsedMs: p.elapsedMs, frames: p.frames } : null));
-  });
-
-  // 包 C：ClipFlow 内部长耗时任务实时进度环（模型下载、长截图拼接、应用更新）
-  useEvent('ocr-engine-download', (d) => {
-    if (!d.stage || d.error) {
-      setTaskInfo(null);
-    } else {
-      setTaskInfo({
-        label: d.stage === 'extracting' ? t('island.taskExtracting') : t('island.taskOcrDownload'),
-        pct: normalizePct(d.progress),
-      });
-    }
-  });
-  useEvent('ocr-latex-download', (d) => {
-    if (!d.stage || d.error) {
-      setTaskInfo(null);
-    } else {
-      setTaskInfo({
-        label: d.stage === 'extracting' ? t('island.taskExtracting') : t('island.taskLatexDownload'),
-        pct: normalizePct(d.progress),
-      });
-    }
-  });
-  useEvent('longshot-state', (s) => {
-    if (s.active) {
-      setTaskInfo({ label: t('island.taskLongshot'), pct: 12 });
-    } else {
-      setTaskInfo(null);
-    }
-  });
-  useEvent('longshot-progress', (p) => {
-    setTaskInfo({
-      label: `${t('island.taskLongshot')} · ${p.frames}f`,
-      pct: Math.min(96, Math.max(15, p.frames * 12)),
-    });
-  });
-  useEvent('update-status', (u) => {
-    if (u.stage === 'downloading' || u.stage === 'verifying' || u.stage === 'installing') {
-      setTaskInfo({
-        label: t('island.taskUpdating'),
-        pct: normalizePct(u.progress),
-      });
-    } else {
-      setTaskInfo((prev) => (prev?.label === t('island.taskUpdating') ? null : prev));
-    }
-  });
-
-  // 仅曲目封面标识变化时拉一次封面并提取点缀色
-  const artKey = showMedia && media?.active && media.hasArt ? media.artKey : '';
-  useEffect(() => {
-    if (!artKey) {
-      setArtUrl(null);
-      setAlbumAccent('#ff4560');
-      return;
-    }
-    let cancelled = false;
-    void island
-      .mediaArt()
-      .then((url) => {
-        if (cancelled) return;
-        setArtUrl(url);
-        return extractAlbumAccent(url);
-      })
-      .then((accent) => {
-        if (!cancelled && accent) setAlbumAccent(accent);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [artKey]);
-
-  // 仅在启用收起态歌词胶囊（且正在播放）或手动展开歌词栏时按曲目拉取 LRCLIB 同步歌词
-  const trackKey =
-    showMedia && media?.active && media.title.trim()
-      ? `${media.title}|${media.artist}|${media.album}|${Math.round(media.durationMs / 1000)}`
-      : '';
-  const wantLyrics = Boolean(trackKey && ((lyricPillOn && media?.playing) || lyricsOpen));
-  useEffect(() => {
-    if (!trackKey) {
-      setLyrics(null);
-      setLyricsLoading(false);
-      setLyricsOpen(false);
-      return;
-    }
-    if (!wantLyrics) return;
-    let cancelled = false;
-    setLyricsLoading(true);
-    void island
-      .lyricsGet(media?.title ?? '', media?.artist ?? '', media?.album ?? '', media?.durationMs ?? 0)
-      .then((data) => {
-        if (cancelled) return;
-        setLyrics(data);
-        setLyricsLoading(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setLyrics(null);
-        setLyricsLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackKey, wantLyrics]);
-
-  /* ── 临时提示胶囊生命周期 ── */
-  const clearBannerTimer = useCallback(() => {
-    if (bannerTimerRef.current !== null) {
-      window.clearTimeout(bannerTimerRef.current);
-      bannerTimerRef.current = null;
-    }
   }, []);
 
-  const scheduleBannerDismiss = useCallback(
-    (ms: number) => {
-      clearBannerTimer();
-      bannerTimerRef.current = window.setTimeout(() => {
-        bannerTimerRef.current = null;
-        if (pointerInsideRef.current || interactingRef.current) return;
-        setBanner(null);
-      }, ms);
-    },
-    [clearBannerTimer],
-  );
+  const {
+    weatherSnap,
+    weatherLoading,
+    weatherError,
+    weatherTyping,
+    setWeatherTyping,
+    loadWeather,
+    handleSelectWeatherCity,
+    handleAddWeatherCity,
+    handleCycleWeatherSize,
+    handleRemoveWeatherCity,
+  } = useIslandWeather({
+    weatherWidgetOn,
+    weatherCompact,
+    weatherCities,
+    weatherSelected,
+    weatherSize,
+    mode,
+    active,
+    dropdown,
+    onClearWeatherCustomSize: handleClearWeatherCustomSize,
+  });
 
-  const showBanner = useCallback(
-    (next: IslandBanner) => {
-      if (askModeRef.current || voiceOpenRef.current) return;
-      setNavDir(0);
-      setBanner(next);
-      scheduleBannerDismiss(bannerDurationMs(next));
-    },
-    [scheduleBannerDismiss],
-  );
+  const { recording, taskInfo } = useIslandTasksAndRecording();
 
-  useEffect(() => clearBannerTimer, [clearBannerTimer]);
+  const {
+    media,
+    artUrl,
+    albumAccent,
+    lyrics,
+    lyricsLoading,
+    lyricsOpen,
+    setLyricsOpen,
+    handleMediaControl,
+  } = useIslandMedia({ showMedia, lyricPillOn });
+
+  const {
+    banner,
+    setBanner,
+    bannerRef,
+    dndActiveRef,
+    clearBannerTimer,
+    scheduleBannerDismiss,
+    showBanner,
+    deferBanner,
+  } = useIslandBanners({
+    showHud,
+    showCopy,
+    replaceToasts,
+    dndDeferTimers,
+    dndMaxDeferMs,
+    chimeEnabledRef,
+    modeRef,
+    active,
+    activeRef,
+    dropdown,
+    askModeRef,
+    voiceOpenRef,
+    pointerInsideRef,
+    interactingRef,
+    suppressCopyUntilRef,
+    suppressVolUntilRef,
+    clipsDirtyRef,
+    setNavDir,
+    setScreenTimeData,
+    loadRecentClips,
+    loadTriggers,
+    triggerChime: triggerReminderChime,
+  });
+
+  const handleTimerStarted = useCallback((timerId: string) => {
+    setTickerDir(1);
+    setTickerKey(`timer:${timerId}`);
+  }, []);
+
+  const {
+    pomoPrefs,
+    completedMode,
+    setCompletedMode,
+    completedToday,
+    focusTyping,
+    setFocusTyping,
+    focusList,
+    focus,
+    updatePomoPrefs,
+    startQuickFocus,
+    toggleFocus,
+    extendFocus,
+    adjustFocusMs,
+    stopFocus,
+    toggleDemoTimers,
+  } = useIslandFocusTimers({
+    triggers,
+    now,
+    setNow,
+    modeRef,
+    active,
+    dndActiveRef,
+    dndDeferTimers,
+    reminderSoundEnabled: settings?.notes?.reminderSound !== false,
+    deferBanner,
+    showBanner,
+    loadTriggers,
+    triggerChime: triggerReminderChime,
+    onTimerStarted: handleTimerStarted,
+  });
+  chimeEnabledRef.current = pomoPrefs.soundOn && settings?.notes?.reminderSound !== false;
+
+  const showingAsk = askMode !== null;
+  const showingVoice = !showingAsk && voiceOpen;
+  const showingBanner = !showingAsk && !showingVoice && banner !== null;
+  const sysVisible =
+    dropdown === 'system' ||
+    (!showingAsk && !showingVoice && !showingBanner && mode === 'expanded' && (active === 'system' || active === 'bento'));
+
+  const {
+    sysSnap,
+    cpuHistory,
+    micMuted,
+    keepAwake,
+    handleSyncControlsSystem,
+    handleSetVolume,
+    handleToggleMic,
+    handleToggleAwake,
+  } = useIslandSystemTelemetry({
+    sysVisible,
+    isTickerMode,
+    tickerItems,
+    suppressVolUntilRef,
+  });
 
   const openAsk = useCallback(
     (initial: AskOverlayMode, attachment?: AskAttachedFile | null) => {
@@ -831,7 +628,7 @@ export default function IslandView() {
       setAskHeight(initial === 'translate' ? 268 : attachment ? 92 : 54);
       setAskMode(initial);
     },
-    [clearBannerTimer],
+    [clearBannerTimer, setBanner],
   );
 
   const closeAsk = useCallback(() => {
@@ -863,10 +660,7 @@ export default function IslandView() {
           setDropZone(zone);
           setFileDragOver(true);
           if (!askModeRef.current && !voiceOpenRef.current) {
-            if (bannerTimerRef.current !== null) {
-              window.clearTimeout(bannerTimerRef.current);
-              bannerTimerRef.current = null;
-            }
+            clearBannerTimer();
             setBanner(null);
             setNavDir(0);
             setActive('shelf');
@@ -911,7 +705,7 @@ export default function IslandView() {
       disposed = true;
       unlisten?.();
     };
-  }, [openAsk]);
+  }, [openAsk, clearBannerTimer, setBanner]);
 
   /* ── 键盘焦点管理 ── */
   const typingActive = askMode !== null || todoTyping || weatherTyping || controlsTyping || unitTyping || focusTyping;
@@ -942,199 +736,7 @@ export default function IslandView() {
       setLyricsOpen(false);
     }
     if (dropdown !== 'units') setUnitTyping(false);
-  }, [mode, active, dropdown]);
-
-  useEvent('island-volume', (data) => {
-    setSysSnap((s) => (s ? { ...s, volume: data.level, muted: data.muted } : s));
-    if (!showHud || askModeRef.current || voiceOpenRef.current) return;
-    if (
-      Date.now() < suppressVolUntilRef.current ||
-      dropdown === 'system' || dropdown === 'controls' ||
-      (modeRef.current === 'expanded' && (active === 'system' || active === 'controls'))
-    ) {
-      return;
-    }
-    setBanner((prev) => {
-      const next: IslandBanner = { kind: 'volume', data, key: prev?.kind === 'volume' ? prev.key : Date.now() };
-      scheduleBannerDismiss(bannerDurationMs(next));
-      return next;
-    });
-  });
-
-  useEvent('island-device', (data) => {
-    if (!showHud) return;
-    showBanner({ kind: 'device', data, key: Date.now() });
-  });
-
-  useEvent('island-power', (data) => {
-    if (!showHud) return;
-    showBanner({ kind: 'power', data, key: Date.now() });
-  });
-
-  useEvent('island-notice', (data) => {
-    showBanner({ kind: 'notice', data, key: Date.now() });
-  });
-
-  useEvent('island-weather-alert', (data) => {
-    const next: IslandBanner = { kind: 'weatherAlert', data, key: Date.now() };
-    if (dndActiveRef.current && dndDeferTimers) {
-      deferredBannersRef.current = pushDeferredBanner(deferredBannersRef.current, {
-        banner: next,
-        queuedAt: Date.now(),
-      });
-      return;
-    }
-    showBanner(next);
-  });
-
-  const enqueueBanner = useCallback((item: QueuedBanner) => {
-    bannerQueueRef.current = enqueueBannerItem(bannerQueueRef.current, item);
-  }, []);
-
-  useEffect(() => {
-    if (queueNextTimerRef.current !== null) {
-      window.clearTimeout(queueNextTimerRef.current);
-      queueNextTimerRef.current = null;
-    }
-    if (banner !== null || bannerQueueRef.current.length === 0) return;
-    if (dndActiveRef.current || modeRef.current === 'expanded' || askModeRef.current || voiceOpenRef.current) {
-      return;
-    }
-    queueNextTimerRef.current = window.setTimeout(() => {
-      queueNextTimerRef.current = null;
-      if (bannerRef.current !== null || dndActiveRef.current) return;
-      const next = bannerQueueRef.current.shift();
-      if (!next) return;
-      if (next.chime && pomoPrefs.soundOn && settings?.notes?.reminderSound !== false) {
-        triggerReminderChime();
-      }
-      showBanner({ ...next.banner, key: Date.now() });
-    }, 550);
-    return () => {
-      if (queueNextTimerRef.current !== null) {
-        window.clearTimeout(queueNextTimerRef.current);
-        queueNextTimerRef.current = null;
-      }
-    };
-  }, [banner, pomoPrefs.soundOn, settings?.notes?.reminderSound, showBanner]);
-
-  useEvent('island-health-reminder', (payload) => {
-    if (modeRef.current === 'expanded' && !payload.preview) return;
-    const next: IslandBanner = { kind: 'healthReminder', data: payload, key: Date.now() };
-    const cur = bannerRef.current;
-    if (
-      !payload.preview &&
-      cur &&
-      (cur.kind === 'healthReminder' || cur.kind === 'reminder' || cur.kind === 'drift' || cur.kind === 'weatherAlert')
-    ) {
-      enqueueBanner({ banner: next });
-      return;
-    }
-    showBanner(next);
-  });
-
-  useEvent('island-dnd-changed', (status) => {
-    const wasActive = dndActiveRef.current;
-    dndActiveRef.current = status.active;
-    if (dndFlushTimerRef.current !== null) {
-      window.clearTimeout(dndFlushTimerRef.current);
-      dndFlushTimerRef.current = null;
-    }
-    if (wasActive && !status.active && deferredBannersRef.current.length > 0) {
-      dndFlushTimerRef.current = window.setTimeout(() => {
-        dndFlushTimerRef.current = null;
-        if (dndActiveRef.current) return;
-        const valid = filterValidDeferredBanners(deferredBannersRef.current, Date.now(), dndMaxDeferMs);
-        deferredBannersRef.current = [];
-        if (valid.length === 0) return;
-        if (bannerRef.current !== null) {
-          for (const item of valid) {
-            enqueueBanner(item);
-          }
-          return;
-        }
-        const [first, ...rest] = valid;
-        for (const item of rest) {
-          enqueueBanner(item);
-        }
-        if (first!.chime && pomoPrefs.soundOn && settings?.notes?.reminderSound !== false) {
-          triggerReminderChime();
-        }
-        showBanner({ ...first!.banner, key: Date.now() });
-      }, 1500);
-    }
-  });
-
-  useEffect(() => {
-    void screenRecord
-      .dndStatus()
-      .then((st) => {
-        dndActiveRef.current = st.active;
-      })
-      .catch(() => undefined);
-    return () => {
-      if (dndFlushTimerRef.current !== null) {
-        window.clearTimeout(dndFlushTimerRef.current);
-      }
-    };
-  }, []);
-
-  useEvent('screen-record-island', (payload) => {
-    setScreenTimeData(payload);
-    if (
-      payload.triggerDriftBanner &&
-      !dndActiveRef.current &&
-      modeRef.current !== 'expanded' &&
-      bannerRef.current?.kind !== 'drift'
-    ) {
-      showBanner({ kind: 'drift', data: payload, key: Date.now() });
-    }
-  });
-
-  useEvent('notes-trigger-fired', (p) => {
-    loadTriggers();
-    if (!replaceToasts) return;
-    const next: IslandBanner = {
-      kind: 'reminder',
-      title: p.trigger.linePreview.trim() || p.trigger.rawToken,
-      trigger: p.trigger,
-      key: Date.now(),
-    };
-    if (dndActiveRef.current && dndDeferTimers) {
-      deferredBannersRef.current = pushDeferredBanner(deferredBannersRef.current, {
-        banner: next,
-        queuedAt: Date.now(),
-        chime: true,
-      });
-      return;
-    }
-    showBanner(next);
-  });
-
-  useEvent('clipboard-changed', (p) => {
-    clipsDirtyRef.current = true;
-    if (dropdown === 'shelf' || (modeRef.current === 'expanded' && activeRef.current === 'shelf')) {
-      loadRecentClips();
-    }
-    if (
-      !showCopy ||
-      !p.isNew ||
-      dropdown !== null ||
-      modeRef.current === 'expanded' ||
-      askModeRef.current !== null ||
-      voiceOpenRef.current ||
-      Date.now() < suppressCopyUntilRef.current
-    ) {
-      return;
-    }
-    void clipboard
-      .get(p.id)
-      .then((clip) => {
-        if (modeRef.current === 'expanded' || askModeRef.current !== null || voiceOpenRef.current) return;
-        showBanner({ kind: 'copy', clip, key: Date.now() });
-      })
-      .catch(() => undefined);
-  });
+  }, [mode, active, dropdown, setWeatherTyping, setFocusTyping, setLyricsOpen]);
 
   /* ── 活动排布与面板序列 ── */
   const mediaPlaying = showMedia && Boolean(media?.active && media.playing);
@@ -1154,78 +756,8 @@ export default function IslandView() {
 
   const events = useMemo(() => triggersToEvents(triggers), [triggers]);
   const pendingTodoCount = useMemo(() => countPendingNoteTodos(noteItems), [noteItems]);
-  const focusList = useMemo(() => activeFocusList(triggers, now, quickTimers), [triggers, now, quickTimers]);
-  const focus = focusList[0] ?? null;
   const upcoming = useMemo(() => nextEvent(events, now), [events, now]);
   const yp = useMemo(() => yearProgress(now), [now]);
-
-  useEffect(() => {
-    saveQuickTimers(quickTimers);
-  }, [quickTimers]);
-
-  // 确保即使在混排模式停留在静态槽位（未开 1Hz 刷新）时，后台倒计时仍准点到期
-  useEffect(() => {
-    let soonest = Infinity;
-    for (const q of quickTimers) {
-      if (q.paused || q.mode === 'stopwatch') continue;
-      if (q.endAtMs < soonest) soonest = q.endAtMs;
-    }
-    if (!Number.isFinite(soonest)) return;
-    const delay = Math.max(80, soonest - Date.now() + 40);
-    const tid = window.setTimeout(() => setNow(Date.now()), delay);
-    return () => window.clearTimeout(tid);
-  }, [quickTimers]);
-
-  // 岛内多计时器自然到期：播放提示音 + 累加今日番茄数；若还有其他计时器在缺口循环运行，以非侵入副条轻提示而不打断主条
-  useEffect(() => {
-    const expired = quickTimers.filter((q) => !q.paused && q.mode !== 'stopwatch' && now >= q.endAtMs);
-    if (expired.length === 0) return;
-    const remaining = quickTimers.filter((q) => !expired.includes(q));
-    const last = expired[expired.length - 1]!;
-    const finishedMode: 'focus' | 'break' = last.mode === 'break' ? 'break' : 'focus';
-    const focusDoneCount = expired.filter((q) => q.mode !== 'break').length;
-    setQuickTimers(remaining);
-    if (remaining.length === 0) {
-      setCompletedMode(finishedMode);
-    }
-    if (focusDoneCount > 0) {
-      setCompletedToday((prev) => {
-        const next = prev + focusDoneCount;
-        saveCompletedToday(next);
-        return next;
-      });
-    }
-    const doneTitle =
-      last.label.trim()
-        ? `${last.label.trim()} · ${finishedMode === 'break' ? t('island.breakDone') : t('island.focusDone')}`
-        : finishedMode === 'break'
-          ? t('island.breakDone')
-          : t('island.focusDone');
-    if (dndActiveRef.current && dndDeferTimers) {
-      deferredBannersRef.current = pushDeferredBanner(deferredBannersRef.current, {
-        banner: {
-          kind: 'reminder',
-          title: doneTitle,
-          trigger: null,
-          key: Date.now(),
-        },
-        queuedAt: Date.now(),
-        chime: true,
-      });
-      return;
-    }
-    if (pomoPrefs.soundOn && settings?.notes?.reminderSound !== false) {
-      triggerReminderChime();
-    }
-    if (modeRef.current !== 'expanded' || active !== 'focus') {
-      showBanner({
-        kind: 'reminder',
-        title: doneTitle,
-        trigger: null,
-        key: Date.now(),
-      });
-    }
-  }, [quickTimers, now, pomoPrefs.soundOn, settings?.notes?.reminderSound, showBanner, t, active, dndDeferTimers]);
 
   const showWeatherOrbit = !toolbar && weatherWidgetOn && weatherCompact && weatherSnap !== null && weatherSnap.temperature !== null;
   const screenTimeWidgetOn =
@@ -1275,9 +807,6 @@ export default function IslandView() {
   const activeLyricIdx = mediaActive ? activeLyricIndex(syncedLines, liveMediaPos) : -1;
   const activeLyricText = activeLyricIdx >= 0 ? syncedLines[activeLyricIdx]?.text ?? null : null;
 
-  const showingAsk = askMode !== null;
-  const showingVoice = !showingAsk && voiceOpen;
-  const showingBanner = !showingAsk && !showingVoice && banner !== null;
   const adaptiveScale = useMemo(() => computeAdaptiveScale(sizeMode, screenW), [sizeMode, screenW]);
   const lyricPillW = useMemo(
     () => adaptiveLyricPillWidth(activeLyricText, adaptiveScale),
@@ -1457,22 +986,7 @@ export default function IslandView() {
     };
   }, [eqVisible]);
 
-  // 展开「系统状态」或「双卡轻组件」时订阅 1Hz 系统遥测；循环模式勾选 system 槽时仅低频 10s 拉取快照
-  const sysVisible = dropdown === 'system' || (
-    !showingAsk && !showingVoice && !showingBanner && mode === 'expanded' && (active === 'system' || active === 'bento')
-  );
-  const tickerNeedsSystem = isTickerMode && tickerItems.includes('system');
   const tickerNeedsInput = isTickerMode && tickerItems.includes('input');
-  useEffect(() => {
-    if (!tickerNeedsSystem || sysVisible) return;
-    const pull = () => {
-      if (document.hidden) return;
-      void island.systemGet().then(setSysSnap).catch(() => undefined);
-    };
-    pull();
-    const id = window.setInterval(pull, 10_000);
-    return () => window.clearInterval(id);
-  }, [tickerNeedsSystem, sysVisible]);
   useEffect(() => {
     if (!tickerNeedsInput || tick) return;
     void inputStats
@@ -1483,26 +997,6 @@ export default function IslandView() {
       })
       .catch(() => undefined);
   }, [tickerNeedsInput, tick]);
-  useEffect(() => {
-    if (!sysVisible) {
-      setCpuHistory(null);
-      void island.watchSystem(false).catch(() => undefined);
-      return;
-    }
-    void island.watchSystem(true).catch(() => undefined);
-    return () => {
-      void island.watchSystem(false).catch(() => undefined);
-    };
-  }, [sysVisible]);
-
-  useEvent('island-system', (snap) => {
-    if (!sysVisible) return;
-    setSysSnap(snap);
-    setMicMuted(snap.micMuted);
-    setKeepAwake(snap.keepAwake);
-    const at = Date.now();
-    setCpuHistory((history) => appendCpuSample(history, snap, at));
-  });
 
   // 展开灵动岛后延迟 260ms 后台静默预热命令中心与最近剪贴板（完全避开展开动画帧），滚切时首帧即完整、零卡顿零闪烁
   useEffect(() => {
@@ -1586,7 +1080,7 @@ export default function IslandView() {
       setNavDir(0);
       setMode((m) => (m === 'collapsed' ? 'peek' : m));
     }, peekDelay);
-  }, [clearHoverTimer]);
+  }, [clearHoverTimer, bannerRef]);
 
   useEvent('island-hover', (p) => {
     pointerInsideRef.current = p.inside;
@@ -1637,35 +1131,7 @@ export default function IslandView() {
       setTickerDir(action.step);
       setTickerKey((cur) => stepTickerKey(tickerSlotsRef.current, cur, action.step));
     } else if (action.kind === 'toggle-demo-timers') {
-      const nowMs = Date.now();
-      setQuickTimers((prev) => {
-        if (prev.some((q) => q.id?.startsWith('dev-demo-'))) {
-          return prev.filter((q) => !q.id?.startsWith('dev-demo-'));
-        }
-        const demo1: QuickFocusTimer = {
-          id: 'dev-demo-1',
-          mode: 'focus',
-          totalMs: 25 * 60_000,
-          endAtMs: nowMs + 18 * 60_000 + 42_000,
-          paused: false,
-          remainingMs: 18 * 60_000 + 42_000,
-          label: 'Deep Work',
-          color: '#7c84ff',
-        };
-        const demo2: QuickFocusTimer = {
-          id: 'dev-demo-2',
-          mode: 'stopwatch',
-          totalMs: 60_000,
-          endAtMs: nowMs,
-          startedAtMs: nowMs - 4 * 60_000 - 15_000,
-          elapsedMs: 0,
-          paused: false,
-          remainingMs: 0,
-          label: 'Stopwatch',
-          color: '#4dc28a',
-        };
-        return [...prev.slice(0, Math.max(0, MAX_CONCURRENT_TIMERS - 2)), demo1, demo2];
-      });
+      toggleDemoTimers();
     } else if (action.kind === 'trigger-banner') {
       setAskMode(null);
       setVoiceOpen(false);
@@ -1889,35 +1355,7 @@ export default function IslandView() {
     cycleWidget(delta > 0 ? 1 : -1);
   };
 
-  const handleSyncControlsSystem = useCallback((snap: IslandControlsSnapshot) => {
-    setSysSnap((prev) => {
-      if (
-        prev &&
-        prev.volume === snap.volume &&
-        prev.muted === snap.muted &&
-        prev.micMuted === snap.micMuted &&
-        prev.keepAwake === snap.keepAwake
-      ) {
-        return prev;
-      }
-      return prev
-        ? { ...prev, volume: snap.volume, muted: snap.muted, micMuted: snap.micMuted, keepAwake: snap.keepAwake }
-        : prev;
-    });
-    setMicMuted((prev) => (prev === snap.micMuted ? prev : snap.micMuted));
-    setKeepAwake((prev) => (prev === snap.keepAwake ? prev : snap.keepAwake));
-  }, []);
-
   /* ── 动作回调 ── */
-  const handleMediaControl = useCallback((action: MediaAction, positionMs?: number) => {
-    if (action === 'toggle') {
-      setMedia((m) => (m ? { ...m, playing: !m.playing, updatedAtMs: Date.now() } : m));
-    } else if (action === 'seek' && positionMs !== undefined) {
-      setMedia((m) => (m ? { ...m, positionMs, updatedAtMs: Date.now() } : m));
-    }
-    void island.mediaControl(action, positionMs).catch(() => undefined);
-  }, []);
-
   const handleToggleTodo = useCallback(
     (item: IslandTodoItem) => {
       const note = noteItemsRef.current.find((n) => n.id === item.noteId);
@@ -1961,148 +1399,6 @@ export default function IslandView() {
     },
     [loadNotes, t],
   );
-
-  const updatePomoPrefs = useCallback((patch: Partial<PomodoroPrefs>) => {
-    setPomoPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      savePomodoroPrefs(next);
-      return next;
-    });
-  }, []);
-
-  const startQuickFocus = (
-    minutes: number,
-    focusMode: FocusTimerMode = 'focus',
-    opts?: StartQuickTimerOptions,
-  ) => {
-    const t0 = Date.now();
-    setCompletedMode(null);
-    const id = `qt-${t0}-${Math.random().toString(36).slice(2, 6)}`;
-    setQuickTimers((prev) => {
-      if (prev.length >= MAX_CONCURRENT_TIMERS) return prev;
-      const color = opts?.color ?? pickNextTimerColor(prev, focusMode);
-      const next: QuickFocusTimer =
-        focusMode === 'stopwatch'
-          ? {
-              id,
-              mode: 'stopwatch',
-              totalMs: 60_000,
-              endAtMs: t0,
-              startedAtMs: t0,
-              elapsedMs: 0,
-              paused: false,
-              remainingMs: 0,
-              label: opts?.label?.trim() || t('island.stopwatchMode'),
-              color,
-              icon: opts?.icon ?? 'stopwatch',
-            }
-          : {
-              id,
-              mode: focusMode,
-              totalMs: Math.max(1, Math.round(minutes)) * 60_000,
-              endAtMs: t0 + Math.max(1, Math.round(minutes)) * 60_000,
-              paused: false,
-              remainingMs: Math.max(1, Math.round(minutes)) * 60_000,
-              label:
-                opts?.label?.trim() ||
-                (focusMode === 'break' ? t('island.breakMode') : t('island.focusQuickLabel', { minutes })),
-              color,
-              icon: opts?.icon ?? (focusMode === 'break' ? 'coffee' : 'timer'),
-            };
-      return [...prev, next];
-    });
-    setTickerDir(1);
-    setTickerKey(`timer:${id}`);
-  };
-
-  const toggleFocus = (f: FocusState) => {
-    if (f.source === 'quick') {
-      setQuickTimers((prev) =>
-        prev.map((item, idx) => {
-          const itemId = item.id || `quick-${item.mode ?? 'focus'}-${idx}`;
-          if (itemId !== f.id) return item;
-          const t0 = Date.now();
-          if (item.mode === 'stopwatch') {
-            if (item.paused) {
-              return { ...item, paused: false, startedAtMs: t0 };
-            }
-            const elapsed = (item.elapsedMs ?? 0) + Math.max(0, t0 - (item.startedAtMs ?? t0));
-            return { ...item, paused: true, elapsedMs: elapsed };
-          }
-          if (item.paused) {
-            return { ...item, paused: false, endAtMs: t0 + item.remainingMs };
-          }
-          return { ...item, paused: true, remainingMs: Math.max(0, item.endAtMs - t0) };
-        }),
-      );
-      return;
-    }
-    if (!f.trigger) return;
-    void notes
-      .triggerAction(f.trigger.id, f.paused ? 'resume' : 'pause')
-      .then(loadTriggers)
-      .catch(() => undefined);
-  };
-
-  const extendFocus = (f: FocusState, extraMs = 5 * 60_000) => {
-    const extra = Math.max(60_000, extraMs);
-    if (f.source === 'quick') {
-      setQuickTimers((prev) =>
-        prev.map((item, idx) => {
-          const itemId = item.id || `quick-${item.mode ?? 'focus'}-${idx}`;
-          if (itemId !== f.id || item.mode === 'stopwatch') return item;
-          return {
-            ...item,
-            totalMs: item.totalMs + extra,
-            endAtMs: item.endAtMs + extra,
-            remainingMs: item.remainingMs + extra,
-          };
-        }),
-      );
-      return;
-    }
-    if (!f.trigger) return;
-    void notes
-      .triggerAction(f.trigger.id, 'snooze', extra)
-      .then(loadTriggers)
-      .catch(() => undefined);
-  };
-
-  const adjustFocusMs = (f: FocusState, nextRemainingMs: number) => {
-    if (f.source !== 'quick') return;
-    const clamped = Math.max(60_000, nextRemainingMs);
-    const t0 = Date.now();
-    setQuickTimers((prev) =>
-      prev.map((item, idx) => {
-        const itemId = item.id || `quick-${item.mode ?? 'focus'}-${idx}`;
-        if (itemId !== f.id || item.mode === 'stopwatch') return item;
-        return {
-          ...item,
-          totalMs: Math.max(item.totalMs, clamped),
-          remainingMs: clamped,
-          endAtMs: item.paused ? item.endAtMs : t0 + clamped,
-        };
-      }),
-    );
-  };
-
-  const stopFocus = (f: FocusState) => {
-    if (f.source === 'quick') {
-      setQuickTimers((prev) =>
-        prev.filter((item, idx) => {
-          const itemId = item.id || `quick-${item.mode ?? 'focus'}-${idx}`;
-          return itemId !== f.id;
-        }),
-      );
-      setCompletedMode(null);
-      return;
-    }
-    if (!f.trigger) return;
-    void notes
-      .triggerAction(f.trigger.id, 'complete')
-      .then(loadTriggers)
-      .catch(() => undefined);
-  };
 
   const bubbleActionRef = useRef((kind: ActivityKind) => {
     void kind;
@@ -2199,49 +1495,6 @@ export default function IslandView() {
     void notes.quickCreate({ openWindow: true }).catch(() => undefined);
   };
 
-  const handleSetVolume = (level: number | null, muted: boolean | null) => {
-    suppressVolUntilRef.current = Date.now() + 700;
-    setSysSnap((s) =>
-      s
-        ? {
-            ...s,
-            volume: level !== null ? level : s.volume,
-            muted: muted !== null ? muted : level !== null && level > 0.01 ? false : s.muted,
-          }
-        : s,
-    );
-    void island.setVolume(level, muted).catch(() => undefined);
-  };
-
-  const handleToggleMic = () => {
-    if (micMuted === null) return;
-    const next = !micMuted;
-    setMicMuted(next);
-    setSysSnap((s) => (s ? { ...s, micMuted: next } : s));
-    void island
-      .setMicMute(next)
-      .then((actual) => {
-        setMicMuted(actual);
-        setSysSnap((s) => (s ? { ...s, micMuted: actual } : s));
-      })
-      .catch(() => {
-        setMicMuted(!next);
-      });
-  };
-
-  const handleToggleAwake = () => {
-    const next = !keepAwake;
-    setKeepAwake(next);
-    setSysSnap((s) => (s ? { ...s, keepAwake: next } : s));
-    void island
-      .setKeepAwake(next)
-      .then((actual) => {
-        setKeepAwake(actual);
-        setSysSnap((s) => (s ? { ...s, keepAwake: actual } : s));
-      })
-      .catch(() => undefined);
-  };
-
   const handleCycleIslandStyle = useCallback(() => {
     const next: 'attached' | 'floating' = floating ? 'attached' : 'floating';
     void useSettingsStore
@@ -2283,7 +1536,7 @@ export default function IslandView() {
     clearBannerTimer();
     setBanner(null);
     void screenRecord.islandState().then(setScreenTimeData).catch(() => undefined);
-  }, [clearBannerTimer]);
+  }, [clearBannerTimer, setBanner]);
   const screenTimeRestRemainMin =
     screenTimeData?.restUntilMs && screenTimeData.restUntilMs > now
       ? Math.max(0, Math.floor((screenTimeData.restUntilMs - now) / 60_000))
@@ -3055,27 +2308,27 @@ export default function IslandView() {
                         animate="animate"
                         exit="exit"
                       >
-                        {active === 'media' && (
-                          <MediaPanel
-                            media={media}
-                            artUrl={artUrl}
-                            accentColor={albumAccent}
-                            lyrics={lyrics}
-                            lyricsLoading={lyricsLoading}
-                            lyricsOpen={lyricsOpen}
-                            onToggleLyrics={() => setLyricsOpen((v) => !v)}
-                            now={now}
-                            volume={sysSnap?.volume}
-                            muted={sysSnap?.muted}
-                            onSetVolume={handleSetVolume}
-                            canCycle={panels.length > 1}
-                            heroManaged
-                            onControl={handleMediaControl}
-                            onCycleWidget={() => cycleWidget(1)}
-                            onInteractingChange={handleInteractingChange}
-                          />
-                        )}
                         <Suspense fallback={null}>
+                          {active === 'media' && (
+                            <MediaPanel
+                              media={media}
+                              artUrl={artUrl}
+                              accentColor={albumAccent}
+                              lyrics={lyrics}
+                              lyricsLoading={lyricsLoading}
+                              lyricsOpen={lyricsOpen}
+                              onToggleLyrics={() => setLyricsOpen((v) => !v)}
+                              now={now}
+                              volume={sysSnap?.volume}
+                              muted={sysSnap?.muted}
+                              onSetVolume={handleSetVolume}
+                              canCycle={panels.length > 1}
+                              heroManaged
+                              onControl={handleMediaControl}
+                              onCycleWidget={() => cycleWidget(1)}
+                              onInteractingChange={handleInteractingChange}
+                            />
+                          )}
                           {renderWidget(active)}
                           {active === 'bento' && (
                             <BentoPanel
@@ -3095,8 +2348,8 @@ export default function IslandView() {
                               onJumpPanel={(p) => switchPanel(p)}
                             />
                           )}
+                          {active === 'input' && <InputPanel tick={tick} report={report} now={now} />}
                         </Suspense>
-                        {active === 'input' && <InputPanel tick={tick} report={report} now={now} />}
                       </motion.div>
                     </AnimatePresence>
 
