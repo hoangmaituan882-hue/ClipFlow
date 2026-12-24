@@ -6,7 +6,7 @@
 
 use tauri::{AppHandle, Emitter};
 
-use crate::platform::{self, FloatingKind};
+use crate::platform::{self, FloatingKind, PopupDismissFlag};
 use crate::{lifecycle, wm};
 
 pub const WINDOW: &str = "spotlight";
@@ -25,8 +25,20 @@ fn create(app: &AppHandle) {
         .resizable(false)
         .shadow(false)
         .inner_size(WIDTH, HEIGHT);
-    if let Err(err) = platform::build_floating(builder, FloatingKind::Panel) {
-        tracing::warn!("创建输入翻译窗口失败：{err}");
+    match platform::build_floating(builder, FloatingKind::Panel) {
+        Ok(window) => {
+            let win_clone = window.clone();
+            window.on_window_event(move |ev| match ev {
+                tauri::WindowEvent::Destroyed => {
+                    platform::set_popup_dismiss_flag(PopupDismissFlag::Spotlight, false);
+                }
+                tauri::WindowEvent::Focused(false) if !platform::is_window_visible(&win_clone) => {
+                    platform::set_popup_dismiss_flag(PopupDismissFlag::Spotlight, false);
+                }
+                _ => {}
+            });
+        }
+        Err(err) => tracing::warn!("创建输入翻译窗口失败：{err}"),
     }
 }
 
@@ -55,6 +67,7 @@ pub fn show(app: &AppHandle) {
                     .clamp(min_h, max_h);
                 let _ = platform::set_bounds(&window, x, y, w as u32, cur_h);
             }
+            platform::set_popup_dismiss_flag(PopupDismissFlag::Spotlight, true);
             let _ = window.show();
             let _ = platform::take_focus(&window);
             let _ = app.emit_to(WINDOW, "spotlight-show", ());

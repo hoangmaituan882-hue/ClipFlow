@@ -119,7 +119,6 @@ const LEGACY_PLATFORM_ALLOWLIST = new Set([
   'src-tauri/src/main.rs',
   'src-tauri/src/error.rs',
   // 待迁入 platform/ 的 Tauri 壳层与硬件后端历史存量
-  'src-tauri/src/tray.rs',
   'src-tauri/src/update.rs',
   'src-tauri/src/webview_env.rs',
   'src-tauri/src/wm.rs',

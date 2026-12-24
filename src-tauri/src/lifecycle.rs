@@ -323,7 +323,10 @@ fn reap_zombie_overlays(app: &AppHandle) {
         }
     }
     if !crate::clipboard::ghost::is_active() {
-        if let Some(w) = app.get_webview_window(crate::clipboard::ghost::LABEL) {
+        if crate::platform::is_native_ghost_visible() {
+            tracing::warn!("检测到残留的原生 clip-ghost 顶层浮窗，已强制隐藏");
+            crate::clipboard::ghost::end(app);
+        } else if let Some(w) = app.get_webview_window(crate::clipboard::ghost::LABEL) {
             if crate::platform::is_window_visible(&w) {
                 tracing::warn!("检测到残留的 clip-ghost 顶层浮窗，已强制隐藏");
                 crate::clipboard::ghost::end(app);
@@ -339,6 +342,10 @@ fn reap_zombie_overlays(app: &AppHandle) {
         }
     }
     if !crate::translate::selection::is_button_active() {
+        if crate::platform::is_native_selection_button_visible() {
+            tracing::warn!("检测到残留的原生划词按钮浮窗，已强制隐藏");
+            let _ = crate::platform::hide_native_selection_button();
+        }
         if let Some(w) = app.get_webview_window(crate::translate::selection::BUTTON_WINDOW) {
             if crate::platform::is_window_visible(&w) {
                 tracing::warn!("检测到残留的划词按钮浮窗，已强制隐藏");

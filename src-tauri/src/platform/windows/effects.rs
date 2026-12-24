@@ -1223,3 +1223,71 @@ pub fn set_hwnd_capturable(handle: u64, visible: bool) {
     // SAFETY: 句柄来自本进程创建的窗口。
     let _ = unsafe { SetWindowDisplayAffinity(hwnd(handle), affinity) };
 }
+
+/// 同步 Win32 原生上下文菜单（托盘右键菜单）的深浅色主题。
+///
+/// 通过 `uxtheme.dll` 序号导出：
+/// - `#135` `SetPreferredAppMode`（Win10 1903+）：`None => 1 (AllowDark)`、`Some(true) => 2 (ForceDark)`、`Some(false) => 3 (ForceLight)`；
+/// - `#136` `FlushMenuThemes()`：立即刷新菜单主题缓存。
+/// 低版本系统或导出不可用时静默安全降级。
+pub fn sync_native_menu_theme(dark: Option<bool>) {
+    use std::sync::OnceLock;
+    use windows::core::{w, PCSTR};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
+    type FlushMenuThemesFn = unsafe extern "system" fn();
+
+    struct UxThemeMenuApi {
+        set_mode: Option<SetPreferredAppModeFn>,
+        flush: Option<FlushMenuThemesFn>,
+    }
+
+    let build = super::system_info::windows_build();
+    if build < 17763 {
+        return;
+    }
+
+    static API: OnceLock<UxThemeMenuApi> = OnceLock::new();
+    let api = API.get_or_init(|| {
+        // SAFETY: 动态解析 uxtheme.dll 稳定序号导出，缺失时返回 None 安全降级；
+        // 模块句柄保留至进程退出以维持 uxtheme 内部 PreferredAppMode 状态。
+        unsafe {
+            let Ok(hmod) = LoadLibraryW(w!("uxtheme.dll")) else {
+                return UxThemeMenuApi {
+                    set_mode: None,
+                    flush: None,
+                };
+            };
+            let set_mode = GetProcAddress(hmod, PCSTR(135usize as *const u8)).map(|p| {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, SetPreferredAppModeFn>(
+                    p,
+                )
+            });
+            let flush = GetProcAddress(hmod, PCSTR(136usize as *const u8)).map(|p| {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, FlushMenuThemesFn>(p)
+            });
+            UxThemeMenuApi { set_mode, flush }
+        }
+    });
+
+    let arg: i32 = if build >= 18362 {
+        match dark {
+            None => 1,        // AllowDark
+            Some(true) => 2,  // ForceDark
+            Some(false) => 3, // ForceLight
+        }
+    } else {
+        i32::from(dark != Some(false)) // Win10 1809 AllowDarkModeForApp(BOOL)
+    };
+
+    // SAFETY: 函数指针均来自 uxtheme.dll 对应序号导出。
+    unsafe {
+        if let Some(set_mode) = api.set_mode {
+            let _ = set_mode(arg);
+        }
+        if let Some(flush) = api.flush {
+            flush();
+        }
+    }
+}

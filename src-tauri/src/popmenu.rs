@@ -12,7 +12,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::AppResult;
-use crate::platform::{self, FloatingKind};
+use crate::platform::{self, FloatingKind, PopupDismissFlag};
 use crate::wm;
 
 pub const WINDOW: &str = "popmenu";
@@ -60,7 +60,14 @@ fn ensure(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         .shadow(false)
         .inner_size(260.0, 360.0);
     match platform::build_floating(builder, FloatingKind::Panel) {
-        Ok(w) => Some(w),
+        Ok(w) => {
+            w.on_window_event(|ev| {
+                if matches!(ev, tauri::WindowEvent::Destroyed) {
+                    platform::set_popup_dismiss_flag(PopupDismissFlag::Popmenu, false);
+                }
+            });
+            Some(w)
+        }
         Err(err) => {
             tracing::warn!("创建菜单窗口失败：{err}");
             None
@@ -138,6 +145,7 @@ pub fn place(
         if !platform::is_window_visible(&w) {
             let _ = w.hide();
         }
+        platform::set_popup_dismiss_flag(PopupDismissFlag::Popmenu, true);
         let _ = w.show();
         let _ = platform::take_focus(&w);
     })?;
@@ -207,6 +215,7 @@ pub fn is_open() -> bool {
 }
 
 pub fn hide(app: &AppHandle) {
+    platform::set_popup_dismiss_flag(PopupDismissFlag::Popmenu, false);
     if let Some(w) = app.get_webview_window(WINDOW) {
         platform::hide_window(&w);
     }

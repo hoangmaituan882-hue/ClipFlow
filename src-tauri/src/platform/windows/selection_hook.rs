@@ -9,7 +9,9 @@
 //!
 //! 和长截图的钩子一样：专用线程 + 消息循环，回调里只做轻量判断和一次 channel 发送。
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::OnceLock;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -29,10 +31,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::error::{AppError, AppResult};
-use crate::platform::{PhysicalRect, SelectionEvent};
+use crate::platform::{PhysicalRect, PopupDismissFlag, SelectionEvent};
 
 /// 拖动距离达到这么多物理像素才算"拖选"（150% 缩放下约 6 个逻辑像素）
 const DRAG_MIN: i32 = 9;
+
+/// 仅当开启划词悬浮按钮且跟随模式为 `"text"` 时才允许双击/三击预热 UI Automation
+static WARM_UP_ENABLED: AtomicBool = AtomicBool::new(false);
+/// 当前需要依赖 `PointerDown` 判定外部点击的活跃浮层位图（见 `PopupDismissFlag`）
+static DISMISS_WATCH_MASK: AtomicU32 = AtomicU32::new(0);
 
 struct Down {
     at: POINT,
@@ -107,7 +114,7 @@ pub fn install(tx: Sender<SelectionEvent>) -> AppResult<Guard> {
                     }
                 }
                 let mut msg = MSG::default();
-                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -136,8 +143,31 @@ pub fn set_button_rect(rect: Option<PhysicalRect>) {
     }
 }
 
+/// 控制是否允许在双击/三击文本光标时预热 UI Automation。
+pub fn set_warm_up_enabled(on: bool) {
+    WARM_UP_ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// 更新活跃浮层外部点击监听位图；无任何活跃浮层且无悬浮按钮时跳过 `PointerDown` 派发。
+pub fn set_popup_dismiss_flag(flag: PopupDismissFlag, open: bool) {
+    let bit = flag as u32;
+    if open {
+        DISMISS_WATCH_MASK.fetch_or(bit, Ordering::Relaxed);
+    } else {
+        DISMISS_WATCH_MASK.fetch_and(!bit, Ordering::Relaxed);
+    }
+}
+
 fn is_ibeam_cursor() -> bool {
-    // SAFETY: 只读查询；系统共享光标句柄不需要释放。
+    static IBEAM: OnceLock<isize> = OnceLock::new();
+    let ibeam = *IBEAM.get_or_init(|| {
+        // SAFETY: 系统共享光标句柄在进程生命周期内稳定有效，不需要释放。
+        unsafe { LoadCursorW(None, IDC_IBEAM).map_or(0, |h| h.0 as isize) }
+    });
+    if ibeam == 0 {
+        return false;
+    }
+    // SAFETY: 只读查询。
     unsafe {
         let mut info = CURSORINFO {
             cbSize: std::mem::size_of::<CURSORINFO>() as u32,
@@ -146,7 +176,7 @@ fn is_ibeam_cursor() -> bool {
         if GetCursorInfo(&mut info).is_err() {
             return false;
         }
-        LoadCursorW(None, IDC_IBEAM).is_ok_and(|ibeam| ibeam == info.hCursor)
+        info.hCursor.0 as isize == ibeam
     }
 }
 
@@ -198,8 +228,11 @@ fn handle(msg: u32, pt: POINT) -> bool {
                     send(&st, SelectionEvent::ButtonClicked);
                     return true;
                 }
-                // 翻译面板 / 右键菜单 / Spotlight 靠它知道"点了面板外面"（不依赖键盘焦点）
-                send(&st, SelectionEvent::PointerDown);
+                // 翻译面板 / 右键菜单 / Spotlight / Resume / 划词按钮靠它知道"点了面板外面"（不依赖键盘焦点）；
+                // 无任何活跃浮层时跳过发送，避免日常桌面点击唤醒 UI 线程
+                if DISMISS_WATCH_MASK.load(Ordering::Relaxed) != 0 || st.button.is_some() {
+                    send(&st, SelectionEvent::PointerDown);
+                }
                 if st.button.is_some() {
                     send(&st, SelectionEvent::Dismiss);
                 }
@@ -224,7 +257,8 @@ fn handle(msg: u32, pt: POINT) -> bool {
                 };
                 st.last_click = Some((pt, now, clicks));
                 let ibeam = is_ibeam_cursor();
-                if ibeam {
+                // 单击绝不唤醒 UIA；仅在开启跟随文段且双击/三击选字时预热
+                if ibeam && clicks >= 2 && WARM_UP_ENABLED.load(Ordering::Relaxed) {
                     warm_up_pt = Some((pt.x, pt.y));
                 }
                 st.down = Some(Down {
@@ -272,7 +306,10 @@ fn handle(msg: u32, pt: POINT) -> bool {
             }
             WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 st.down = None;
-                if msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL {
+                if msg != WM_MOUSEWHEEL
+                    && msg != WM_MOUSEHWHEEL
+                    && (DISMISS_WATCH_MASK.load(Ordering::Relaxed) != 0 || st.button.is_some())
+                {
                     send(&st, SelectionEvent::PointerDown);
                 }
                 if st.button.is_some() {
@@ -283,11 +320,38 @@ fn handle(msg: u32, pt: POINT) -> bool {
             _ => false,
         }
     };
-    // 锁外唤醒 UIA，绝不在 WH_MOUSE_LL 持锁期间调用外部模块
+    // 锁外唤醒 UIA，绝不在 WH_MOUSE_LL 持锁期间调用外部模块；前台是本进程窗口时跳过
     if let Some((x, y)) = warm_up_pt {
-        super::elements::warm_up(x, y);
+        let is_own_fg = super::window_enum::foreground_window()
+            .is_some_and(super::window_enum::is_own_window);
+        if !is_own_fg {
+            super::elements::warm_up(x, y);
+        }
     }
     swallow
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popup_dismiss_mask_tracks_independent_flags() {
+        DISMISS_WATCH_MASK.store(0, Ordering::Relaxed);
+        set_popup_dismiss_flag(PopupDismissFlag::Popmenu, true);
+        set_popup_dismiss_flag(PopupDismissFlag::Translate, true);
+        assert_eq!(
+            DISMISS_WATCH_MASK.load(Ordering::Relaxed),
+            (PopupDismissFlag::Popmenu as u32) | (PopupDismissFlag::Translate as u32)
+        );
+        set_popup_dismiss_flag(PopupDismissFlag::Popmenu, false);
+        assert_eq!(
+            DISMISS_WATCH_MASK.load(Ordering::Relaxed),
+            PopupDismissFlag::Translate as u32
+        );
+        set_popup_dismiss_flag(PopupDismissFlag::Translate, false);
+        assert_eq!(DISMISS_WATCH_MASK.load(Ordering::Relaxed), 0);
+    }
 }
 
 /// 调试版：Windows 的划词判断不问系统，没什么可看的

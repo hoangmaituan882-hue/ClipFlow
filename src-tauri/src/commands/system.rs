@@ -399,6 +399,7 @@ pub async fn toast_show(app: AppHandle, kind: String, message: String) -> AppRes
     let kind = match kind.as_str() {
         "error" => "error",
         "info" => "info",
+        "warn" => "warn",
         _ => "success",
     };
     wm::toast(&app, kind, message);
@@ -409,11 +410,15 @@ pub async fn toast_show(app: AppHandle, kind: String, message: String) -> AppRes
 /// 显示时走的是原生"显示但不激活"，隐藏也要走原生的，只调 Tauri 的 `hide()` 窗口会一直挂着。
 #[tauri::command]
 pub async fn toast_hide(app: AppHandle) -> AppResult<()> {
-    if let Some(w) = tauri::Manager::get_webview_window(&app, wm::TOAST) {
-        // 先排除再藏：藏起来的窗口在下一帧合成之前还可能被抓到
-        wm::conceal_floating(&w);
-        crate::platform::hide_window(&w);
-    }
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        crate::platform::hide_native_toast();
+        if let Some(w) = tauri::Manager::get_webview_window(&ui, wm::TOAST) {
+            // 先排除再藏：藏起来的窗口在下一帧合成之前还可能被抓到
+            wm::conceal_floating(&w);
+            crate::platform::hide_window(&w);
+        }
+    });
     Ok(())
 }
 

@@ -19,7 +19,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::AppResult;
 use crate::platform::{
-    self, FloatingKind, PhysicalRect, SelectionEvent, SelectionWatchGuard, WindowHandle,
+    self, FloatingKind, PhysicalRect, PopupDismissFlag, SelectionEvent, SelectionWatchGuard,
+    WindowHandle,
 };
 use crate::state::state;
 use crate::{clipboard, events, wm};
@@ -128,6 +129,7 @@ pub fn preview_popup(app: &AppHandle, show: bool) {
     if show {
         open_popup(app, PREVIEW_TEXT.into(), None, true);
     } else if PREVIEW.swap(false, Ordering::SeqCst) {
+        platform::set_popup_dismiss_flag(PopupDismissFlag::Translate, false);
         let ui = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(window) = ui.get_webview_window(WINDOW) {
@@ -268,6 +270,16 @@ pub fn prewarm(app: &AppHandle) {
             Ok(window) => {
                 wm::track_glass(&window);
                 apply_popup_material(app);
+                let win_clone = window.clone();
+                window.on_window_event(move |ev| match ev {
+                    tauri::WindowEvent::Destroyed => {
+                        platform::set_popup_dismiss_flag(PopupDismissFlag::Translate, false);
+                    }
+                    tauri::WindowEvent::Focused(false) if !platform::is_window_visible(&win_clone) => {
+                        platform::set_popup_dismiss_flag(PopupDismissFlag::Translate, false);
+                    }
+                    _ => {}
+                });
             }
             Err(err) => tracing::warn!("创建翻译气泡失败：{err}"),
         }
@@ -316,6 +328,11 @@ fn prewarm_button(app: &AppHandle) {
             if let Ok(handle) = platform::native_handle(&window) {
                 BUTTON_HANDLE.store(handle, Ordering::SeqCst);
             }
+            window.on_window_event(|ev| {
+                if matches!(ev, tauri::WindowEvent::Destroyed) {
+                    platform::set_popup_dismiss_flag(PopupDismissFlag::SelBtn, false);
+                }
+            });
         }
         Err(err) => tracing::warn!("创建划词按钮失败：{err}"),
     }
@@ -407,7 +424,8 @@ fn open_popup(app: &AppHandle, text: String, at: Option<(i32, i32)>, preview: bo
                 },
             );
             if preview {
-                // 用户正在主窗口里拖滑块，不能把焦点抢走
+                // 用户正在主窗口里拖滑块，不能把焦点抢走；预览模式点外部不收起，无需打开外部点击监听
+                platform::set_popup_dismiss_flag(PopupDismissFlag::Translate, false);
                 let _ = platform::show_without_activate(&window);
                 return;
             }
@@ -416,6 +434,7 @@ fn open_popup(app: &AppHandle, text: String, at: Option<(i32, i32)>, preview: bo
             if !platform::is_window_visible(&window) {
                 let _ = window.hide();
             }
+            platform::set_popup_dismiss_flag(PopupDismissFlag::Translate, true);
             let _ = window.show();
             let _ = platform::take_focus(&window);
         });
@@ -480,6 +499,7 @@ fn reserve_above(
 /// 按当前设置装上或卸下划词钩子。启动时和设置变更时调用。
 pub fn reconfigure(app: &AppHandle) {
     let sel = state(app).settings.read().translate.selection.clone();
+    platform::set_selection_warm_up(sel.show_button && sel.button_follow == "text");
     let wanted = sel.show_button || sel.modifier != "none";
     let mut watch = WATCH.lock();
     if wanted && watch.is_none() {
@@ -508,9 +528,11 @@ pub fn reconfigure(app: &AppHandle) {
     let ui = app.clone();
     if !sel.show_button {
         hide_button(app);
+        platform::set_popup_dismiss_flag(PopupDismissFlag::SelBtn, false);
         // 关掉了就不用留着它占内存；开启时改为首次选字按需创建（show_button 已通过 when_ready 等待就绪），
         // 避免冷启动预建一个闲置 120 秒后仍要销毁的 WebView2 进程
         let _ = app.run_on_main_thread(move || {
+            let _ = platform::hide_native_selection_button();
             if let Some(window) = ui.get_webview_window(BUTTON_WINDOW) {
                 let _ = window.destroy();
             }
@@ -590,17 +612,22 @@ fn reconcile_button(app: &AppHandle) {
         if BUTTON.lock().is_some() {
             return;
         }
-        let Some(window) = ui.get_webview_window(BUTTON_WINDOW) else {
-            return;
+        let native_was_visible = platform::hide_native_selection_button();
+        let webview_was_visible = if let Some(window) = ui.get_webview_window(BUTTON_WINDOW) {
+            let vis = window.is_visible().unwrap_or(false);
+            wm::conceal_floating(&window);
+            platform::hide_window(&window);
+            let _ = window.hide();
+            vis
+        } else {
+            false
         };
         // 不看"窗口显示着没有"：那个状态有时和屏幕上看到的对不上（用户遇到过它说藏了、圆点却还在）。
         // 藏一个已经藏起来的窗口什么也不会发生，直接再藏一次最稳
-        if BUTTON_ON_SCREEN.swap(false, Ordering::SeqCst) || window.is_visible().unwrap_or(false) {
+        if BUTTON_ON_SCREEN.swap(false, Ordering::SeqCst) || native_was_visible || webview_was_visible {
             tracing::info!("划词按钮已经收起，窗口却还在，再藏一次");
         }
-        wm::conceal_floating(&window);
-        platform::hide_window(&window);
-        let _ = window.hide();
+        platform::set_popup_dismiss_flag(PopupDismissFlag::SelBtn, false);
     });
 }
 
@@ -621,7 +648,8 @@ fn outside_click(app: &AppHandle) {
     let is_preview = PREVIEW.load(Ordering::SeqCst);
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
-        // 1. 右键菜单 / Spotlight 若因拿不到焦点未能靠失焦关闭，点外面立即收起
+        // 1. 右键菜单 / Spotlight / Resume 若因拿不到焦点未能靠失焦关闭，点外面立即收起；
+        //    同时对已隐藏/销毁的窗口兜底清理对应监听位，避免因前端直调 hide 导致标志位残留。
         if let Some(menu) = ui.get_webview_window(crate::popmenu::WINDOW) {
             if platform::is_window_visible(&menu) {
                 let on_menu = platform::cursor_position().is_some_and(|c| {
@@ -632,7 +660,11 @@ fn outside_click(app: &AppHandle) {
                 if !on_menu {
                     crate::popmenu::close(&ui);
                 }
+            } else {
+                platform::set_popup_dismiss_flag(PopupDismissFlag::Popmenu, false);
             }
+        } else {
+            platform::set_popup_dismiss_flag(PopupDismissFlag::Popmenu, false);
         }
         if let Some(spot) = ui.get_webview_window(super::spotlight::WINDOW) {
             if platform::is_window_visible(&spot) {
@@ -643,8 +675,13 @@ fn outside_click(app: &AppHandle) {
                 });
                 if !on_spot {
                     platform::hide_window(&spot);
+                    platform::set_popup_dismiss_flag(PopupDismissFlag::Spotlight, false);
                 }
+            } else {
+                platform::set_popup_dismiss_flag(PopupDismissFlag::Spotlight, false);
             }
+        } else {
+            platform::set_popup_dismiss_flag(PopupDismissFlag::Spotlight, false);
         }
         if let Some(resume) = ui.get_webview_window(crate::screen_record::window::RESUME_WINDOW) {
             if platform::is_window_visible(&resume) {
@@ -655,8 +692,13 @@ fn outside_click(app: &AppHandle) {
                 });
                 if !on_resume {
                     platform::hide_window(&resume);
+                    platform::set_popup_dismiss_flag(PopupDismissFlag::Resume, false);
                 }
+            } else {
+                platform::set_popup_dismiss_flag(PopupDismissFlag::Resume, false);
             }
+        } else {
+            platform::set_popup_dismiss_flag(PopupDismissFlag::Resume, false);
         }
 
         // 2. 划词翻译面板
@@ -664,9 +706,11 @@ fn outside_click(app: &AppHandle) {
             return;
         }
         let Some(window) = ui.get_webview_window(WINDOW) else {
+            platform::set_popup_dismiss_flag(PopupDismissFlag::Translate, false);
             return;
         };
         if !platform::is_window_visible(&window) {
+            platform::set_popup_dismiss_flag(PopupDismissFlag::Translate, false);
             return;
         }
         if let Some(point) = platform::outside_click_for_popup(&window) {
@@ -886,13 +930,49 @@ fn show_button(
         platform::screen_patch(rect, below)
     };
     let dark = patch.as_ref().map(|p| brightness(p) < 0.5);
-    let backdrop = patch.as_ref().and_then(png_data_url);
+    let st = state(app);
+    let app_dark = match st.settings.read().appearance.theme.as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => st.visuals.read().dark_mode,
+    };
+    let reduced_motion = st.visuals.read().reduced_motion;
+    let capturable = !(st.capture.is_busy()
+        || st.longshot.is_active()
+        || crate::gif_record::is_active());
+    let native_dark = dark.unwrap_or(app_dark);
+    let sel_owned = sel.clone();
     // 能点的、算"鼠标停在上面"的只有圆点，四周的留边不算
     *BUTTON.lock() = Some(dot_rect);
     platform::set_selection_button_rect(Some(dot_rect));
+    platform::set_popup_dismiss_flag(PopupDismissFlag::SelBtn, true);
 
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
+        if BUTTON_GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        // 原生路径直接消费 `&RgbaImage`，跳过 PNG + base64 编码与 WebView2 进程创建；不支持时回退 WebView 路径
+        if let Some(handle) = platform::show_native_selection_button(platform::NativeSelBtnSpec {
+            rect,
+            scale: s,
+            dark: native_dark,
+            reduced_motion,
+            patch: patch.as_ref(),
+            settings: &sel_owned,
+            capturable,
+        }) {
+            BUTTON_HANDLE.store(handle, Ordering::SeqCst);
+            BUTTON_ON_SCREEN.store(true, Ordering::SeqCst);
+            tracing::info!(
+                generation,
+                want_w = rect.width,
+                want_h = rect.height,
+                "划词按钮显示（原生）"
+            );
+            return;
+        }
+        let backdrop = patch.as_ref().and_then(png_data_url);
         // 按钮不预建，第一次选字时才建（之后常驻一阵，闲置后释放，见 lifecycle.rs）
         crate::lifecycle::when_ready(&ui, BUTTON_WINDOW, prewarm_button, move |ui, window| {
             // 第一次要等窗口建好，这期间又选了别的、或者按钮已经被收起了：这一颗作废
@@ -925,18 +1005,23 @@ fn show_button(
         });
     });
 
-    // 没人理它就自己收起；鼠标停在按钮上时不收
+    // 没人理它就自己收起；鼠标停在按钮上时不收，同时驱动原生按钮悬停缩放
     let timer = app.clone();
     std::thread::spawn(move || {
         let shown = Instant::now();
         let mut hovered_at: Option<Instant> = None;
+        let mut last_hover = false;
         loop {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(50));
             if BUTTON_GEN.load(Ordering::SeqCst) != generation {
                 return;
             }
             let hover =
                 platform::cursor_position().is_some_and(|(cx, cy)| dot_rect.contains_point(cx, cy));
+            if hover != last_hover {
+                last_hover = hover;
+                platform::set_native_selection_button_hover(hover);
+            }
             if hover {
                 hovered_at = Some(Instant::now());
                 continue;
@@ -972,16 +1057,18 @@ fn hide_button(app: &AppHandle) {
     platform::set_selection_button_rect(None);
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
+        let _ = platform::hide_native_selection_button();
         if let Some(window) = ui.get_webview_window(BUTTON_WINDOW) {
             // 按钮是用原生调用"显示但不激活"弹出来的，Tauri 记的可见状态可能没跟上，
             // 隐藏也走原生调用，保证真的藏起来
             wm::conceal_floating(&window);
             platform::hide_window(&window);
             let _ = window.hide();
-            // 这期间又弹出了新的一颗就别动（藏和显示都排在主线程上，顺序和这里看到的一致）
-            if BUTTON.lock().is_none() {
-                BUTTON_ON_SCREEN.store(false, Ordering::SeqCst);
-            }
+        }
+        // 这期间又弹出了新的一颗就别动（藏和显示都排在主线程上，顺序和这里看到的一致）
+        if BUTTON.lock().is_none() {
+            BUTTON_ON_SCREEN.store(false, Ordering::SeqCst);
+            platform::set_popup_dismiss_flag(PopupDismissFlag::SelBtn, false);
         }
     });
     // 稍后再对一次账：万一有还没执行的显示排在了这次隐藏后面

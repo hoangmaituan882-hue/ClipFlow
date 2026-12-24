@@ -1,9 +1,11 @@
 //! 拦截 Windows 原生音量（及 Win10 伴随媒体条）弹出 UI，由 ClipFlow 灵动岛统一接管反馈。
 //!
-//! 采用成熟桌面工具（HideVolumeOSD / ModernFlyouts / Bloom）的三重根治架构，实现真正 0 帧零闪烁与安全还原：
-//! 1. **主层（独立零锁 `WH_KEYBOARD_LL` 线程）**：单独线程仅监听 `VK_VOLUME_UP / DOWN / MUTE`，
-//!    不与全局窗口事件共享线程、回调内零互斥锁（thread-local 投递），彻底避免因线程繁忙触发
-//!    `LowLevelHooksTimeout` 导致的偶发漏拦；交由独立 Core Audio 线程按系统标准 2% 步进调音。
+//! 采用零全局低级键盘钩子的三重架构，实现 0 帧零闪烁与安全还原：
+//! 1. **主层（窗口级 `RegisterHotKey` 接管音量键）**：在现有 `island-osd-watcher` 隐藏窗口上注册
+//!    `VK_VOLUME_UP / DOWN`（允许按住自然连发）与 `VK_VOLUME_MUTE`（`MOD_NOREPEAT` 防止连触抖动），
+//!    彻底移除 `WH_KEYBOARD_LL` 全局键盘钩子与独立钩子线程，完全避免所有非音量按键的跨进程派发开销与
+//!    `LowLevelHooksTimeout` 风险；`WM_HOTKEY` 投递至独立 Core Audio 线程按系统标准 2% 步进调音。
+//!    若任意一枚热键注册失败（如 ModernFlyouts / EarTrumpet 冲突），立即回滚已注册项并优雅降级至 Layer 2 + Layer 3。
 //! 2. **Win10 根治层（`SW_SHOWMINNOACTIVE` + `SW_HIDE` 持久化最小化态）**：
 //!    Windows 10 的 `explorer.exe` 复用同一个 `NativeHWNDHost`（子窗口 `DirectUIHWND`）承载音量/媒体 OSD，
 //!    每次弹出仅调 `SW_SHOWNOACTIVATE`（不会解除 `WS_MINIMIZE`）。启动时及 `EVENT_OBJECT_CREATE`
@@ -91,7 +93,7 @@ pub fn sync(app: &AppHandle) {
     }
 }
 
-/// 应用退出时主动卸载键盘与窗口事件钩子并还原原生 OSD。
+/// 应用退出时主动卸载音量热键与窗口事件钩子并还原原生 OSD。
 pub fn stop() {
     imp::stop(false);
 }
@@ -115,25 +117,34 @@ mod imp {
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, VK_VOLUME_DOWN,
+        VK_VOLUME_MUTE, VK_VOLUME_UP,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        FindWindowExW, FindWindowW, GetClassNameW, GetMessageW, GetParent, GetShellWindow,
-        GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow,
-        IsWindowVisible, PostThreadMessageW, RegisterClassW, RegisterWindowMessageW,
-        SetWindowsHookExW, ShowWindowAsync, TranslateMessage, UnhookWindowsHookEx,
-        UnregisterClassW, CW_USEDEFAULT, EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, HC_ACTION,
-        KBDLLHOOKSTRUCT, MSG, OBJID_WINDOW, SW_HIDE, SW_RESTORE, SW_SHOWMINNOACTIVE,
-        WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-        WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_OVERLAPPED,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW,
+        FindWindowW, GetClassNameW, GetMessageW, GetParent, GetShellWindow, GetWindowRect,
+        GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+        PostThreadMessageW, RegisterClassW, RegisterWindowMessageW, ShowWindowAsync,
+        TranslateMessage, UnregisterClassW, CW_USEDEFAULT, EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW,
+        MSG, OBJID_WINDOW, SW_HIDE, SW_RESTORE, SW_SHOWMINNOACTIVE, WINDOW_EX_STYLE,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_HOTKEY, WM_QUIT, WNDCLASSW,
+        WS_OVERLAPPED,
     };
 
     use super::{is_compact_win11_osd, matches_utf16_ascii, note_volume_event, volume_event_recent};
     use crate::island::live;
 
-    const VK_VOLUME_MUTE: u32 = 0xAD;
-    const VK_VOLUME_DOWN: u32 = 0xAE;
-    const VK_VOLUME_UP: u32 = 0xAF;
+    const ID_VOL_UP: i32 = 1;
+    const ID_VOL_DOWN: i32 = 2;
+    const ID_VOL_MUTE: i32 = 3;
     const WATCHER_CLASS: PCWSTR = w!("ClipFlowOsdWatchWnd");
+
+    const VOLUME_HOTKEYS: [(i32, HOT_KEY_MODIFIERS, u32); 3] = [
+        (ID_VOL_UP, HOT_KEY_MODIFIERS(0), VK_VOLUME_UP.0 as u32),
+        (ID_VOL_DOWN, HOT_KEY_MODIFIERS(0), VK_VOLUME_DOWN.0 as u32),
+        (ID_VOL_MUTE, MOD_NOREPEAT, VK_VOLUME_MUTE.0 as u32),
+    ];
 
     #[derive(Clone, Copy)]
     enum VolAction {
@@ -143,9 +154,7 @@ mod imp {
     }
 
     struct SuppressHandle {
-        kb_tid: u32,
         watcher_tid: u32,
-        kb_join: Option<JoinHandle<()>>,
         watcher_join: Option<JoinHandle<()>>,
         worker_join: Option<JoinHandle<()>>,
     }
@@ -156,8 +165,8 @@ mod imp {
     static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 
     thread_local! {
-        /// 键盘钩子线程私有发送端：回调内零互斥锁，确保微秒级返回，彻底规避 LowLevelHooksTimeout。
-        static KB_TX: RefCell<Option<Sender<VolAction>>> = const { RefCell::new(None) };
+        /// 窗口监听线程私有音量动作发送端：WM_HOTKEY 回调内零互斥锁投递至 Core Audio 执行线程。
+        static VOL_TX: RefCell<Option<Sender<VolAction>>> = const { RefCell::new(None) };
         /// 窗口监听线程当前挂载的 WinEventHook 句柄，便于 explorer.exe 重启后热重挂。
         static WATCHER_EV_HOOK: Cell<isize> = const { Cell::new(0) };
     }
@@ -170,7 +179,7 @@ mod imp {
 
         let (tx, rx) = mpsc::channel::<VolAction>();
 
-        // 1. Core Audio 执行线程：钩子回调只做纳秒级入队，绝不在 WH_KEYBOARD_LL 中触碰 COM
+        // 1. Core Audio 执行线程：WM_HOTKEY 回调只做纳秒级入队，绝不在窗口过程里触碰 COM
         let worker_app = app.clone();
         let worker_join = std::thread::Builder::new()
             .name("island-vol-key".into())
@@ -202,35 +211,8 @@ mod imp {
             })
             .ok();
 
-        // 2. 独立纯键盘钩子线程：绝不混跑 WinEventHook / OpenProcess，保证 <1µs 响应零漏拦
-        let (kb_tid_tx, kb_tid_rx) = mpsc::channel::<u32>();
-        let kb_join = std::thread::Builder::new()
-            .name("island-vol-kb-hook".into())
-            .spawn(move || {
-                KB_TX.with(|cell| *cell.borrow_mut() = Some(tx));
-                // SAFETY: 线程级 Win32 消息循环，退出前配对 UnhookWindowsHookEx。
-                unsafe {
-                    let tid = GetCurrentThreadId();
-                    let module = GetModuleHandleW(PCWSTR::null()).ok().map(Into::into);
-                    let kb_hook =
-                        SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0).ok();
-                    let _ = kb_tid_tx.send(tid);
-
-                    let mut msg = MSG::default();
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
-
-                    if let Some(h) = kb_hook {
-                        let _ = UnhookWindowsHookEx(h);
-                    }
-                }
-                KB_TX.with(|cell| *cell.borrow_mut() = None);
-            })
-            .ok();
-
-        // 3. 独立 explorer.exe 窗口事件监听线程：
+        // 2. 独立 explorer.exe 窗口事件监听 + 音量热键线程：
+        //    - 在 msg_hwnd 上通过 RegisterHotKey 接管 3 枚音量键（冲突时原子回滚并降级）；
         //    - Win10 启动即持久化最小化并隐藏已有 NativeHWNDHost，并监听 CREATE/SHOW；
         //    - Win11 精准限定 explorer.exe PID，零堆分配匹配紧凑音量胶囊；
         //    - 监听 TaskbarCreated 广播，explorer.exe 重启后自动重挂。
@@ -238,7 +220,8 @@ mod imp {
         let watcher_join = std::thread::Builder::new()
             .name("island-osd-watcher".into())
             .spawn(move || {
-                // SAFETY: 标准线程级隐藏窗口 + SetWinEventHook 消息循环，退出前成对释放资源。
+                VOL_TX.with(|cell| *cell.borrow_mut() = Some(tx));
+                // SAFETY: 标准线程级隐藏窗口 + RegisterHotKey + SetWinEventHook 消息循环，退出前成对释放资源。
                 unsafe {
                     let tid = GetCurrentThreadId();
                     let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null())
@@ -271,55 +254,61 @@ mod imp {
                     )
                     .ok();
 
+                    let hotkeys_registered = match msg_hwnd {
+                        Some(hwnd) => register_volume_hotkeys(hwnd),
+                        None => {
+                            tracing::warn!(
+                                "创建 OSD 监听隐藏窗口失败，跳过音量热键注册并降级至窗口事件隐藏层"
+                            );
+                            false
+                        }
+                    };
+                    if !hotkeys_registered {
+                        // 热键层降级后立即释放发送端，让 Core Audio 监听线程自然退出，避免闲置常驻
+                        VOL_TX.with(|cell| *cell.borrow_mut() = None);
+                    }
+
                     reinstall_explorer_hook();
                     suppress_existing_win10_osd();
                     let _ = w_tid_tx.send(tid);
 
                     let mut msg = MSG::default();
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
 
                     unhook_watcher_event();
                     if let Some(hwnd) = msg_hwnd {
+                        if hotkeys_registered {
+                            unregister_volume_hotkeys(hwnd);
+                        }
                         let _ = DestroyWindow(hwnd);
                     }
                     let _ = UnregisterClassW(WATCHER_CLASS, Some(hinst));
                 }
+                VOL_TX.with(|cell| *cell.borrow_mut() = None);
             })
             .ok();
 
-        let kb_tid = kb_tid_rx.recv_timeout(Duration::from_millis(800)).unwrap_or(0);
         let watcher_tid = w_tid_rx.recv_timeout(Duration::from_millis(800)).unwrap_or(0);
         *guard = Some(SuppressHandle {
-            kb_tid,
             watcher_tid,
-            kb_join,
             watcher_join,
             worker_join,
         });
-        tracing::info!("已启用系统原生音量弹窗零闪烁拦截");
+        tracing::info!("已启用系统原生音量弹窗零闪烁拦截（RegisterHotKey + 窗口事件层）");
     }
 
     pub fn stop(heal_orphaned: bool) {
         let taken = HANDLE.lock().take();
         let was_active = taken.is_some();
         if let Some(mut h) = taken {
-            if h.kb_tid != 0 {
-                // SAFETY: 向钩子线程投递 WM_QUIT 以安全退出 GetMessageW。
-                unsafe {
-                    let _ = PostThreadMessageW(h.kb_tid, WM_QUIT, WPARAM(0), LPARAM(0));
-                }
-            }
             if h.watcher_tid != 0 {
-                // SAFETY: 向窗口监听线程投递 WM_QUIT。
+                // SAFETY: 向窗口监听线程投递 WM_QUIT 以安全退出 GetMessageW 并释放热键与钩子。
                 unsafe {
                     let _ = PostThreadMessageW(h.watcher_tid, WM_QUIT, WPARAM(0), LPARAM(0));
                 }
-            }
-            if let Some(j) = h.kb_join.take() {
-                let _ = j.join();
             }
             if let Some(j) = h.watcher_join.take() {
                 let _ = j.join();
@@ -339,34 +328,36 @@ mod imp {
         }
     }
 
-    unsafe extern "system" fn keyboard_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if ncode == HC_ACTION as i32 && lparam.0 != 0 {
-            // SAFETY: WH_KEYBOARD_LL 保证 lparam 指向有效 KBDLLHOOKSTRUCT
-            let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-            let action = match info.vkCode {
-                VK_VOLUME_UP => Some(VolAction::Up),
-                VK_VOLUME_DOWN => Some(VolAction::Down),
-                VK_VOLUME_MUTE => Some(VolAction::Mute),
-                _ => None,
-            };
-            if let Some(act) = action {
-                let msg = wparam.0 as u32;
-                if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-                    note_volume_event();
-                    KB_TX.with(|cell| {
-                        if let Some(tx) = cell.borrow().as_ref() {
-                            let _ = tx.send(act);
-                        }
-                    });
-                    return LRESULT(1);
+    unsafe fn register_volume_hotkeys(hwnd: HWND) -> bool {
+        let mut registered = [0i32; 3];
+        let mut count = 0usize;
+        for &(id, mods, vk) in &VOLUME_HOTKEYS {
+            match RegisterHotKey(Some(hwnd), id, mods, vk) {
+                Ok(()) => {
+                    registered[count] = id;
+                    count += 1;
                 }
-                if msg == WM_KEYUP || msg == WM_SYSKEYUP {
-                    return LRESULT(1);
+                Err(err) => {
+                    for &prev_id in &registered[..count] {
+                        let _ = UnregisterHotKey(Some(hwnd), prev_id);
+                    }
+                    tracing::warn!(
+                        hotkey_id = id,
+                        vk,
+                        %err,
+                        "注册音量热键失败（可能与 ModernFlyouts / EarTrumpet 等工具冲突），已回滚并降级至窗口事件隐藏层"
+                    );
+                    return false;
                 }
             }
         }
-        // SAFETY: 透传其余所有按键给下一个钩子
-        unsafe { CallNextHookEx(None, ncode, wparam, lparam) }
+        true
+    }
+
+    unsafe fn unregister_volume_hotkeys(hwnd: HWND) {
+        for &(id, _, _) in &VOLUME_HOTKEYS {
+            let _ = UnregisterHotKey(Some(hwnd), id);
+        }
     }
 
     unsafe extern "system" fn watcher_wnd_proc(
@@ -375,6 +366,23 @@ mod imp {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if msg == WM_HOTKEY {
+            let action = match wparam.0 as i32 {
+                ID_VOL_UP => Some(VolAction::Up),
+                ID_VOL_DOWN => Some(VolAction::Down),
+                ID_VOL_MUTE => Some(VolAction::Mute),
+                _ => None,
+            };
+            if let Some(act) = action {
+                note_volume_event();
+                VOL_TX.with(|cell| {
+                    if let Some(tx) = cell.borrow().as_ref() {
+                        let _ = tx.send(act);
+                    }
+                });
+                return LRESULT(0);
+            }
+        }
         let tb = TASKBAR_CREATED_MSG.load(Ordering::Acquire);
         if tb != 0 && msg == tb {
             // explorer.exe 重启后会重建 Shell 与 NativeHWNDHost：刷新 PID、重挂钩子并立刻压制新 OSD

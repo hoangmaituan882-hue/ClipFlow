@@ -437,6 +437,7 @@ pub fn conceal_floating(window: &WebviewWindow) {
 
 /// 马上要抓屏了：还显示着的提示条、划词按钮先排除掉，别拍进截图里。
 pub fn conceal_all_floating(app: &AppHandle) {
+    platform::conceal_native_floating();
     for label in [TOAST, crate::translate::selection::BUTTON_WINDOW] {
         if let Some(window) = app.get_webview_window(label) {
             conceal_floating(&window);
@@ -470,6 +471,12 @@ const GLASS_WINDOWS: &[&str] = &[
 
 pub fn refresh_visuals(app: &AppHandle) {
     *state(app).visuals.write() = platform::system_visuals();
+    let theme = state(app).settings.read().appearance.theme.clone();
+    platform::sync_native_menu_theme(match theme.as_str() {
+        "dark" => Some(true),
+        "light" => Some(false),
+        _ => None,
+    });
     for label in GLASS_WINDOWS {
         if let Some(window) = app.get_webview_window(label) {
             apply_window_effects(app, &window);
@@ -515,9 +522,34 @@ pub fn toast(app: &AppHandle, kind: &'static str, message: impl Into<String>) {
     if crate::island::try_notice(app, kind, &message) {
         return;
     }
+    let (dark, reduced_motion, capturable) = {
+        let st = state(app);
+        let theme = st.settings.read().appearance.theme.clone();
+        let v = *st.visuals.read();
+        let dark = match theme.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => v.dark_mode,
+        };
+        let capturable =
+            !(st.capture.is_busy() || st.longshot.is_active() || crate::gif_record::is_active());
+        (dark, v.reduced_motion, capturable)
+    };
     let app = app.clone();
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
+        if let Some(monitor) = monitor_under_cursor() {
+            if platform::show_native_toast(
+                kind,
+                &message,
+                dark,
+                reduced_motion,
+                capturable,
+                &monitor,
+            ) {
+                return;
+            }
+        }
         crate::lifecycle::when_ready(&ui, TOAST, create_toast, move |app, window| {
             if let Some(monitor) = monitor_under_cursor() {
                 let _ = place_on_monitor(&window, &monitor, 360.0, 220.0, Anchor::BottomRight);

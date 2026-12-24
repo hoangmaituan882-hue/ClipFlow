@@ -36,6 +36,7 @@ pub fn open_window(app: &AppHandle, tab: Option<&str>) {
         lifecycle::when_ready(&ui, WINDOW, create_window, move |app, window| {
             ensure_window_on_visible_monitor(&window, DEFAULT_W, DEFAULT_H, MIN_W, MIN_H);
             let _ = window.unminimize();
+            platform::set_popup_dismiss_flag(platform::PopupDismissFlag::Resume, true);
             let _ = window.show();
             let _ = platform::take_focus(&window);
             if let Some(tab) = target_tab {
@@ -59,6 +60,7 @@ pub fn open_simple_window(app: &AppHandle, section: Option<&str>) {
                 SIMPLE_MIN_H,
             );
             let _ = window.unminimize();
+            platform::set_popup_dismiss_flag(platform::PopupDismissFlag::Resume, true);
             let _ = window.show();
             let _ = platform::take_focus(&window);
             if let Some(sec) = target {
@@ -85,6 +87,7 @@ pub fn toggle_resume_window(app: &AppHandle) {
         // 若已显示或冷启动等待中再次按热键，立即取消/隐藏并推进代次，杜绝双击热键重复弹出
         if already_visible || RESUME_PENDING.swap(false, Ordering::SeqCst) {
             RESUME_OPEN_GEN.fetch_add(1, Ordering::SeqCst);
+            platform::set_popup_dismiss_flag(platform::PopupDismissFlag::Resume, false);
             if let Some(existing) = ui.get_webview_window(RESUME_WINDOW) {
                 let _ = existing.hide();
             }
@@ -110,6 +113,7 @@ pub fn toggle_resume_window(app: &AppHandle) {
                 let _ = wm::place_on_monitor(&window, &monitor, w, h, wm::Anchor::Center);
             }
             let _ = window.unminimize();
+            platform::set_popup_dismiss_flag(platform::PopupDismissFlag::Resume, true);
             let _ = window.show();
             let _ = platform::take_focus(&window);
             let _ = app.emit_to(RESUME_WINDOW, events::NAVIGATE, current_exe);
@@ -133,10 +137,15 @@ fn create_resume_window(app: &AppHandle) {
         Ok(window) => {
             wm::apply_window_effects(app, &window);
             let win_clone = window.clone();
-            window.on_window_event(move |ev| {
-                if matches!(ev, WindowEvent::Focused(false)) {
+            window.on_window_event(move |ev| match ev {
+                WindowEvent::Focused(false) => {
                     let _ = win_clone.hide();
+                    platform::set_popup_dismiss_flag(platform::PopupDismissFlag::Resume, false);
                 }
+                WindowEvent::Destroyed => {
+                    platform::set_popup_dismiss_flag(platform::PopupDismissFlag::Resume, false);
+                }
+                _ => {}
             });
         }
         Err(err) => tracing::error!("创建主题唤回浮层（{RESUME_WINDOW}）失败：{err}"),

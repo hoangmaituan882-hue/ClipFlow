@@ -874,6 +874,34 @@ pub fn set_selection_button_rect(rect: Option<PhysicalRect>) {
     sys::selection_hook::set_button_rect(rect);
 }
 
+/// 依赖全局鼠标点击判定"点在浮层外面"的浮窗标记位。
+/// 所有位均为 0 且无悬浮按钮时，全局鼠标钩子不向 UI 线程派发 `SelectionEvent::PointerDown`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum PopupDismissFlag {
+    Popmenu = 1 << 0,
+    Translate = 1 << 1,
+    Spotlight = 1 << 2,
+    Resume = 1 << 3,
+    SelBtn = 1 << 4,
+}
+
+/// 是否允许划词钩子在双击/三击选字时预热 UI Automation（仅 Windows 且开启"悬浮按钮 + 跟着文段"时需要）。
+pub fn set_selection_warm_up(enabled: bool) {
+    #[cfg(windows)]
+    sys::selection_hook::set_warm_up_enabled(enabled);
+    #[cfg(not(windows))]
+    let _ = enabled;
+}
+
+/// 标记某类浮层是否处于打开状态，用于按需门控全局鼠标钩子的 `PointerDown` 唤醒。
+pub fn set_popup_dismiss_flag(flag: PopupDismissFlag, open: bool) {
+    #[cfg(windows)]
+    sys::selection_hook::set_popup_dismiss_flag(flag, open);
+    #[cfg(not(windows))]
+    let _ = (flag, open);
+}
+
 // ───────────────────────── 密钥 ─────────────────────────
 
 pub fn protect(plain: &[u8]) -> AppResult<Vec<u8>> {
@@ -1269,4 +1297,188 @@ pub fn disk_space_bytes(path: &Path) -> Option<(u64, u64)> {
 /// 查询路径所在磁盘卷的可用字节数（视觉回溯磁盘空间熔断保护）。
 pub fn available_disk_bytes(path: &Path) -> Option<u64> {
     disk_space_bytes(path).map(|(_, free)| free)
+}
+
+// ───────────────────────── 原生分层微浮窗（M2：零 WebView2 瞬态弹层） ─────────────────────────
+
+/// 原生划词悬浮按钮的渲染规格（Windows 直读 `&RgbaImage`，零 PNG/base64 编解码）。
+pub struct NativeSelBtnSpec<'a> {
+    pub rect: PhysicalRect,
+    pub scale: f64,
+    pub dark: bool,
+    pub reduced_motion: bool,
+    pub patch: Option<&'a image::RgbaImage>,
+    pub settings: &'a crate::settings::SelectionTranslateSettings,
+    pub capturable: bool,
+}
+
+/// 同步系统原生菜单暗色/亮色主题（Windows `uxtheme.dll` #135/#136；非 Windows 空操作）。
+pub fn sync_native_menu_theme(dark: Option<bool>) {
+    #[cfg(windows)]
+    {
+        sys::effects::sync_native_menu_theme(dark);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dark;
+    }
+}
+
+/// 显示原生分层 Toast 通知（Windows 返回 `true`，非 Windows 返回 `false` 回退 WebView）。
+pub fn show_native_toast(
+    kind: &str,
+    message: &str,
+    dark: bool,
+    reduced_motion: bool,
+    capturable: bool,
+    monitor: &MonitorInfo,
+) -> bool {
+    #[cfg(windows)]
+    {
+        sys::native_toast::show(kind, message, dark, reduced_motion, capturable, monitor)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (kind, message, dark, reduced_motion, capturable, monitor);
+        false
+    }
+}
+
+/// 隐藏原生分层 Toast 通知。
+pub fn hide_native_toast() {
+    #[cfg(windows)]
+    {
+        sys::native_toast::hide();
+    }
+}
+
+/// 截图前对所有可见的原生分层浮窗开启防抓屏（`WDA_EXCLUDEFROMCAPTURE`）。
+pub fn conceal_native_floating() {
+    #[cfg(windows)]
+    {
+        sys::native_toast::conceal_from_capture();
+        sys::native_selbtn::conceal_from_capture();
+    }
+}
+
+/// 显示原生分层划词悬浮按钮（Windows 返回原生 HWND `Some(u64)`，非 Windows 返回 `None` 回退 WebView）。
+pub fn show_native_selection_button(spec: NativeSelBtnSpec<'_>) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        sys::native_selbtn::show(spec)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = spec;
+        None
+    }
+}
+
+/// 更新原生划词按钮悬停缩放态。
+pub fn set_native_selection_button_hover(hovered: bool) {
+    #[cfg(windows)]
+    {
+        sys::native_selbtn::set_hover(hovered);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hovered;
+    }
+}
+
+/// 隐藏原生划词按钮并释放 DIB 像素内存。
+pub fn hide_native_selection_button() -> bool {
+    #[cfg(windows)]
+    {
+        sys::native_selbtn::hide()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 原生划词按钮当前是否可见。
+pub fn is_native_selection_button_visible() -> bool {
+    #[cfg(windows)]
+    {
+        sys::native_selbtn::is_visible()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 当前平台是否使用原生分层 `clip-ghost` 拖拽影子（Windows 启用，macOS 沿用 WebView）。
+pub fn uses_native_ghost() -> bool {
+    cfg!(windows)
+}
+
+/// 启动原生 `clip-ghost` 拖拽影子窗口并返回原生 HWND（`Some(u64)`）。
+pub fn native_ghost_start(
+    items: &serde_json::Value,
+    grab: (f64, f64),
+    pos: (i32, i32),
+    scale: f64,
+    dark: bool,
+    data_dir: &Path,
+) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        sys::native_ghost::start(items, grab, pos, scale, dark, data_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (items, grab, pos, scale, dark, data_dir);
+        None
+    }
+}
+
+/// 跨线程异步平移原生分层窗口（8ms 拖拽跟随零 UI 线程跳转）。
+pub fn move_hwnd_async(hwnd_raw: u64, x: i32, y: i32) {
+    #[cfg(windows)]
+    {
+        sys::native_hud::move_hwnd_async(hwnd_raw, x, y);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd_raw, x, y);
+    }
+}
+
+/// 更新原生 `clip-ghost` 悬停可编辑目标区缩放状态。
+pub fn native_ghost_set_target(over: bool) {
+    #[cfg(windows)]
+    {
+        sys::native_ghost::set_target(over);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = over;
+    }
+}
+
+/// 结束原生 `clip-ghost` 拖拽预览并释放资源。
+pub fn native_ghost_end() -> bool {
+    #[cfg(windows)]
+    {
+        sys::native_ghost::end()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 原生 `clip-ghost` 当前是否可见。
+pub fn is_native_ghost_visible() -> bool {
+    #[cfg(windows)]
+    {
+        sys::native_ghost::is_visible()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
