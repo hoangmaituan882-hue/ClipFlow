@@ -36,6 +36,7 @@ struct Running {
 }
 
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
+static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
 static RECENT_CALLS: Mutex<VecDeque<McpRecentCall>> = Mutex::new(VecDeque::new());
 
@@ -98,6 +99,9 @@ pub fn reconfigure(app: &AppHandle) {
     // 先拿令牌：第一次要生成，生成时会锁 RUNNING，不能在下面锁住之后再拿
     let token = token(app);
     let mut running = RUNNING.lock();
+    if SHUTTING_DOWN.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     let same = running.as_ref().is_some_and(|r| r.port == port);
     if s.enabled && same {
         return;
@@ -119,6 +123,14 @@ pub fn reconfigure(app: &AppHandle) {
             *LAST_ERROR.lock() = Some(crate::i18n::text(&err));
         }
     }
+}
+
+/// 应用退出时停止本地 MCP HTTP 服务并清理 `mcp.json` 发现文件。
+pub fn shutdown(app: &AppHandle) {
+    let mut running = RUNNING.lock();
+    SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Release);
+    *running = None;
+    let _ = std::fs::remove_file(state(app).paths.mcp_file());
 }
 
 #[derive(Clone, Debug, Serialize)]

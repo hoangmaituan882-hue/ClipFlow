@@ -15,12 +15,14 @@ use crate::error::AppResult;
 
 
 mod capture;
+mod service;
 mod translate_ai;
 mod workspace;
 #[cfg(test)]
 mod tests;
 
 pub use capture::*;
+pub(crate) use service::{merge_json_three_way, update_settings_with, with_settings_lock};
 pub use translate_ai::*;
 pub use workspace::*;
 

@@ -85,6 +85,7 @@ pub struct SyncService {
     webdav: Mutex<Option<(String, Runner)>>,
     last_seen_write: Mutex<HashMap<String, Instant>>,
     reconfiguring: Mutex<()>,
+    shutting_down: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -209,6 +210,9 @@ pub fn reconfigure(app: &AppHandle) {
     let st = state(app);
     let svc = &st.sync;
     let _guard = svc.reconfiguring.lock();
+    if svc.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     let settings = state(app).settings.read().sync.clone();
 
     // 局域网
@@ -255,6 +259,21 @@ pub fn reconfigure(app: &AppHandle) {
         }
     }
     changed(app);
+}
+
+/// 应用退出时优雅停止局域网服务、mDNS 广播、成员连接与 WebDAV 后台轮询。
+pub fn shutdown(app: &AppHandle) {
+    let st = state(app);
+    let svc = &st.sync;
+    let _guard = svc.reconfiguring.lock();
+    svc.shutting_down
+        .store(true, std::sync::atomic::Ordering::Release);
+    if let Some(task) = svc.join_task.lock().take() {
+        task.abort();
+    }
+    stop_server(app);
+    *svc.member.lock() = None;
+    *svc.webdav.lock() = None;
 }
 
 fn stop_server(app: &AppHandle) {
@@ -973,7 +992,7 @@ pub async fn webdav_connect(
         c.execute("DELETE FROM kv WHERE key = ?1", [KV_DAV_SEEN])?;
         Ok(())
     })?;
-    crate::commands::system::update_settings_with(app, |s| {
+    crate::settings::update_settings_with(app, |s| {
         s.sync.webdav_enabled = true;
         s.sync.webdav_url = account.url.clone();
         s.sync.webdav_user = account.user.clone();
@@ -995,7 +1014,7 @@ pub fn webdav_disconnect(app: &AppHandle) -> AppResult<()> {
         )?;
         Ok(())
     })?;
-    crate::commands::system::update_settings_with(app, |s| s.sync.webdav_enabled = false)?;
+    crate::settings::update_settings_with(app, |s| s.sync.webdav_enabled = false)?;
     reconfigure(app);
     Ok(())
 }
@@ -1146,7 +1165,7 @@ async fn run_join(app: &AppHandle, code: &str, manual: Option<SocketAddr>) -> Ap
     })?;
     tracing::info!(host = %creds.host_name, "已加入同步主机");
     if !st.settings.read().sync.lan_enabled {
-        crate::commands::system::update_settings_with(app, |s| s.sync.lan_enabled = true)?;
+        crate::settings::update_settings_with(app, |s| s.sync.lan_enabled = true)?;
     }
     reconfigure(app);
     Ok(creds.host_name)

@@ -311,7 +311,7 @@ fn blocker_gates_cover_backfill_redaction_history_standup_companion_and_settings
             "captureIntervalSecs": 5
         }
     });
-    crate::commands::system::merge_json_three_way(&mut srv, &client_base, &client_next);
+    crate::settings::merge_json_three_way(&mut srv, &client_base, &client_next);
     assert_eq!(srv["screenRecord"]["allowCloudOcr"], false);
     assert_eq!(srv["screenRecord"]["captureDir"], "E:/NewDir");
     assert_eq!(srv["screenRecord"]["captureIntervalSecs"], 5);

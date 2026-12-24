@@ -92,7 +92,7 @@ fn start_batch_run_inner(
                     daily_fails,
                     "当日自动动态归纳失败次数已达上限，自动切回手动模式"
                 );
-                let _ = crate::commands::system::update_settings_with(&app, |s| {
+                let _ = crate::settings::update_settings_with(&app, |s| {
                     s.screen_record.auto_summarize = false;
                 });
                 return Ok(Vec::new());
@@ -236,7 +236,7 @@ fn start_batch_run_inner(
                             day_key = %dk_for_task,
                             "自动动态归纳连续/累计失败达到每日预算，已自动切换为手动模式"
                         );
-                        let _ = crate::commands::system::update_settings_with(&app_clone, |s| {
+                        let _ = crate::settings::update_settings_with(&app_clone, |s| {
                             s.screen_record.auto_summarize = false;
                         });
                         budget_hit = true;

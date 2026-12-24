@@ -294,7 +294,7 @@ pub fn toggle_deck_enabled(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let next = !state(&app).settings.read().notes.enabled;
-        if let Err(err) = crate::commands::system::update_settings_with(&app, |s| {
+        if let Err(err) = crate::settings::update_settings_with(&app, |s| {
             s.notes.enabled = next;
         }) {
             tracing::warn!("切换边缘便签显示状态失败：{err}");

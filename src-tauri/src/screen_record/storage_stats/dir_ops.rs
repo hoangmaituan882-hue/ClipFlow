@@ -107,7 +107,7 @@ pub fn set_capture_dir(
         }
     }
 
-    crate::commands::system::update_settings_with(app, |next| {
+    crate::settings::update_settings_with(app, |next| {
         next.screen_record.capture_dir = next_setting;
     })?;
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("storage"));

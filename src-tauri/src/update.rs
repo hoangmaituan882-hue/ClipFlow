@@ -334,7 +334,7 @@ fn notify_once(app: &AppHandle, version: &str) {
 /// "不显示更新提示"：这个版本不再提示，有更新的版本时再提示。
 pub fn skip(app: &AppHandle, version: &str) -> AppResult<()> {
     let version = version.to_string();
-    crate::commands::system::update_settings_with(app, move |s| {
+    crate::settings::update_settings_with(app, move |s| {
         s.update.skipped_version = version;
     })?;
     emit(app);

@@ -918,7 +918,7 @@ const SUBSYSTEMS: &[subsystem::SubsystemSpec] = &[
         name: "sync",
         phase: subsystem::SubsystemPhase::Feature,
         start: sync::start,
-        stop: None,
+        stop: Some(sync::shutdown),
     },
     subsystem::SubsystemSpec {
         name: "otp",
@@ -933,7 +933,7 @@ const SUBSYSTEMS: &[subsystem::SubsystemSpec] = &[
             let ui = app.clone();
             std::thread::spawn(move || mcp::reconfigure(&ui));
         },
-        stop: None,
+        stop: Some(mcp::shutdown),
     },
     subsystem::SubsystemSpec {
         name: "plugins",

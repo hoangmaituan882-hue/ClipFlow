@@ -294,7 +294,7 @@ pub async fn notes_deck_set_dragging(app: AppHandle, dragging: bool) -> AppResul
 #[tauri::command]
 pub async fn notes_deck_set_dock_y(app: AppHandle, ratio: f64) -> AppResult<()> {
     let clamped = ratio.clamp(0.12, 0.88);
-    let _ = super::system::update_settings_with(&app, |s| {
+    let _ = crate::settings::update_settings_with(&app, |s| {
         s.notes.dock_y_ratio = clamped;
     })?;
     Ok(())

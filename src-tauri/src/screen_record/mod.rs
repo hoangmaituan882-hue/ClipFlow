@@ -59,7 +59,7 @@ use crate::screen_record::capture_worker::VisualCaptureDispatcher;
 use crate::state::state;
 use crate::storage::now_ms;
 use crate::storage::screen_record as repo;
-use crate::{imaging, platform};
+use crate::platform;
 
 pub use window::{
     open_settings_window, open_simple_window, open_window, toggle_resume_window, WINDOW,
@@ -373,7 +373,7 @@ pub fn set_capture_paused(app: &AppHandle, paused: bool) -> AppResult<bool> {
     } else {
         // 若用户明确点「恢复录制」而持久开关处于关闭，则先持久化同步打开并同步唤醒 Pulse（P2-03）
         if !cfg.enabled || !cfg.capture_enabled {
-            let saved = crate::commands::system::update_settings_with(app, |s| {
+            let saved = crate::settings::update_settings_with(app, |s| {
                 s.screen_record.enabled = true;
                 s.screen_record.capture_enabled = true;
             })?;
@@ -404,7 +404,7 @@ pub fn set_capture_paused(app: &AppHandle, paused: bool) -> AppResult<bool> {
 }
 
 pub fn set_privacy_blur(app: &AppHandle, blur: bool) -> AppResult<bool> {
-    let saved = crate::commands::system::update_settings_with(app, |s| {
+    let saved = crate::settings::update_settings_with(app, |s| {
         s.screen_record.privacy_blur = blur;
     })?;
     let r = rt();

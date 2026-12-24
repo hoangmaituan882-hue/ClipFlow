@@ -22,65 +22,6 @@ pub async fn settings_get(app: AppHandle) -> AppResult<Settings> {
     Ok(state(&app).settings())
 }
 
-/// 设置一次只改一个：拖滑杆、取色时前端会连着发好几次，同时写同一个临时文件会互相
-/// 踩掉（"系统找不到指定的文件"），前后比较也会错乱。
-static SETTINGS_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-
-/// Rust 这边改设置（和界面保存走同一把锁，不会互相覆盖）。
-pub(crate) fn update_settings_with(
-    app: &AppHandle,
-    f: impl FnOnce(&mut Settings),
-) -> AppResult<Settings> {
-    let st = state(app);
-    let _guard = SETTINGS_LOCK.lock();
-    let mut next = st.settings();
-    f(&mut next);
-    st.update_settings(app, next)
-}
-
-/// 跨窗口设置三路合并：仅把客户端相对其 `base` 快照真正修改过的字段写到服务端最新 `server` 上，
-/// 未改动的字段保留服务端最新值，避免多窗口旧快照回退彼此的授权开关、抓帧目录或维护策略（Important 4）。
-pub(crate) fn merge_json_three_way(
-    server: &mut serde_json::Value,
-    base: &serde_json::Value,
-    next: &serde_json::Value,
-) {
-    if next == base {
-        return;
-    }
-    match (server, base, next) {
-        (
-            serde_json::Value::Object(srv_map),
-            serde_json::Value::Object(base_map),
-            serde_json::Value::Object(next_map),
-        ) => {
-            for (k, next_v) in next_map {
-                match base_map.get(k) {
-                    Some(base_v) if base_v == next_v => {}
-                    Some(base_v) => {
-                        if let Some(srv_v) = srv_map.get_mut(k) {
-                            merge_json_three_way(srv_v, base_v, next_v);
-                        } else {
-                            srv_map.insert(k.clone(), next_v.clone());
-                        }
-                    }
-                    None => {
-                        srv_map.insert(k.clone(), next_v.clone());
-                    }
-                }
-            }
-            for k in base_map.keys() {
-                if !next_map.contains_key(k) {
-                    srv_map.remove(k);
-                }
-            }
-        }
-        (srv, _, _) => {
-            *srv = next.clone();
-        }
-    }
-}
-
 #[tauri::command]
 pub async fn settings_set(
     app: AppHandle,
@@ -88,8 +29,7 @@ pub async fn settings_set(
     base: Option<Settings>,
 ) -> AppResult<Settings> {
     let st = state(&app);
-    let (before, next) = {
-        let _guard = SETTINGS_LOCK.lock();
+    let (before, next) = crate::settings::with_settings_lock(|| {
         let before = st.settings();
         if let Some(base_snap) = base {
             if let (Ok(mut srv_v), Ok(base_v), Ok(next_v)) = (
@@ -97,7 +37,7 @@ pub async fn settings_set(
                 serde_json::to_value(&base_snap),
                 serde_json::to_value(&settings),
             ) {
-                merge_json_three_way(&mut srv_v, &base_v, &next_v);
+                crate::settings::merge_json_three_way(&mut srv_v, &base_v, &next_v);
                 if let Ok(merged) = serde_json::from_value::<Settings>(srv_v) {
                     settings = merged;
                 }
@@ -118,8 +58,8 @@ pub async fn settings_set(
             }
         }
         let next = st.update_settings(&app, settings)?;
-        (before, next)
-    };
+        Ok::<_, AppError>((before, next))
+    })?;
 
     crate::i18n::set_language(&next.general.language);
     if before.general.language != next.general.language {

@@ -21,13 +21,7 @@ pub use control::{
 pub use query::{query_range, PulseRangeSnapshot};
 pub use retention::{preview_retention, PulseRetentionPreview};
 #[cfg(test)]
-use control::save_config_to_db;
-#[cfg(test)]
 use query::query_pulse_range;
-#[cfg(test)]
-use retention::{preview_telemetry_retention, preview_telemetry_retention_detail};
-#[cfg(test)]
-use worker::upsert_media_span;
 
 use control::*;
 use retention::*;

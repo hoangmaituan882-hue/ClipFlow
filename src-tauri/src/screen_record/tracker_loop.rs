@@ -15,7 +15,7 @@ use crate::storage::now_ms;
 use crate::storage::screen_record::{
     self as repo, SessionSliceInput, SrApp, SrProject, SrRule, TitleDictParams, UpsertAppParams,
 };
-use crate::{clipboard, input_stats, platform};
+use crate::{clipboard, imaging, input_stats, platform};
 
 use super::*;
 

@@ -130,6 +130,20 @@ const LEGACY_PLATFORM_ALLOWLIST = new Set([
   'src-tauri/src/screen_record/pulse_sensors.rs',
 ]);
 
+// 历史 macOS 条件编译存量白名单（绝不新增，逐步收归 platform/macos/）
+const LEGACY_MACOS_ALLOWLIST = new Set([
+  'src-tauri/src/clipboard/panel.rs',
+  'src-tauri/src/commands/clipboard.rs',
+  'src-tauri/src/events.rs',
+  'src-tauri/src/imaging.rs',
+  'src-tauri/src/lib.rs',
+  'src-tauri/src/longshot/mod.rs',
+  'src-tauri/src/ocr/latex.rs',
+  'src-tauri/src/update.rs',
+  'src-tauri/src/watchdog.rs',
+  'src-tauri/src/web_watch.rs',
+]);
+
 function walkRustFiles(dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
@@ -141,40 +155,61 @@ function walkRustFiles(dir, out = []) {
 
 function checkPlatformBoundary() {
   const rsRoot = join(tauriDir, 'src');
-  const violations = [];
-  const allowlistHits = new Set();
-  const pattern = /(#\[cfg(?:_attr)?\([^)]*windows|\b(?:use\s+)?windows(?:_core|_sys)?::)/;
+  const winViolations = [];
+  const macViolations = [];
+  const winAllowlistHits = new Set();
+  const macAllowlistHits = new Set();
+  const winPattern = /(#\[cfg(?:_attr)?\([^)]*windows|\b(?:use\s+)?windows(?:_core|_sys)?::)/;
+  const macPattern =
+    /(#\[cfg(?:_attr)?\([^)]*macos|\b(?:use\s+)?(?:objc2|cocoa|core_foundation|core_graphics)::)/;
 
   for (const full of walkRustFiles(rsRoot)) {
     const rel = full.slice(repoRoot.length + 1).replace(/\\/g, '/');
     if (rel.startsWith('src-tauri/src/platform/')) continue;
     const text = readFileSync(full, 'utf8');
     const lines = text.split(/\r?\n/);
-    let matched = false;
+    let winMatched = false;
+    let macMatched = false;
     for (let i = 0; i < lines.length; i += 1) {
       const codeOnly = lines[i].replace(/\/\/.*$/, '');
-      if (pattern.test(codeOnly)) {
-        matched = true;
+      if (winPattern.test(codeOnly)) {
+        winMatched = true;
         if (!LEGACY_PLATFORM_ALLOWLIST.has(rel)) {
-          violations.push(`${rel}:${i + 1}: ${lines[i].trim()}`);
+          winViolations.push(`${rel}:${i + 1}: ${lines[i].trim()}`);
+        }
+      }
+      if (macPattern.test(codeOnly)) {
+        macMatched = true;
+        if (!LEGACY_MACOS_ALLOWLIST.has(rel)) {
+          macViolations.push(`${rel}:${i + 1}: ${lines[i].trim()}`);
         }
       }
     }
-    if (matched && LEGACY_PLATFORM_ALLOWLIST.has(rel)) {
-      allowlistHits.add(rel);
-    }
+    if (winMatched && LEGACY_PLATFORM_ALLOWLIST.has(rel)) winAllowlistHits.add(rel);
+    if (macMatched && LEGACY_MACOS_ALLOWLIST.has(rel)) macAllowlistHits.add(rel);
   }
 
-  if (violations.length > 0) {
+  if (winViolations.length > 0) {
     console.error('跨平台边界违规（platform/ 外禁止出现 #[cfg(*windows*)] 或 windows:: 调用）：');
-    for (const v of violations) console.error(`  - ${v}`);
-    return false;
+    for (const v of winViolations) console.error(`  - ${v}`);
   }
-  const stale = [...LEGACY_PLATFORM_ALLOWLIST].filter((f) => !allowlistHits.has(f));
-  if (stale.length > 0) {
-    console.log(`跨平台白名单可缩减（以下文件已无平台耦合）：${stale.join(', ')}`);
+  if (macViolations.length > 0) {
+    console.error('跨平台边界违规（platform/ 外禁止新增 #[cfg(*macos*)] 或 objc2/cocoa 调用）：');
+    for (const v of macViolations) console.error(`  - ${v}`);
   }
-  console.log(`跨平台边界 OK：全仓扫描通过（历史待迁白名单 ${allowlistHits.size} 个）`);
+  if (winViolations.length > 0 || macViolations.length > 0) return false;
+
+  const staleWin = [...LEGACY_PLATFORM_ALLOWLIST].filter((f) => !winAllowlistHits.has(f));
+  if (staleWin.length > 0) {
+    console.log(`Windows 跨平台白名单可缩减：${staleWin.join(', ')}`);
+  }
+  const staleMac = [...LEGACY_MACOS_ALLOWLIST].filter((f) => !macAllowlistHits.has(f));
+  if (staleMac.length > 0) {
+    console.log(`macOS 跨平台白名单可缩减：${staleMac.join(', ')}`);
+  }
+  console.log(
+    `跨平台边界 OK：全仓扫描通过（历史白名单 Win ${winAllowlistHits.size} / macOS ${macAllowlistHits.size}）`,
+  );
   return true;
 }
 
@@ -183,7 +218,7 @@ function checkFileSizeGuardrail(includeBranchDiff = false) {
   const hardErrors = [];
   const softWarnings = [];
   for (const f of all) {
-    if (!/\.(rs|ts|tsx)$/.test(f) || f.startsWith('src/i18n/')) continue;
+    if (!/\.(rs|ts|tsx|css)$/.test(f) || f.startsWith('src/i18n/')) continue;
     const lines = readFileSync(join(repoRoot, f), 'utf8').split(/\r?\n/).length;
     if (added.has(f)) {
       if (lines > 1000) hardErrors.push(`${f} (${lines} 行 > 新增上限 1000 行)`);
@@ -218,6 +253,9 @@ function mapRustFileToFilter(relPath) {
 function runL0(fullLint = false) {
   runStep('跨平台边界检查 (platform/ 铁律)', checkPlatformBoundary);
   runStep('文件规模门禁 (防单文件膨胀)', () => checkFileSizeGuardrail(fullLint));
+  runStep('前后端 IPC / 事件契约检查', () =>
+    execBin(process.execPath, ['scripts/check-ipc-contract.mjs']),
+  );
   runStep('三语 i18n 完整性 (check-i18n)', () => execBin(process.execPath, ['scripts/check-i18n.mjs']));
 
   if (fullLint) {
@@ -323,7 +361,7 @@ function runL1() {
 function runL2() {
   runL0(true);
   runStep('TypeScript 全量检查 (tsc --noEmit)', () => execBin('pnpm', ['exec', 'tsc', '--noEmit']));
-  runStep('Vitest 全量单测 (40 文件)', () => execBin('pnpm', ['exec', 'vitest', 'run']));
+  runStep('Vitest 全量单测', () => execBin('pnpm', ['exec', 'vitest', 'run']));
   runStep('Vite 前端生产构建 (vite build)', () => execBin('pnpm', ['exec', 'vite', 'build']));
   const okCheck = runStep('Rust 编译检查 (cargo check --lib)', () =>
     execBin('cargo', ['check', '--lib'], tauriDir),

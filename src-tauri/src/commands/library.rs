@@ -268,7 +268,7 @@ pub async fn ocr_paddle_remove(app: AppHandle) -> AppResult<()> {
     .await
     .map_err(|e| crate::error::AppError::msg(e.to_string()))??;
     if state(&app).settings.read().ocr.engine == "paddle" {
-        crate::commands::system::update_settings_with(&app, |s| s.ocr.engine = "rapid".into())?;
+        crate::settings::update_settings_with(&app, |s| s.ocr.engine = "rapid".into())?;
     }
     Ok(())
 }

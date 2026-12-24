@@ -22,7 +22,7 @@ pub fn update_maintenance_settings(
     app: &AppHandle,
     policy: MaintenancePolicyInput,
 ) -> AppResult<MaintenanceSettingsView> {
-    let saved = crate::commands::system::update_settings_with(app, |next| {
+    let saved = crate::settings::update_settings_with(app, |next| {
         next.screen_record.compress_after_days = policy.compress_after_days.min(3650);
         next.screen_record.compress_target_kb = policy.compress_target_kb.clamp(40, 1000);
         next.screen_record.expire_after_days = policy.expire_after_days.min(3650);
@@ -698,7 +698,7 @@ fn run_maintenance_locked(
     // 若因应用退出在半途中断（或写记录前最后复核已取消），则不写入 last_maintenance 完工时间戳，确保下次启动继续完成剩余维护（R7 / Item 8）
     if !interrupted && !cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
         // 通过共享 SETTINGS_LOCK 仅更新 last_maintenance，绝不回填过期的策略字段覆盖并发修改（P2-02）
-        if let Err(err) = crate::commands::system::update_settings_with(app, |next| {
+        if let Err(err) = crate::settings::update_settings_with(app, |next| {
             next.screen_record.last_maintenance = Some(summary.clone());
         }) {
             tracing::warn!("保存维护执行记录失败：{err}");
