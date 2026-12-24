@@ -93,8 +93,9 @@ fn create_main(app: &AppHandle) {
         tracing::error!("配置里没有主窗口");
         return;
     };
-    let built =
-        WebviewWindowBuilder::from_config(app, &config).and_then(|b| configure_webview(b).build());
+    let built = crate::webview_env::build_with_retry(|| {
+        WebviewWindowBuilder::from_config(app, &config).and_then(|b| configure_webview(b).build())
+    });
     crate::webview_env::built(&built);
     match built {
         Ok(window) => apply_window_effects(app, &window),
@@ -499,15 +500,17 @@ fn create_toast(app: &AppHandle) {
     if app.get_webview_window(TOAST).is_some() {
         return;
     }
-    let toast = builder(app, TOAST)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .shadow(false)
-        .focused(false)
-        .inner_size(360.0, 220.0);
-    match platform::build_floating(toast, FloatingKind::Panel) {
+    match crate::webview_env::build_with_retry(|| {
+        let toast = builder(app, TOAST)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .focused(false)
+            .inner_size(360.0, 220.0);
+        platform::build_floating(toast, FloatingKind::Panel)
+    }) {
         Ok(window) => {
             // 先设抓屏排除再加 WS_EX_LAYERED|WS_EX_TRANSPARENT，规避 Win10 上 0x80070008
             platform::set_exclude_from_capture(&window, true);

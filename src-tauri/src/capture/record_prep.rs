@@ -141,6 +141,9 @@ pub fn leave(app: &AppHandle, restore: bool) {
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
         for m in &session.monitors {
+            if !session.shown.lock().contains(&m.info.id.0) {
+                continue;
+            }
             let Some(w) = tauri::Manager::get_webview_window(&ui, &overlay::label_for(m.info.id))
             else {
                 continue;

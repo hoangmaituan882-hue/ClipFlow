@@ -237,6 +237,9 @@ fn reclaim_idle_hidden_windows(app: &AppHandle) -> usize {
 
             if eligible {
                 lifecycle::forget(&label);
+                if label.starts_with(crate::capture::overlay::LABEL_PREFIX) {
+                    crate::capture::overlay::clear_release_deadline(&label);
+                }
                 if window.destroy().is_ok() {
                     destroyed += 1;
                 }

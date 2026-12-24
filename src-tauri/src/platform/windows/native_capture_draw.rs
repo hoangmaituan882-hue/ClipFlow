@@ -6,6 +6,8 @@
 //! 3. `FrameStyle` 选区框（`solid` / `dashed` / `dotted` / `corners` + 暗边光晕 + 8 枚拖柄）；
 //! 4. `W × H` 等宽数字尺寸胶囊与 6× 最近邻放大镜（21×21 像素、防边缘拉伸裁剪、HEX/RGB/HSL）。
 
+use std::collections::{HashMap, HashSet, VecDeque};
+
 use image::RgbaImage;
 use windows::core::Error as WinError;
 use windows::Win32::Foundation::{E_INVALIDARG, HWND};
@@ -395,17 +397,17 @@ fn draw_magnifier(
     rt: &ID2D1HwndRenderTarget, dw: &IDWriteFactory, frozen_bmp: &ID2D1Bitmap,
     view: &DrawMonitorView<'_>, cx: i32, cy: i32, accent: (u8, u8, u8), s: f32,
 ) -> windows::core::Result<()> {
-    let (fw, fh, view_px) = (view.width as f32, view.height as f32, LOUPE_VIEW_DP * s);
-    let (cw, ch, off) = (view_px, view_px + (if view.level_hint { 68.0 } else { 54.0 }) * s, 16.0 * s);
+    let (fw, fh, view_px, inset, pad) = (view.width as f32, view.height as f32, LOUPE_VIEW_DP * s, 4.0 * s, 4.0 * s);
+    let (cw, ch, off) = (view_px + inset * 2.0, inset + view_px + (if view.level_hint { 68.0 } else { 54.0 }) * s, 16.0 * s);
     let mut x = cx as f32 + off;
     let mut y = cy as f32 + off;
-    if x + cw > fw - 4.0 * s { x = cx as f32 - off - cw; }
-    if y + ch > fh - 4.0 * s { y = cy as f32 - off - ch; }
-    x = x.clamp(4.0 * s, (fw - cw - 4.0 * s).max(0.0));
-    y = y.clamp(4.0 * s, (fh - ch - 4.0 * s).max(0.0));
+    if x + cw > fw - pad { x = cx as f32 - off - cw; }
+    if y + ch > fh - pad { y = cy as f32 - off - ch; }
+    x = x.clamp(pad, (fw - cw - pad).max(pad));
+    y = y.clamp(pad, (fh - ch - pad).max(pad));
 
-    let (card, r, cell) = (rf(x, y, x + cw, y + ch), 8.0 * s, view_px / LOUPE_SAMPLE as f32);
-    // SAFETY: 绘制 6× 最近邻放大镜卡片、十字准星与底栏色值信息。
+    let (card, r, cell, lx, ly) = (rf(x, y, x + cw, y + ch), 8.0 * s, view_px / LOUPE_SAMPLE as f32, x + inset, y + inset);
+    // SAFETY: 绘制 6× 最近邻放大镜卡片（内缩 4dp 视口避免顶角溢出 8dp 圆角）、十字准星与底栏色值信息。
     unsafe {
         let shadow = rt.CreateSolidColorBrush(&d2d_color(0, 0, 0, 0.34), None)?;
         rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rf(x - 2.0 * s, y + 3.0 * s, x + cw + 2.0 * s, y + ch + 6.0 * s), radiusX: r + 2.0 * s, radiusY: r + 2.0 * s }, &shadow);
@@ -417,22 +419,22 @@ fn draw_magnifier(
         let (cl_r, cl_b) = ((raw_l + LOUPE_SAMPLE).clamp(0, view.width as i32), (raw_t + LOUPE_SAMPLE).clamp(0, view.height as i32));
         if cl_r > cl_l && cl_b > cl_t {
             let src = rf(cl_l as f32, cl_t as f32, cl_r as f32, cl_b as f32);
-            let dst = rf(x + (cl_l - raw_l) as f32 * cell, y + (cl_t - raw_t) as f32 * cell, x + (cl_r - raw_l) as f32 * cell, y + (cl_b - raw_t) as f32 * cell);
+            let dst = rf(lx + (cl_l - raw_l) as f32 * cell, ly + (cl_t - raw_t) as f32 * cell, lx + (cl_r - raw_l) as f32 * cell, ly + (cl_b - raw_t) as f32 * cell);
             rt.DrawBitmap(frozen_bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&src));
         }
 
-        let (cx_l, cy_t) = (x + LOUPE_HALF as f32 * cell, y + LOUPE_HALF as f32 * cell);
+        let (cx_l, cy_t) = (lx + LOUPE_HALF as f32 * cell, ly + LOUPE_HALF as f32 * cell);
         let band = rt.CreateSolidColorBrush(&d2d_color(accent.0, accent.1, accent.2, 0.28), None)?;
-        rt.FillRectangle(&rf(x, cy_t, x + view_px, cy_t + cell), &band);
-        rt.FillRectangle(&rf(cx_l, y, cx_l + cell, y + view_px), &band);
+        rt.FillRectangle(&rf(lx, cy_t, lx + view_px, cy_t + cell), &band);
+        rt.FillRectangle(&rf(cx_l, ly, cx_l + cell, ly + view_px), &band);
         let px_b = rt.CreateSolidColorBrush(&d2d_color(accent.0, accent.1, accent.2, 1.0), None)?;
         rt.DrawRectangle(&rf(cx_l, cy_t, cx_l + cell, cy_t + cell), &px_b, 1.4 * s, None::<&ID2D1StrokeStyle>);
-        let sep = rt.CreateSolidColorBrush(&d2d_color(255, 255, 255, 0.14), None)?;
-        rt.DrawLine(v2(x, y + view_px), v2(x + cw, y + view_px), &sep, 0.75 * s, None::<&ID2D1StrokeStyle>);
+        let sep = rt.CreateSolidColorBrush(&d2d_color(255, 255, 255, 0.16), None)?;
+        rt.DrawRectangle(&rf(lx, ly, lx + view_px, ly + view_px), &sep, 0.75 * s, None::<&ID2D1StrokeStyle>);
         let rim = rt.CreateSolidColorBrush(&d2d_color(255, 255, 255, 0.20), None)?;
         rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: card, radiusX: r, radiusY: r }, &rim, 0.75 * s, None::<&ID2D1StrokeStyle>);
 
-        let (pad_x, info_top) = (7.0 * s, y + view_px + 4.0 * s);
+        let (pad_x, info_top) = (7.0 * s, ly + view_px + 4.0 * s);
         let coord = format!("({}, {})", view.origin_x + cx, view.origin_y + cy);
         draw_line_text(rt, dw, &coord, rf(x + pad_x, info_top, x + cw - pad_x, info_top + 15.0 * s), 10.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, d2d_color(255, 255, 255, 0.92), true)?;
 
@@ -523,7 +525,7 @@ pub(super) fn format_color(rgb: [u8; 3], fmt: &str) -> String {
         let h = if (max - rn).abs() < f64::EPSILON { (gn - bn) / d + if gn < bn { 6.0 } else { 0.0 } }
         else if (max - gn).abs() < f64::EPSILON { (bn - rn) / d + 2.0 }
         else { (rn - gn) / d + 4.0 };
-        return format!("hsl({}, {}%, {}%)", (h * 60.0).round() as i32, (s * 100.0).round() as i32, (l * 100.0).round() as i32);
+        return format!("hsl({}, {}%, {}%)", ((h * 60.0).round() as i32).rem_euclid(360), (s * 100.0).round() as i32, (l * 100.0).round() as i32);
     }
     format!("#{r:02X}{g:02X}{b:02X}")
 }
@@ -561,6 +563,24 @@ pub(super) fn snap_rect(raw: PhysicalRect, edges: SnapEdges, lines: &SnapLines, 
     PhysicalRect::new(x1, y1, (x2 - x1).max(1) as u32, (y2 - y1).max(1) as u32)
 }
 
+/// 单窗口 UIA 候选框 FIFO 缓存：`VecDeque` + `HashSet` 实现 O(1) 去重与淘汰。
+#[derive(Default)]
+pub(super) struct UiaWindowCache {
+    order: VecDeque<PhysicalRect>,
+    seen: HashSet<(i32, i32, u32, u32)>,
+}
+
+impl UiaWindowCache {
+    pub(super) fn insert(&mut self, r: PhysicalRect, limit: usize) {
+        if limit == 0 || !self.seen.insert((r.x, r.y, r.width, r.height)) { return; }
+        if self.order.len() >= limit {
+            if let Some(old) = self.order.pop_front() { self.seen.remove(&(old.x, old.y, old.width, old.height)); }
+        }
+        self.order.push_back(r);
+    }
+    pub(super) fn iter(&self) -> impl Iterator<Item = &PhysicalRect> { self.order.iter() }
+}
+
 /// 命中测试顶层窗口及其子控件（并可选融合缓存 UIA 元素），返回本屏局部物理坐标候选框（由小到大）。
 pub(super) fn hit_test_window_stack(windows: &[WindowInfo], gx: i32, gy: i32, monitor_bounds: PhysicalRect) -> Vec<PhysicalRect> {
     hit_test_with_uia(windows, None, gx, gy, monitor_bounds)
@@ -568,7 +588,7 @@ pub(super) fn hit_test_window_stack(windows: &[WindowInfo], gx: i32, gy: i32, mo
 
 pub(super) fn hit_test_with_uia(
     windows: &[WindowInfo],
-    uia_cache: Option<&std::collections::HashMap<u64, Vec<PhysicalRect>>>,
+    uia_cache: Option<&HashMap<u64, UiaWindowCache>>,
     gx: i32,
     gy: i32,
     monitor_bounds: PhysicalRect,
@@ -586,15 +606,15 @@ pub(super) fn hit_test_with_uia(
             .filter(|c| c.contains_point(lx, ly) && c.width >= 10 && c.height >= 10 && c.area() < win_local.area())
             .collect();
         if let Some(cached) = uia_cache.and_then(|m| m.get(&w.handle.0)) {
-            for r in cached {
+            for r in cached.iter() {
                 if let Some(local) = to_local(r) {
-                    if local.contains_point(lx, ly) && local.area() < win_local.area() && !stack.contains(&local) {
+                    if local.contains_point(lx, ly) && local.width >= 10 && local.height >= 10 && local.area() < win_local.area() {
                         stack.push(local);
                     }
                 }
             }
         }
-        stack.sort_by_key(|r| r.area());
+        stack.sort_by_key(|r| (r.area(), r.x, r.y, r.width, r.height));
         stack.dedup();
         if stack.last().copied() != Some(win_local) { stack.push(win_local); }
         return stack;
@@ -612,6 +632,7 @@ mod tests {
         assert_eq!(format_color([255, 0, 128], "hex"), "#FF0080");
         assert_eq!(format_color([0, 122, 255], "rgb"), "rgb(0, 122, 255)");
         assert_eq!(format_color([255, 0, 0], "hsl"), "hsl(0, 100%, 50%)");
+        assert_eq!(format_color([255, 0, 1], "hsl"), "hsl(0, 100%, 50%)");
         assert_eq!(format_color([128, 128, 128], "hsl"), "hsl(0, 0%, 50%)");
         assert_eq!(format_color([0, 255, 0], "hsl"), "hsl(120, 100%, 50%)");
         assert_eq!(format_color([10, 20, 30], "unknown"), "#0A141E");
@@ -654,5 +675,27 @@ mod tests {
         let mut short = [0u8; 6];
         rgba_to_opaque_bgra(&src, &mut short);
         assert_eq!(&short[..4], &[30, 20, 10, 255]);
+    }
+
+    #[test]
+    fn uia_cache_eviction_and_post_clip_dedup() {
+        let mut cache = UiaWindowCache::default();
+        let (a, b, c) = (PhysicalRect::new(0, 0, 20, 20), PhysicalRect::new(0, 0, 40, 10), PhysicalRect::new(5, 5, 20, 20));
+        cache.insert(a, 2); cache.insert(a, 2); cache.insert(b, 2); cache.insert(c, 2);
+        let items: Vec<_> = cache.iter().copied().collect();
+        assert_eq!(items, vec![b, c]);
+        let mon = PhysicalRect::new(0, 0, 400, 300);
+        let win = WindowInfo {
+            handle: WindowHandle(9), bounds: PhysicalRect::new(0, 0, 300, 200), z_order: 0,
+            title: "W".into(), app_name: "a".into(), process_id: 1,
+            children: vec![PhysicalRect::new(0, 10, 40, 20), PhysicalRect::new(0, 10, 20, 40), PhysicalRect::new(0, 10, 40, 20)],
+        };
+        let mut map = HashMap::new();
+        let mut wc = UiaWindowCache::default();
+        wc.insert(PhysicalRect::new(-15, 10, 20, 30), 8); // 裁剪后宽 5px（含光标），须被过滤
+        wc.insert(PhysicalRect::new(0, 10, 40, 20), 8);   // 与 child 重复，须合并去重
+        map.insert(9, wc);
+        let hit = hit_test_with_uia(&[win], Some(&map), 2, 15, mon);
+        assert_eq!(hit, vec![PhysicalRect::new(0, 10, 20, 40), PhysicalRect::new(0, 10, 40, 20), PhysicalRect::new(0, 0, 300, 200)]);
     }
 }

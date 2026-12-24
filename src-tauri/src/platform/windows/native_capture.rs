@@ -24,17 +24,17 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL,
-    VK_ESCAPE, VK_MENU, VK_P, VK_RETURN, VK_S, VK_SHIFT,
+    VK_ESCAPE, VK_F4, VK_MENU, VK_P, VK_RETURN, VK_S, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, EndDeferWindowPos,
-    GetCursorPos, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW, SetCursor,
-    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, CS_DBLCLKS, HTCLIENT, HWND_TOPMOST,
-    IDC_ARROW, IDC_CROSS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CAPTURECHANGED, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
+    EndDeferWindowPos, GetCursorPos, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW,
+    SetCursor, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, CS_DBLCLKS, HTCLIENT,
+    HWND_TOPMOST, IDC_ARROW, IDC_CROSS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CAPTURECHANGED,
+    WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows_numerics::Matrix3x2;
 
@@ -42,7 +42,7 @@ use super::native_capture_draw::{
     bounds_of_points, build_snap_lines, clamp_rect, create_hwnd_target, draw_capture_frame,
     format_color, hit_test_window_stack, hit_test_with_uia, is_text_intent, rect_from_points,
     sample_rgb, snap_rect, upload_frozen_bitmap, DrawMonitorView, DrawStyleCfg, SnapEdges,
-    SnapLines,
+    SnapLines, UiaWindowCache,
 };
 use super::native_hud::ensure_dwrite;
 use super::util::{handle_of, hwnd as to_hwnd};
@@ -90,10 +90,10 @@ impl CheckoutGuard {
     }
     fn reconcile(&mut self) {
         let Some(rt) = self.rt.as_mut() else { return };
-        for _ in 0..4 {
-            let cur = SESSION_GEN.load(Ordering::SeqCst);
-            if cur != 0 && PENDING_HIDE_ALL_GEN.compare_exchange(cur, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-                rt.hide_all_inner();
+        for _ in 0..8 {
+            let pg = PENDING_HIDE_ALL_GEN.load(Ordering::SeqCst);
+            if pg != 0 && rt.session.as_ref().is_none_or(|s| pg >= s.gen) {
+                if PENDING_HIDE_ALL_GEN.compare_exchange(pg, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() { rt.hide_all_inner(); }
                 continue;
             }
             let (monitors, uia, hotkey) = {
@@ -129,7 +129,7 @@ struct UiaRequest { gen: u64, session_id: u64, monitor_id: MonitorId, hwnd_u64: 
 struct UiaResult { gen: u64, session_id: u64, monitor_id: MonitorId, window: WindowHandle, elements: Vec<UiElement> }
 struct UiaDispatcher { latest: StdMutex<Option<UiaRequest>>, cv: Condvar }
 
-fn enqueue_uia(req: UiaRequest) {
+fn enqueue_uia(mut req: UiaRequest) {
     static WORKER: OnceLock<Arc<UiaDispatcher>> = OnceLock::new();
     let q = WORKER.get_or_init(|| {
         let q = Arc::new(UiaDispatcher { latest: StdMutex::new(None), cv: Condvar::new() });
@@ -154,7 +154,10 @@ fn enqueue_uia(req: UiaRequest) {
         });
         q
     });
-    if let Ok(mut slot) = q.latest.lock() { *slot = Some(req); q.cv.notify_one(); }
+    if let Ok(mut slot) = q.latest.lock() {
+        if let Some(prev) = slot.as_ref().filter(|p| p.gen == req.gen && p.window == req.window) { req.want_near |= prev.want_near; }
+        *slot = Some(req); q.cv.notify_one();
+    }
 }
 
 fn push_uia(req: &UiaRequest, elements: Vec<UiElement>) {
@@ -210,8 +213,8 @@ impl MonitorSurface {
 struct ActiveSession {
     cfg: NativeCaptureConfig, gen: u64, on_outcome: OutcomeCallback,
     monitors: HashMap<u64, MonitorSurface>, hwnd_to_monitor: HashMap<isize, u64>,
-    active_monitor: Option<MonitorId>, handoff_locked: bool,
-    uia_cache: HashMap<u64, Vec<PhysicalRect>>, uia_near_claimed: HashSet<u64>, uia_last_query: Option<Instant>,
+    active_monitor: Option<MonitorId>, handoff_locked: bool, finishing: bool,
+    uia_cache: HashMap<u64, UiaWindowCache>, uia_near_claimed: HashSet<u64>, uia_last_query: Option<Instant>,
 }
 
 impl ActiveSession {
@@ -248,8 +251,16 @@ impl CaptureRuntime {
 
     fn start_inner(&mut self, mut cfg: NativeCaptureConfig, on_outcome: OutcomeCallback) -> AppResult<()> {
         self.hide_all_inner();
+        let active_ids: HashSet<u64> = cfg.monitors.iter().filter(|m| !m.info.bounds.is_empty()).map(|m| m.info.id.0).collect();
+        let stale: Vec<HWND> = self.hwnd_pool.iter().filter_map(|(&id, &h)| (!active_ids.contains(&id)).then_some(h)).collect();
+        self.hwnd_pool.retain(|id, _| active_ids.contains(id));
+        for h in stale {
+            repoint_wake(&self.hwnd_pool, h);
+            if is_valid_hwnd(h) { unsafe { let _ = DestroyWindow(h); } } // SAFETY: 清理已断开显示器的废弃窗口。
+        }
         let gen = SESSION_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-        PENDING_HIDE_ALL_GEN.store(0, Ordering::SeqCst);
+        let pending_gen = PENDING_HIDE_ALL_GEN.load(Ordering::SeqCst);
+        if pending_gen != 0 && pending_gen < gen { let _ = PENDING_HIDE_ALL_GEN.compare_exchange(pending_gen, 0, Ordering::SeqCst, Ordering::SeqCst); }
         *pending().lock() = PendingQueue::default();
         OWNER_TID.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst); // SAFETY: 无参数。
 
@@ -287,7 +298,7 @@ impl CaptureRuntime {
         WAKE_HWND.store(handle_of(focus_hwnd), Ordering::SeqCst);
 
         self.session = Some(ActiveSession {
-            cfg, gen, on_outcome, monitors, hwnd_to_monitor, active_monitor: None, handoff_locked: false,
+            cfg, gen, on_outcome, monitors, hwnd_to_monitor, active_monitor: None, handoff_locked: false, finishing: false,
             uia_cache: HashMap::new(), uia_near_claimed: HashSet::new(), uia_last_query: None,
         });
         ACTIVE.store(true, Ordering::SeqCst);
@@ -366,9 +377,8 @@ impl CaptureRuntime {
             if res.gen != session.gen || res.session_id != session.cfg.session_id { continue; }
             let entry = session.uia_cache.entry(res.window.0).or_default();
             for el in res.elements {
-                if matches!(el.role.as_str(), "Text" | "ScrollBar" | "Thumb" | "Separator" | "ToolTip") || el.rect.width < 10 || el.rect.height < 10 || entry.contains(&el.rect) { continue; }
-                if entry.len() >= UIA_CACHE_LIMIT { entry.remove(0); }
-                entry.push(el.rect);
+                if matches!(el.role.as_str(), "Text" | "ScrollBar" | "Thumb" | "Separator" | "ToolTip") || el.rect.width < 10 || el.rect.height < 10 { continue; }
+                entry.insert(el.rect, UIA_CACHE_LIMIT);
             }
             dirty.insert(res.monitor_id.0);
         }
@@ -387,7 +397,10 @@ impl CaptureRuntime {
         let Some(session) = self.session.as_mut() else { return };
         let Some(mon_id) = session.mon_id_of(hwnd) else { return };
         for (&oid, other) in session.monitors.iter_mut() {
-            if oid != mon_id && other.cursor.take().is_some() { other.invalidate(); }
+            if oid != mon_id && other.cursor.take().is_some() {
+                if other.phase == MonitorPhase::Detect { other.hover = None; other.hover_stack.clear(); }
+                other.invalidate();
+            }
         }
         let Some(mon) = session.monitors.get_mut(&mon_id) else { return };
         let (lx, ly) = mon.clamp_pt(lx_raw, ly_raw);
@@ -424,6 +437,7 @@ impl CaptureRuntime {
         let session = self.session.as_mut()?;
         let mon_id = session.mon_id_of(hwnd)?;
         let mon = session.monitors.get_mut(&mon_id)?;
+        if session.finishing { return None; }
         if mon.phase == MonitorPhase::Passive && session.handoff_locked { return Some(session.dispatch(NativeCaptureOutcome::RefocusActive)); }
         if mon.phase != MonitorPhase::Detect { return None; }
         let (lx, ly) = mon.clamp_pt(lx_raw, ly_raw);
@@ -456,7 +470,11 @@ impl CaptureRuntime {
             }
             _ => return None,
         };
-        let Some((rect, shape)) = chosen else { mon.reset_drag(); mon.invalidate(); return None; };
+        let Some((rect, shape)) = chosen else {
+            mon.reset_drag(); mon.invalidate();
+            if !session.handoff_locked { session.active_monitor = None; }
+            return None;
+        };
         complete_selection(session, MonitorId(mon_id), rect, shape)
     }
 
@@ -470,6 +488,9 @@ impl CaptureRuntime {
 
     fn on_rbutton_up(&mut self, hwnd: HWND) -> Option<PendingDispatch> {
         let session = self.session.as_mut()?;
+        if session.handoff_locked && session.mon_id_of(hwnd).and_then(|id| session.monitors.get(&id)).is_some_and(|m| m.phase == MonitorPhase::Passive) {
+            return Some(session.dispatch(NativeCaptureOutcome::RefocusActive));
+        }
         let action = session.cfg.right_click_action.as_str();
         if action.eq_ignore_ascii_case("none") { return None; }
         if matches!(action, "reselect" | "cancelSelection") {
@@ -479,6 +500,7 @@ impl CaptureRuntime {
                     mon.reset_drag();
                     if let Some((lx, ly)) = mon.cursor { refresh_hover(mon, &session.cfg, Some(&session.uia_cache), lx, ly); }
                     mon.invalidate();
+                    if !session.handoff_locked { session.active_monitor = None; }
                     return None;
                 }
             }
@@ -486,9 +508,12 @@ impl CaptureRuntime {
         Some(session.dispatch(NativeCaptureOutcome::Cancel))
     }
 
-    fn on_mouse_wheel(&mut self, hwnd: HWND, delta: i32) {
+    fn on_mouse_wheel(&mut self, hwnd: HWND, gx: i32, gy: i32, delta: i32) {
         let Some(session) = self.session.as_mut() else { return };
-        let Some(mon) = session.mon_id_of(hwnd).and_then(|id| session.monitors.get_mut(&id)) else { return };
+        let target_id = session.monitors.iter().find(|(_, m)| m.visible && m.info.bounds.contains_point(gx, gy)).map(|(&id, _)| id)
+            .or_else(|| session.monitors.iter().find(|(_, m)| m.visible && m.cursor.is_some()).map(|(&id, _)| id))
+            .or_else(|| session.mon_id_of(hwnd));
+        let Some(mon) = target_id.and_then(|id| session.monitors.get_mut(&id)) else { return };
         if mon.phase != MonitorPhase::Detect || mon.hover_stack.len() <= 1 { return; }
         mon.wheel_accum += delta;
         if mon.wheel_accum.abs() < WHEEL_STEP { return; }
@@ -499,44 +524,64 @@ impl CaptureRuntime {
     }
 
     fn on_capture_changed(&mut self, hwnd: HWND) {
-        if let Some(mon) = self.session.as_mut().and_then(|s| s.mon_id_of(hwnd).and_then(|id| s.monitors.get_mut(&id))) {
-            if matches!(mon.phase, MonitorPhase::Pressing | MonitorPhase::Selecting) { mon.reset_drag(); mon.invalidate(); }
+        let Some(session) = self.session.as_mut() else { return };
+        if let Some(mon) = session.mon_id_of(hwnd).and_then(|id| session.monitors.get_mut(&id)) {
+            if matches!(mon.phase, MonitorPhase::Pressing | MonitorPhase::Selecting) {
+                mon.reset_drag(); mon.invalidate();
+                if !session.handoff_locked { session.active_monitor = None; }
+            }
         }
     }
 
     fn on_key_down(&mut self, vk: u16) -> Option<PendingDispatch> {
         let session = self.session.as_mut()?;
-        let (ctrl, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
         if vk == VK_ESCAPE.0 { return Some(session.dispatch(NativeCaptureOutcome::Cancel)); }
-        let tid = resolve_keyboard_monitor(session)?;
+        if session.finishing { return None; }
+        if session.handoff_locked { return Some(session.dispatch(NativeCaptureOutcome::RefocusActive)); }
+        let (ctrl, shift, tid) = (key_down(VK_CONTROL), key_down(VK_SHIFT), resolve_keyboard_monitor(session)?);
         if ctrl && vk == VK_A.0 {
-            let rect = session.monitors.get(&tid.0)?.screen_local();
+            let (hwnd, rect) = { let m = session.monitors.get(&tid.0)?; (m.hwnd, m.screen_local()) };
+            release_capture_if_owned(hwnd);
             return complete_selection(session, tid, rect, None);
         }
         if !ctrl && vk == VK_C.0 {
             if shift {
-                session.cfg.color_format = match session.cfg.color_format.as_str() { "hex" => "rgb", "rgb" => "hsl", _ => "hex" }.into();
+                let f = session.cfg.color_format.as_str();
+                session.cfg.color_format = if f.eq_ignore_ascii_case("hex") { "rgb" } else if f.eq_ignore_ascii_case("rgb") { "hsl" } else { "hex" }.into();
                 for m in session.monitors.values() { m.invalidate(); }
                 return None;
             }
             let mon = session.monitors.get(&tid.0)?;
             let (lx, ly) = mon.cursor?;
-            return Some(session.dispatch(NativeCaptureOutcome::CopyColor { text: format_color(sample_rgb(&mon.image, lx, ly)?, &session.cfg.color_format) }));
+            let text = format_color(sample_rgb(&mon.image, lx, ly)?, &session.cfg.color_format);
+            release_capture_if_owned(mon.hwnd);
+            return Some(session.dispatch(NativeCaptureOutcome::CopyColor { text }));
         }
         if !ctrl && vk == VK_P.0 {
             let mon = session.monitors.get(&tid.0)?;
-            let (lx, ly) = mon.cursor?;
+            let ((lx, ly), b) = (mon.cursor?, mon.info.bounds);
             let rgb = sample_rgb(&mon.image, lx, ly)?;
-            return Some(session.dispatch(NativeCaptureOutcome::PinColor { monitor_id: tid, x: mon.info.bounds.x + lx, y: mon.info.bounds.y + ly, rgb }));
+            release_capture_if_owned(mon.hwnd);
+            session.finishing = true;
+            return Some(session.dispatch(NativeCaptureOutcome::PinColor { monitor_id: tid, x: b.x + lx, y: b.y + ly, rgb }));
         }
-        let action = if vk == VK_RETURN.0 { Some(if session.cfg.intent == "ocr" { NativeCaptureFinishAction::Ocr } else { NativeCaptureFinishAction::Copy }) }
+        let rect_shape = session.monitors.get(&tid.0).and_then(|m| Some((m.hwnd, m.selection.or(m.hover).filter(|r| !r.is_empty())?, m.shape.clone())));
+        if vk == VK_RETURN.0 && session.cfg.intent == "translate" {
+            let (hwnd, rect, shape) = rect_shape?;
+            release_capture_if_owned(hwnd);
+            return complete_selection(session, tid, rect, shape);
+        }
+        let action = if vk == VK_RETURN.0 {
+            Some(match session.cfg.intent.as_str() { "ocr" => NativeCaptureFinishAction::Ocr, "longshot" => NativeCaptureFinishAction::Longshot, _ => NativeCaptureFinishAction::Copy })
+        }
             else if ctrl && vk == VK_C.0 { Some(NativeCaptureFinishAction::Copy) }
             else if ctrl && vk == VK_S.0 { Some(NativeCaptureFinishAction::Save) }
             else if ctrl && vk == VK_P.0 { Some(NativeCaptureFinishAction::Pin) }
             else { None }?;
-        let mon = session.monitors.get(&tid.0)?;
-        let rect = mon.selection.or(mon.hover).filter(|r| !r.is_empty())?;
-        Some(session.dispatch(NativeCaptureOutcome::Finish { monitor_id: tid, rect, shape: mon.shape.clone(), action }))
+        let (hwnd, rect, shape) = rect_shape?;
+        release_capture_if_owned(hwnd);
+        session.finishing = true;
+        Some(session.dispatch(NativeCaptureOutcome::Finish { monitor_id: tid, rect, shape, action }))
     }
 
     fn handle_hotkey_inner(&mut self, intent: &str) -> Option<PendingDispatch> {
@@ -569,10 +614,13 @@ impl CaptureRuntime {
 
     fn on_ncdestroy(&mut self, hwnd: HWND) {
         self.hwnd_pool.retain(|_, h| *h != hwnd);
-        if let Some(id) = self.session.as_mut().and_then(|s| s.hwnd_to_monitor.remove(&(hwnd.0 as isize))) {
-            if let Some(mon) = self.session.as_mut().and_then(|s| s.monitors.get_mut(&id)) { mon.drop_gpu(); mon.visible = false; }
+        if let Some(session) = self.session.as_mut() {
+            if let Some(id) = session.hwnd_to_monitor.remove(&(hwnd.0 as isize)) {
+                if let Some(mon) = session.monitors.get_mut(&id) { mon.drop_gpu(); mon.visible = false; }
+            }
+            if session.monitors.values().all(|m| !m.visible) { self.session = None; ACTIVE.store(false, Ordering::SeqCst); }
         }
-        let _ = WAKE_HWND.compare_exchange(handle_of(hwnd), 0, Ordering::SeqCst, Ordering::SeqCst);
+        repoint_wake(&self.hwnd_pool, hwnd);
     }
 }
 
@@ -596,8 +644,8 @@ pub fn hide_monitor(monitor_id: MonitorId) {
 pub fn hide_all() {
     let gen = SESSION_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     ACTIVE.store(false, Ordering::SeqCst);
-    PENDING_HIDE_ALL_GEN.store(gen, Ordering::SeqCst);
-    if is_owner_thread() && try_run_guarded(|rt| { PENDING_HIDE_ALL_GEN.store(0, Ordering::SeqCst); rt.hide_all_inner(); None }) { return; }
+    PENDING_HIDE_ALL_GEN.fetch_max(gen, Ordering::SeqCst);
+    if is_owner_thread() && try_run_guarded(|rt| { let _ = PENDING_HIDE_ALL_GEN.compare_exchange(gen, 0, Ordering::SeqCst, Ordering::SeqCst); rt.hide_all_inner(); None }) { return; }
     post_wake(WM_APP_HIDE_ALL, gen as usize);
 }
 pub fn is_active() -> bool { ACTIVE.load(Ordering::SeqCst) }
@@ -618,17 +666,18 @@ unsafe extern "system" fn capture_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
-            // SAFETY: BeginPaint 与 EndPaint 严格配对，且期间零 RefCell 借用。
+            // SAFETY: BeginPaint 与 EndPaint 严格配对，且期间零 RefCell 借用；重入未绘则重标脏。
             unsafe { let _ = BeginPaint(hwnd, &mut ps); }
-            let dispatches = CheckoutGuard::enter().map_or_else(Vec::new, |mut g| {
+            let (mut painted, mut dispatches) = (false, Vec::new());
+            if let Some(mut g) = CheckoutGuard::enter() {
                 if let Some(rt) = g.rt.as_mut() { rt.paint_hwnd(hwnd); }
-                g.reconcile();
-                std::mem::take(&mut g.dispatches)
-            });
-            unsafe { let _ = EndPaint(hwnd, &ps); }
+                g.reconcile(); painted = true; dispatches = std::mem::take(&mut g.dispatches);
+            }
+            unsafe { let _ = EndPaint(hwnd, &ps); if !painted { let _ = InvalidateRect(Some(hwnd), None, false); } }
             dispatch_all(dispatches);
             return LRESULT(0);
         }
+        WM_CLOSE => { let _ = try_run_guarded(|rt| rt.session.as_ref().map(|s| s.dispatch(NativeCaptureOutcome::Cancel))); return LRESULT(0); }
         WM_SETCURSOR if ((lparam.0 as u32) & 0xFFFF) == HTCLIENT => {
             let arrow = CheckoutGuard::enter().and_then(|g| g.rt.as_ref().map(|rt| rt.cursor_is_arrow(hwnd))).unwrap_or(false);
             if let Ok(cur) = unsafe { LoadCursorW(None, if arrow { IDC_ARROW } else { IDC_CROSS }) } {
@@ -641,8 +690,15 @@ unsafe extern "system" fn capture_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
         WM_LBUTTONUP => { let _ = try_run_guarded(|rt| rt.on_lbutton_up(hwnd)); return LRESULT(0); }
         WM_LBUTTONDBLCLK => { let _ = try_run_guarded(|rt| rt.on_lbutton_dblclk(hwnd)); return LRESULT(0); }
         WM_RBUTTONUP => { let _ = try_run_guarded(|rt| rt.on_rbutton_up(hwnd)); return LRESULT(0); }
-        WM_MOUSEWHEEL => { let d = ((wparam.0 as u32) >> 16) as i16 as i32; let _ = try_run_guarded(|rt| { rt.on_mouse_wheel(hwnd, d); None }); return LRESULT(0); }
+        WM_MOUSEWHEEL => { let (d, (gx, gy)) = (((wparam.0 as u32) >> 16) as i16 as i32, lparam_xy(lparam)); let _ = try_run_guarded(|rt| { rt.on_mouse_wheel(hwnd, gx, gy, d); None }); return LRESULT(0); }
         WM_KEYDOWN => { let _ = try_run_guarded(|rt| rt.on_key_down((wparam.0 & 0xFFFF) as u16)); return LRESULT(0); }
+        WM_SYSKEYDOWN => {
+            let vk = (wparam.0 & 0xFFFF) as u16;
+            if vk == VK_ESCAPE.0 { let _ = try_run_guarded(|rt| rt.on_key_down(vk)); return LRESULT(0); }
+            if vk == VK_F4.0 { let _ = try_run_guarded(|rt| rt.session.as_ref().map(|s| s.dispatch(NativeCaptureOutcome::Cancel))); return LRESULT(0); }
+            if vk == VK_MENU.0 { return LRESULT(0); }
+        }
+        WM_SYSKEYUP if (wparam.0 & 0xFFFF) as u16 == VK_MENU.0 => return LRESULT(0),
         WM_CAPTURECHANGED => { let _ = try_run_guarded(|rt| { rt.on_capture_changed(hwnd); None }); return LRESULT(0); }
         WM_APP_UIA_RESULT | WM_APP_HIDE_MONITOR | WM_APP_HIDE_ALL | WM_APP_HOTKEY => { let _ = try_run_guarded(|_| None); return LRESULT(0); }
         WM_NCDESTROY => { let _ = try_run_guarded(|rt| { rt.on_ncdestroy(hwnd); None }); }
@@ -662,7 +718,9 @@ fn try_run_guarded(f: impl FnOnce(&mut CaptureRuntime) -> Option<PendingDispatch
 }
 
 fn complete_selection(session: &mut ActiveSession, monitor_id: MonitorId, rect: PhysicalRect, shape: Option<Vec<[f64; 2]>>) -> Option<PendingDispatch> {
+    if session.finishing { return None; }
     if session.cfg.intent == "ocr" && session.cfg.ocr_instant {
+        session.finishing = true;
         return Some(session.dispatch(NativeCaptureOutcome::Finish { monitor_id, rect, shape, action: NativeCaptureFinishAction::Ocr }));
     }
     session.active_monitor = Some(monitor_id);
@@ -675,7 +733,7 @@ fn complete_selection(session: &mut ActiveSession, monitor_id: MonitorId, rect: 
     Some(session.dispatch(NativeCaptureOutcome::HandoffEdit { monitor_id, rect, shape }))
 }
 
-fn refresh_hover(mon: &mut MonitorSurface, cfg: &NativeCaptureConfig, uia_cache: Option<&HashMap<u64, Vec<PhysicalRect>>>, lx: i32, ly: i32) {
+fn refresh_hover(mon: &mut MonitorSurface, cfg: &NativeCaptureConfig, uia_cache: Option<&HashMap<u64, UiaWindowCache>>, lx: i32, ly: i32) {
     if is_text_intent(&cfg.intent) { mon.hover_stack.clear(); mon.hover = None; return; }
     if !cfg.smart_detect { let s = mon.screen_local(); mon.hover_stack = vec![s]; mon.hover = Some(s); return; }
     let b = mon.info.bounds;
@@ -732,6 +790,10 @@ fn hide_hwnd_safely(hwnd: HWND) {
 }
 fn release_capture_if_owned(hwnd: HWND) { unsafe { if GetCapture() == hwnd { let _ = ReleaseCapture(); } } } // SAFETY: 仅释放本窗捕获。
 fn is_owner_thread() -> bool { let o = OWNER_TID.load(Ordering::SeqCst); o != 0 && unsafe { GetCurrentThreadId() } == o } // SAFETY: 无参数。
+fn repoint_wake(pool: &HashMap<u64, HWND>, removed: HWND) {
+    let next = pool.values().copied().find(|&w| is_valid_hwnd(w)).map_or(0, handle_of);
+    let _ = WAKE_HWND.compare_exchange(handle_of(removed), next, Ordering::SeqCst, Ordering::SeqCst);
+}
 fn post_wake(msg: u32, wparam: usize) {
     let raw = WAKE_HWND.load(Ordering::SeqCst);
     if raw != 0 { unsafe { let _ = PostMessageW(Some(to_hwnd(raw)), msg, WPARAM(wparam), LPARAM(0)); } } // SAFETY: 跨线程投递。

@@ -81,15 +81,17 @@ fn window(app: &AppHandle) -> AppResult<tauri::WebviewWindow> {
     if let Some(w) = app.get_webview_window(LABEL) {
         return Ok(w);
     }
-    let builder = wm::builder(app, LABEL)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .shadow(false)
-        .focused(false)
-        .inner_size(TEXT.0, TEXT.1);
-    let w = platform::build_floating(builder, FloatingKind::Panel)?;
+    let w = crate::webview_env::build_with_retry(|| {
+        let builder = wm::builder(app, LABEL)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .focused(false)
+            .inner_size(TEXT.0, TEXT.1);
+        platform::build_floating(builder, FloatingKind::Panel)
+    })?;
     let _ = w.set_ignore_cursor_events(true);
     wm::track_glass(&w);
     Ok(w)

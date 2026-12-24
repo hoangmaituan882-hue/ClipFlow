@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 
 import { record } from '@/lib/ipc/capture';
 import { system } from '@/lib/ipc/system';
-import { accelLabel } from '@/lib/platform';
+import { accelLabel, isMac } from '@/lib/platform';
 import type { AppInfo, MediaKind, Settings } from '@/lib/types';
 import { Button, Segmented, Select, Slider, Switch, TextField } from '@/ui/controls';
 import { notify } from '@/ui/host';
@@ -215,12 +215,23 @@ export default function CaptureRecordSection({
       </Row>
       <Row title={t('settings.capture.overlayMemoryMode')}>
         <Select
-          value={c.overlayMemoryMode ?? 'idle_release'}
-          options={[
-            { value: 'idle_release', label: t('settings.capture.overlayMemoryModeOpt.idleRelease') },
-            { value: 'release_on_close', label: t('settings.capture.overlayMemoryModeOpt.releaseOnClose') },
-            { value: 'keep_alive', label: t('settings.capture.overlayMemoryModeOpt.keepAlive') },
-          ]}
+          value={
+            isMac && (!c.overlayMemoryMode || c.overlayMemoryMode === 'idle_release')
+              ? 'keep_alive'
+              : (c.overlayMemoryMode ?? 'idle_release')
+          }
+          options={
+            isMac
+              ? [
+                  { value: 'keep_alive', label: t('settings.capture.overlayMemoryModeOpt.keepAlive') },
+                  { value: 'release_on_close', label: t('settings.capture.overlayMemoryModeOpt.releaseOnClose') },
+                ]
+              : [
+                  { value: 'idle_release', label: t('settings.capture.overlayMemoryModeOpt.idleRelease') },
+                  { value: 'release_on_close', label: t('settings.capture.overlayMemoryModeOpt.releaseOnClose') },
+                  { value: 'keep_alive', label: t('settings.capture.overlayMemoryModeOpt.keepAlive') },
+                ]
+          }
           onChange={(v) => set((d) => void (d.capture.overlayMemoryMode = v))}
         />
       </Row>

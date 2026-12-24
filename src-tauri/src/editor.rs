@@ -79,7 +79,7 @@ fn place_for_doc(window: &tauri::WebviewWindow, doc: &EditorDoc) {
 }
 
 fn create_editor_window(app: &AppHandle) {
-    match crate::webview_env::check(
+    match crate::webview_env::check(crate::webview_env::build_with_retry(|| {
         wm::framed_builder(app, WINDOW)
             .title(crate::i18n::localize("编辑图片 - ClipFlow"))
             .resizable(true)
@@ -87,8 +87,8 @@ fn create_editor_window(app: &AppHandle) {
             .shadow(true)
             .min_inner_size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
             .inner_size(960.0, 720.0)
-            .build(),
-    ) {
+            .build()
+    })) {
         Ok(w) => {
             wm::apply_window_effects(app, &w);
             if let Some(doc) = current() {

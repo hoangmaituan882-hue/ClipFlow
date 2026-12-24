@@ -135,22 +135,24 @@ pub fn create(
     let ui_app = app.clone();
     let ui_label = label.clone();
     app.run_on_main_thread(move || {
-        let pinned = wm::builder(&ui_app, &ui_label)
-            .transparent(true)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .shadow(false)
-            .focused(true)
-            .position(
-                f64::from(at.0) / scale - MARGIN,
-                f64::from(at.1) / scale - MARGIN,
-            )
-            .inner_size(
-                f64::from(w) / scale + MARGIN * 2.0,
-                f64::from(h) / scale + MARGIN * 2.0,
-            );
-        match platform::build_floating(pinned, FloatingKind::Panel) {
+        match crate::webview_env::build_with_retry(|| {
+            let pinned = wm::builder(&ui_app, &ui_label)
+                .transparent(true)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .shadow(false)
+                .focused(true)
+                .position(
+                    f64::from(at.0) / scale - MARGIN,
+                    f64::from(at.1) / scale - MARGIN,
+                )
+                .inner_size(
+                    f64::from(w) / scale + MARGIN * 2.0,
+                    f64::from(h) / scale + MARGIN * 2.0,
+                );
+            platform::build_floating(pinned, FloatingKind::Panel)
+        }) {
             Ok(window) => {
                 tracing::debug!(build_ms = started.elapsed().as_millis() as u64, "贴图窗口建好");
                 let _ = platform::place_window(
@@ -410,16 +412,18 @@ pub fn create_color(app: &AppHandle, rgb: [u8; 3], at: (i32, i32), scale: f64) -
     let ui_app = app.clone();
     let ui_label = label.clone();
     app.run_on_main_thread(move || {
-        let builder = wm::builder(&ui_app, &ui_label)
-            .transparent(true)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .shadow(false)
-            .focused(false)
-            .position(f64::from(at.0) / scale, f64::from(at.1) / scale)
-            .inner_size(COLOR_SIZE.0, COLOR_SIZE.1);
-        match platform::build_floating(builder, FloatingKind::Panel) {
+        match crate::webview_env::build_with_retry(|| {
+            let builder = wm::builder(&ui_app, &ui_label)
+                .transparent(true)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .shadow(false)
+                .focused(false)
+                .position(f64::from(at.0) / scale, f64::from(at.1) / scale)
+                .inner_size(COLOR_SIZE.0, COLOR_SIZE.1);
+            platform::build_floating(builder, FloatingKind::Panel)
+        }) {
             Ok(window) => {
                 let _ = platform::place_window(
                     &window,

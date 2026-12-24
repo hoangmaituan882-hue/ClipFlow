@@ -256,17 +256,19 @@ fn popup_size(app: &AppHandle) -> (f64, f64) {
 /// 气泡、悬浮按钮常驻但隐藏（同剪贴板面板），用的时候只是摆位 + show，瞬间出现。
 pub fn prewarm(app: &AppHandle) {
     if app.get_webview_window(WINDOW).is_none() {
-        let popup = wm::builder(app, WINDOW)
-            .transparent(true)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            // 右下角有拖拽手柄可以改大小，改完的尺寸记进设置
-            .resizable(true)
-            .min_inner_size(320.0, 200.0)
-            .shadow(false)
-            .focused(false)
-            .inner_size(460.0, 300.0);
-        match platform::build_floating(popup, FloatingKind::Panel) {
+        match crate::webview_env::build_with_retry(|| {
+            let popup = wm::builder(app, WINDOW)
+                .transparent(true)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                // 右下角有拖拽手柄可以改大小，改完的尺寸记进设置
+                .resizable(true)
+                .min_inner_size(320.0, 200.0)
+                .shadow(false)
+                .focused(false)
+                .inner_size(460.0, 300.0);
+            platform::build_floating(popup, FloatingKind::Panel)
+        }) {
             Ok(window) => {
                 wm::track_glass(&window);
                 apply_popup_material(app);
@@ -309,17 +311,19 @@ fn prewarm_button(app: &AppHandle) {
     if app.get_webview_window(BUTTON_WINDOW).is_some() {
         return;
     }
-    let button = wm::builder(app, BUTTON_WINDOW)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .shadow(false)
-        .focused(false)
-        .min_inner_size(1.0, 1.0)
-        // 每次显示时按设置里的大小重新摆，这里的尺寸只是个初值
-        .inner_size(52.0, 52.0);
-    match platform::build_floating(button, FloatingKind::Panel) {
+    match crate::webview_env::build_with_retry(|| {
+        let button = wm::builder(app, BUTTON_WINDOW)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .focused(false)
+            .min_inner_size(1.0, 1.0)
+            // 每次显示时按设置里的大小重新摆，这里的尺寸只是个初值
+            .inner_size(52.0, 52.0);
+        platform::build_floating(button, FloatingKind::Panel)
+    }) {
         Ok(window) => {
             // 禁止 Win10 非客户区白边与系统默认 SM_CXMINTRACK 拉宽，并确保点击永不抢焦点
             platform::set_rounded(&window, false);

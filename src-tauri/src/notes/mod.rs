@@ -1146,18 +1146,19 @@ fn create_deck_window(app: &AppHandle) {
         return;
     }
     let edge = DockEdge::parse(&cfg.dock_edge);
-    let builder = wm::builder(app, DECK_WINDOW)
-        .title("ClipFlow Notes Deck")
-        .transparent(true)
-        .shadow(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .focused(false);
-
     // 关键：绝不调用 set_ignore_cursor_events（tao 会反复增删 WS_EX_LAYERED，导致 Win10 透明 WebView2 变实心黑块）；
     // 改用原生多矩形 SetWindowRgn，区域外 100% 不可见且内核级点击穿透，同时永久保留 WS_EX_NOACTIVATE。
-    match platform::build_floating(builder, FloatingKind::Panel) {
+    match crate::webview_env::build_with_retry(|| {
+        let builder = wm::builder(app, DECK_WINDOW)
+            .title("ClipFlow Notes Deck")
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(false);
+        platform::build_floating(builder, FloatingKind::Panel)
+    }) {
         Ok(win) => {
             platform::set_rounded(&win, false);
             platform::set_no_activate(&win);
@@ -1938,18 +1939,19 @@ pub(super) fn build_hidden_editor(
     // 同步清空旧窗的就绪/关闭残留状态，避免同 label 快速重开时 when_ready 误以为新页面已报到
     crate::lifecycle::forget(label);
     clear_editor_closing(label);
-    let builder = wm::builder(app, label)
-        .title(title)
-        .transparent(true)
-        .shadow(false)
-        .resizable(true)
-        .min_inner_size(210.0, 170.0)
-        .always_on_top(pinned)
-        // 贴纸编辑弹窗/桌面小组件与贴图一致不进任务栏，避免 Windows 任务栏缩略图出现透明空白窗口卡片
-        .skip_taskbar(true)
-        .visible(false);
-
-    match crate::webview_env::check(builder.build()) {
+    match crate::webview_env::check(crate::webview_env::build_with_retry(|| {
+        wm::builder(app, label)
+            .title(title)
+            .transparent(true)
+            .shadow(false)
+            .resizable(true)
+            .min_inner_size(210.0, 170.0)
+            .always_on_top(pinned)
+            // 贴纸编辑弹窗/桌面小组件与贴图一致不进任务栏，避免 Windows 任务栏缩略图出现透明空白窗口卡片
+            .skip_taskbar(true)
+            .visible(false)
+            .build()
+    })) {
         Ok(win) => {
             platform::set_rounded(&win, false);
             platform::allow_webview_microphone(&win);
@@ -2958,16 +2960,17 @@ pub fn open_manager(app: &AppHandle, focus_note_id: Option<&str>) {
 }
 
 fn create_manager(app: &AppHandle) {
-    let builder = wm::framed_builder(app, MANAGER_WINDOW)
-        .title("All Notes")
-        .inner_size(880.0, 580.0)
-        .min_inner_size(720.0, 460.0)
-        .transparent(true)
-        .resizable(true)
-        .shadow(true)
-        .center();
-
-    match crate::webview_env::check(builder.build()) {
+    match crate::webview_env::check(crate::webview_env::build_with_retry(|| {
+        wm::framed_builder(app, MANAGER_WINDOW)
+            .title("All Notes")
+            .inner_size(880.0, 580.0)
+            .min_inner_size(720.0, 460.0)
+            .transparent(true)
+            .resizable(true)
+            .shadow(true)
+            .center()
+            .build()
+    })) {
         Ok(window) => {
             wm::apply_window_effects(app, &window);
             platform::allow_webview_microphone(&window);

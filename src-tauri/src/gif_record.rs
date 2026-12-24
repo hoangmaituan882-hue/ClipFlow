@@ -267,6 +267,7 @@ pub fn start(
     let fallback = session.previous;
     app.run_on_main_thread(move || {
         // 底图藏起来露出真实桌面，遮罩全部鼠标穿透；焦点交给选区下面那个窗口，用户直接接着操作
+        platform::native_capture::hide_all();
         platform::backdrop::hide_all();
         overlay::for_each(&ui_app, |w| {
             let _ = w.set_ignore_cursor_events(true);

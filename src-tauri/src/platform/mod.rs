@@ -1756,6 +1756,7 @@ pub enum NativeCaptureFinishAction {
     Save,
     Pin,
     Ocr,
+    Longshot,
 }
 
 #[derive(Clone, Debug)]

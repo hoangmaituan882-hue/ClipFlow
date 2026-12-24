@@ -121,17 +121,18 @@ pub fn toggle_resume_window(app: &AppHandle) {
 
 fn create_resume_window(app: &AppHandle) {
     // 浮层使用无边框纯面板 builder（不注入 macOS 红黄绿交通灯，避免压住顶部搜索栏）
-    let builder = wm::builder(app, RESUME_WINDOW)
-        .title("ClipFlow · Resume")
-        .inner_size(RESUME_W, RESUME_H)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .transparent(true)
-        .shadow(true)
-        .center();
-
-    match crate::webview_env::check(builder.build()) {
+    match crate::webview_env::check(crate::webview_env::build_with_retry(|| {
+        wm::builder(app, RESUME_WINDOW)
+            .title("ClipFlow · Resume")
+            .inner_size(RESUME_W, RESUME_H)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .transparent(true)
+            .shadow(true)
+            .center()
+            .build()
+    })) {
         Ok(window) => {
             wm::apply_window_effects(app, &window);
             let win_clone = window.clone();
@@ -238,16 +239,17 @@ fn create_framed(
     min_w: f64,
     min_h: f64,
 ) {
-    let builder = wm::framed_builder(app, label)
-        .title(title)
-        .inner_size(default_w, default_h)
-        .min_inner_size(min_w, min_h)
-        .transparent(true)
-        .resizable(true)
-        .shadow(true)
-        .center();
-
-    match crate::webview_env::check(builder.build()) {
+    match crate::webview_env::check(crate::webview_env::build_with_retry(|| {
+        wm::framed_builder(app, label)
+            .title(title)
+            .inner_size(default_w, default_h)
+            .min_inner_size(min_w, min_h)
+            .transparent(true)
+            .resizable(true)
+            .shadow(true)
+            .center()
+            .build()
+    })) {
         Ok(window) => {
             wm::apply_window_effects(app, &window);
             if let Some(monitor) = wm::monitor_under_cursor().or_else(|| {

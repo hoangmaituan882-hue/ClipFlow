@@ -18,14 +18,16 @@ const HEIGHT: f64 = 120.0;
 const TOP_RATIO: f64 = 0.22;
 
 fn create(app: &AppHandle) {
-    let builder = wm::builder(app, WINDOW)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .shadow(false)
-        .inner_size(WIDTH, HEIGHT);
-    match platform::build_floating(builder, FloatingKind::Panel) {
+    match crate::webview_env::build_with_retry(|| {
+        let builder = wm::builder(app, WINDOW)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .inner_size(WIDTH, HEIGHT);
+        platform::build_floating(builder, FloatingKind::Panel)
+    }) {
         Ok(window) => {
             let win_clone = window.clone();
             window.on_window_event(move |ev| match ev {

@@ -537,15 +537,17 @@ pub fn ensure_window(app: &AppHandle) -> AppResult<tauri::WebviewWindow> {
     if let Some(w) = app.get_webview_window(WINDOW) {
         return Ok(w);
     }
-    let window = wm::framed_builder(app, WINDOW)
-        .title(crate::i18n::localize("文字识别 - DATO OCR"))
-        .inner_size(960.0, 640.0)
-        .min_inner_size(680.0, 440.0)
-        .resizable(true)
-        .transparent(true)
-        .shadow(true)
-        .center()
-        .build();
+    let window = crate::webview_env::build_with_retry(|| {
+        wm::framed_builder(app, WINDOW)
+            .title(crate::i18n::localize("文字识别 - DATO OCR"))
+            .inner_size(960.0, 640.0)
+            .min_inner_size(680.0, 440.0)
+            .resizable(true)
+            .transparent(true)
+            .shadow(true)
+            .center()
+            .build()
+    });
     crate::webview_env::built(&window);
     let window = window?;
     wm::apply_window_effects(app, &window);

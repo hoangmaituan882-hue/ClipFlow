@@ -25,7 +25,7 @@ pub fn open(app: &AppHandle, id: i64) -> AppResult<()> {
     *CURRENT.lock() = Some(id);
     let window = match app.get_webview_window(LABEL) {
         Some(w) => w,
-        None => {
+        None => crate::webview_env::build_with_retry(|| {
             let builder = wm::builder(app, LABEL)
                 .transparent(true)
                 .always_on_top(true)
@@ -33,8 +33,8 @@ pub fn open(app: &AppHandle, id: i64) -> AppResult<()> {
                 .resizable(false)
                 .shadow(true)
                 .inner_size(SIZE.0, SIZE.1);
-            platform::build_floating(builder, FloatingKind::Panel)?
-        }
+            platform::build_floating(builder, FloatingKind::Panel)
+        })?,
     };
     let monitor = wm::monitor_under_cursor().ok_or_else(|| AppError::msg("显示器不存在"))?;
     let s = monitor.scale_factor.max(0.5);

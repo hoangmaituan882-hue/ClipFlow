@@ -291,19 +291,21 @@ pub fn prewarm(app: &AppHandle) {
     if app.get_webview_window(LABEL).is_some() {
         return;
     }
-    let panel = wm::builder(app, LABEL)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .shadow(false)
-        .focused(false)
-        // 卡片要能拖到分组标签上、拖进别的程序：Tauri 默认接管拖放（Windows 上网页里的拖放就失灵了），面板不需要接外面拖进来的文件
-        .disable_drag_drop_handler()
-        // 卡片（图片 / 文件）拖回面板里松手时 WebKit 会打开那个文件，页面就被导航走了：不许打开本地文件
-        .on_navigation(|url| url.scheme() != "file")
-        .inner_size(1200.0, BOTTOM_HEIGHT);
-    match platform::build_floating(panel, FloatingKind::Panel) {
+    match crate::webview_env::build_with_retry(|| {
+        let panel = wm::builder(app, LABEL)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .focused(false)
+            // 卡片要能拖到分组标签上、拖进别的程序：Tauri 默认接管拖放（Windows 上网页里的拖放就失灵了），面板不需要接外面拖进来的文件
+            .disable_drag_drop_handler()
+            // 卡片（图片 / 文件）拖回面板里松手时 WebKit 会打开那个文件，页面就被导航走了：不许打开本地文件
+            .on_navigation(|url| url.scheme() != "file")
+            .inner_size(1200.0, BOTTOM_HEIGHT);
+        platform::build_floating(panel, FloatingKind::Panel)
+    }) {
         Ok(window) => {
             platform::set_exclude_from_capture(&window, true);
             wm::track_glass(&window);

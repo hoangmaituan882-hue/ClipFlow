@@ -1326,15 +1326,17 @@ fn create_window(app: &AppHandle) {
     if !state(app).settings.read().island.enabled || app.get_webview_window(WINDOW).is_some() {
         return;
     }
-    let builder = wm::builder(app, WINDOW)
-        .title("ClipFlow Island")
-        .transparent(true)
-        .shadow(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .focused(false);
-    match platform::build_floating(builder, FloatingKind::Panel) {
+    match crate::webview_env::build_with_retry(|| {
+        let builder = wm::builder(app, WINDOW)
+            .title("ClipFlow Island")
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(false);
+        platform::build_floating(builder, FloatingKind::Panel)
+    }) {
         Ok(win) => {
             platform::set_rounded(&win, false);
             platform::set_no_activate(&win);

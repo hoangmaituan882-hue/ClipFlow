@@ -52,14 +52,16 @@ fn ensure(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(w) = app.get_webview_window(WINDOW) {
         return Some(w);
     }
-    let builder = wm::builder(app, WINDOW)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .shadow(false)
-        .inner_size(260.0, 360.0);
-    match platform::build_floating(builder, FloatingKind::Panel) {
+    match crate::webview_env::build_with_retry(|| {
+        let builder = wm::builder(app, WINDOW)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .inner_size(260.0, 360.0);
+        platform::build_floating(builder, FloatingKind::Panel)
+    }) {
         Ok(w) => {
             w.on_window_event(|ev| {
                 if matches!(ev, tauri::WindowEvent::Destroyed) {

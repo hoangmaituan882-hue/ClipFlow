@@ -9,7 +9,9 @@
 //! - `"release_on_close"`：截图结束后 500ms 释放全部 `capture-*` 遮罩窗口。
 //! - `"keep_alive"`：启动时预热主屏遮罩并常驻复用，副屏遮罩闲置 20 秒释放。
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -25,8 +27,12 @@ const SECONDARY_IDLE_DESTROY_SECS: u64 = 20;
 const PRIMARY_IDLE_DESTROY_SECS: u64 = 45;
 const RELEASE_ON_CLOSE_GRACE_MS: u64 = 500;
 static IDLE_CLEANUP_GEN: AtomicU64 = AtomicU64::new(0);
-/// 计划自动销毁的主屏（或即将释放的）截图遮罩截止时间，供诊断面板展示倒计时。
-static PRIMARY_RELEASE_DEADLINE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// 计划自动销毁的各 `capture-*` 截图遮罩截止时间（含主屏与副屏），供诊断面板展示倒计时。
+static RELEASE_DEADLINES: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+
+fn release_deadlines() -> &'static Mutex<HashMap<String, Instant>> {
+    RELEASE_DEADLINES.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 pub fn label_for(monitor: MonitorId) -> String {
     format!("{LABEL_PREFIX}{}", monitor.0)
@@ -73,16 +79,22 @@ pub fn should_use_native_selection(app: &AppHandle, focus_monitor: MonitorId) ->
 
 /// 返回指定 `capture-*` 窗口距自动释放的剩余秒数（仅当命中计划释放目标且截止时间在未来时返回 `Some`）。
 pub fn release_left_secs(label: &str) -> Option<u64> {
-    let guard = PRIMARY_RELEASE_DEADLINE.lock();
-    let (target, deadline) = guard.as_ref()?;
-    if target != label {
-        return None;
-    }
+    let guard = release_deadlines().lock();
+    let deadline = guard.get(label)?;
     let now = Instant::now();
     if *deadline <= now {
         return None;
     }
     Some(deadline.saturating_duration_since(now).as_secs())
+}
+
+/// 清除指定 `capture-*` 窗口的自动释放倒计时（窗口被销毁、重新展示或被主动回收时调用）。
+pub fn clear_release_deadline(label: &str) {
+    release_deadlines().lock().remove(label);
+}
+
+fn clear_all_release_deadlines() {
+    release_deadlines().lock().clear();
 }
 
 fn is_capture_busy(app: &AppHandle) -> bool {
@@ -120,8 +132,8 @@ pub fn prewarm(app: &AppHandle) {
         let plugged = monitors.iter().any(|m| label_for(m.id) == label);
         let drop_secondary = mode == "keep_alive" && primary_label.as_deref() != Some(label.as_str());
         if !plugged || drop_secondary {
+            clear_release_deadline(&label);
             crate::lifecycle::forget(&label);
-            crate::web_watch::clear(&label);
             let _ = window.destroy();
         }
     }
@@ -189,7 +201,7 @@ pub fn reconfigure_memory_mode(app: &AppHandle) {
     let mode = effective_memory_mode(app);
     if mode == "keep_alive" {
         IDLE_CLEANUP_GEN.fetch_add(1, Ordering::SeqCst);
-        *PRIMARY_RELEASE_DEADLINE.lock() = None;
+        clear_all_release_deadlines();
         if !is_capture_busy(app) {
             prewarm(app);
         }
@@ -205,8 +217,24 @@ pub fn reconfigure_memory_mode(app: &AppHandle) {
         schedule_idle_cleanup(app);
     } else {
         IDLE_CLEANUP_GEN.fetch_add(1, Ordering::SeqCst);
-        *PRIMARY_RELEASE_DEADLINE.lock() = None;
+        clear_all_release_deadlines();
     }
+}
+
+/// 若当前空闲且存在隐藏的 `capture-*` 遮罩窗口，则排队闲置清理（供非会话退出路径在 `release_busy()` 后调用）。
+pub fn schedule_idle_cleanup_if_hidden(app: &AppHandle) {
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if is_capture_busy(&ui) {
+            return;
+        }
+        let has_hidden_overlay = ui.webview_windows().iter().any(|(label, win)| {
+            label.starts_with(LABEL_PREFIX) && !win.is_visible().unwrap_or(false)
+        });
+        if has_hidden_overlay {
+            schedule_idle_cleanup(&ui);
+        }
+    });
 }
 
 /// 新建的遮罩页面过一会儿还没报到（网页进程没起来、加载失败），重新加载一次。
@@ -234,12 +262,12 @@ fn check_loaded(app: &AppHandle, window: WebviewWindow) {
 pub fn arrange(app: &AppHandle, monitors: &[MonitorInfo], focus: Option<MonitorId>) -> AppResult<()> {
     // 取消上一次截图结束后排队的闲置销毁定时器
     IDLE_CLEANUP_GEN.fetch_add(1, Ordering::SeqCst);
-    *PRIMARY_RELEASE_DEADLINE.lock() = None;
+    clear_all_release_deadlines();
 
     for (label, window) in app.webview_windows() {
         if label.starts_with(LABEL_PREFIX) && !monitors.iter().any(|m| label_for(m.id) == label) {
+            clear_release_deadline(&label);
             crate::lifecycle::forget(&label);
-            crate::web_watch::clear(&label);
             let _ = window.destroy();
         }
     }
@@ -272,7 +300,7 @@ pub fn arrange(app: &AppHandle, monitors: &[MonitorInfo], focus: Option<MonitorI
 /// 按需准备单块显示器的遮罩窗口（例如原生选区完成后交接给 WebView2 标注工具条）。**UI 线程。**
 pub fn arrange_single(app: &AppHandle, info: &MonitorInfo) -> AppResult<()> {
     IDLE_CLEANUP_GEN.fetch_add(1, Ordering::SeqCst);
-    *PRIMARY_RELEASE_DEADLINE.lock() = None;
+    clear_all_release_deadlines();
     if let Err(err) = platform::backdrop::ensure(info.id) {
         tracing::warn!(monitor = %info.id, "准备单屏底图窗口失败：{err}");
     }
@@ -332,6 +360,7 @@ fn place(window: &WebviewWindow, info: &MonitorInfo) -> AppResult<()> {
 /// 把遮罩提前显示出来，原子性就白做了。
 pub fn show_with_backdrop(app: &AppHandle, monitor: MonitorId, focus: bool) -> AppResult<()> {
     let label = label_for(monitor);
+    clear_release_deadline(&label);
     let window = app
         .get_webview_window(&label)
         .ok_or_else(|| AppError::msg(format!("遮罩窗口 {label} 不存在")))?;
@@ -387,6 +416,16 @@ fn wait_until_gen(deadline: Instant, gen: u64, poll: Duration) -> bool {
     IDLE_CLEANUP_GEN.load(Ordering::SeqCst) == gen
 }
 
+fn wait_while_busy(app: &AppHandle, gen: u64, poll: Duration) -> bool {
+    while is_capture_busy(app) {
+        if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen {
+            return false;
+        }
+        std::thread::sleep(poll);
+    }
+    IDLE_CLEANUP_GEN.load(Ordering::SeqCst) == gen
+}
+
 fn destroy_hidden_overlays(app: &AppHandle, keep_label: Option<&str>) {
     let mut destroyed = Vec::new();
     for (label, window) in app.webview_windows() {
@@ -399,8 +438,8 @@ fn destroy_hidden_overlays(app: &AppHandle, keep_label: Option<&str>) {
         if window.is_visible().unwrap_or(false) {
             continue;
         }
+        clear_release_deadline(&label);
         crate::lifecycle::forget(&label);
-        crate::web_watch::clear(&label);
         let _ = window.destroy();
         destroyed.push(label);
     }
@@ -429,7 +468,7 @@ fn schedule_idle_cleanup(app: &AppHandle) {
         .cloned()
         .collect();
     if existing.is_empty() {
-        *PRIMARY_RELEASE_DEADLINE.lock() = None;
+        clear_all_release_deadlines();
         return;
     }
 
@@ -441,23 +480,30 @@ fn schedule_idle_cleanup(app: &AppHandle) {
     if mode == "release_on_close" {
         let delay = Duration::from_millis(RELEASE_ON_CLOSE_GRACE_MS);
         let deadline = Instant::now() + delay;
-        let tracked = primary_label
-            .filter(|p| existing.iter().any(|e| e == p))
-            .or_else(|| existing.first().cloned());
-        *PRIMARY_RELEASE_DEADLINE.lock() = tracked.map(|lbl| (lbl, deadline));
+        let deadlines: HashMap<String, Instant> = existing
+            .iter()
+            .map(|lbl| (lbl.clone(), deadline))
+            .collect();
+        *release_deadlines().lock() = deadlines;
         let app_bg = app.clone();
         std::thread::Builder::new()
             .name("capture-idle-cleanup".into())
             .spawn(move || {
-                if !wait_until_gen(deadline, gen, Duration::from_millis(100)) {
+                if !wait_until_gen(deadline, gen, Duration::from_millis(100))
+                    || !wait_while_busy(&app_bg, gen, Duration::from_millis(250))
+                {
                     return;
                 }
                 let ui = app_bg.clone();
                 let _ = app_bg.run_on_main_thread(move || {
-                    if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen || is_capture_busy(&ui) {
+                    if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen {
                         return;
                     }
-                    *PRIMARY_RELEASE_DEADLINE.lock() = None;
+                    if is_capture_busy(&ui) {
+                        schedule_idle_cleanup(&ui);
+                        return;
+                    }
+                    clear_all_release_deadlines();
                     if effective_memory_mode(&ui) == "keep_alive" {
                         return;
                     }
@@ -469,26 +515,44 @@ fn schedule_idle_cleanup(app: &AppHandle) {
     }
 
     if mode == "keep_alive" {
-        *PRIMARY_RELEASE_DEADLINE.lock() = None;
-        let has_secondary = existing
-            .iter()
-            .any(|l| primary_label.as_deref() != Some(l.as_str()));
+        let has_secondary = match primary_label.as_deref() {
+            Some(primary) => existing.iter().any(|l| l.as_str() != primary),
+            None => existing.len() > 1,
+        };
         if !has_secondary {
+            clear_all_release_deadlines();
             return;
         }
         let deadline = Instant::now() + Duration::from_secs(SECONDARY_IDLE_DESTROY_SECS);
+        let deadlines: HashMap<String, Instant> = if let Some(primary) = primary_label.as_deref() {
+            existing
+                .iter()
+                .filter(|l| l.as_str() != primary)
+                .map(|l| (l.clone(), deadline))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        *release_deadlines().lock() = deadlines;
         let app_bg = app.clone();
         std::thread::Builder::new()
             .name("capture-idle-cleanup".into())
             .spawn(move || {
-                if !wait_until_gen(deadline, gen, Duration::from_millis(500)) {
+                if !wait_until_gen(deadline, gen, Duration::from_millis(500))
+                    || !wait_while_busy(&app_bg, gen, Duration::from_millis(500))
+                {
                     return;
                 }
                 let ui = app_bg.clone();
                 let _ = app_bg.run_on_main_thread(move || {
-                    if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen || is_capture_busy(&ui) {
+                    if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen {
                         return;
                     }
+                    if is_capture_busy(&ui) {
+                        schedule_idle_cleanup(&ui);
+                        return;
+                    }
+                    clear_all_release_deadlines();
                     let Ok(monitors) = platform::list_monitors() else {
                         return;
                     };
@@ -500,29 +564,46 @@ fn schedule_idle_cleanup(app: &AppHandle) {
         return;
     }
 
-    // "idle_release"：副屏 20 秒释放，主屏 45 秒释放并暴露倒计时
+    // "idle_release"：副屏 20 秒释放，主屏 45 秒释放，全量暴露倒计时
     let now = Instant::now();
     let secondary_deadline = now + Duration::from_secs(SECONDARY_IDLE_DESTROY_SECS);
     let primary_deadline = now + Duration::from_secs(PRIMARY_IDLE_DESTROY_SECS);
-    let has_secondary = existing
+    let has_secondary = primary_label.is_some()
+        && existing
+            .iter()
+            .any(|l| primary_label.as_deref() != Some(l.as_str()));
+    let deadlines: HashMap<String, Instant> = existing
         .iter()
-        .any(|l| primary_label.as_deref() != Some(l.as_str()));
-    let tracked = primary_label
-        .filter(|p| existing.iter().any(|e| e == p))
-        .or_else(|| existing.first().cloned());
-    *PRIMARY_RELEASE_DEADLINE.lock() = tracked.map(|lbl| (lbl, primary_deadline));
+        .map(|lbl| {
+            let is_primary =
+                primary_label.is_none() || primary_label.as_deref() == Some(lbl.as_str());
+            let dl = if is_primary {
+                primary_deadline
+            } else {
+                secondary_deadline
+            };
+            (lbl.clone(), dl)
+        })
+        .collect();
+    *release_deadlines().lock() = deadlines;
 
     let app_bg = app.clone();
     std::thread::Builder::new()
         .name("capture-idle-cleanup".into())
         .spawn(move || {
             if has_secondary {
-                if !wait_until_gen(secondary_deadline, gen, Duration::from_millis(500)) {
+                if !wait_until_gen(secondary_deadline, gen, Duration::from_millis(500))
+                    || !wait_while_busy(&app_bg, gen, Duration::from_millis(500))
+                {
                     return;
                 }
                 let ui = app_bg.clone();
                 let _ = app_bg.run_on_main_thread(move || {
-                    if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen || is_capture_busy(&ui) {
+                    if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    if is_capture_busy(&ui) {
+                        schedule_idle_cleanup(&ui);
                         return;
                     }
                     let Ok(monitors) = platform::list_monitors() else {
@@ -532,15 +613,21 @@ fn schedule_idle_cleanup(app: &AppHandle) {
                     destroy_hidden_overlays(&ui, primary.as_deref());
                 });
             }
-            if !wait_until_gen(primary_deadline, gen, Duration::from_millis(500)) {
+            if !wait_until_gen(primary_deadline, gen, Duration::from_millis(500))
+                || !wait_while_busy(&app_bg, gen, Duration::from_millis(500))
+            {
                 return;
             }
             let ui = app_bg.clone();
             let _ = app_bg.run_on_main_thread(move || {
-                if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen || is_capture_busy(&ui) {
+                if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen {
                     return;
                 }
-                *PRIMARY_RELEASE_DEADLINE.lock() = None;
+                if is_capture_busy(&ui) {
+                    schedule_idle_cleanup(&ui);
+                    return;
+                }
+                clear_all_release_deadlines();
                 if effective_memory_mode(&ui) == "keep_alive" {
                     return;
                 }

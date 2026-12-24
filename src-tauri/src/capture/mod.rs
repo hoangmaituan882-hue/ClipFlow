@@ -73,7 +73,7 @@ pub struct MonitorShot {
 
 pub struct Session {
     pub id: u64,
-    pub intent: CaptureIntent,
+    pub(crate) intent: Mutex<CaptureIntent>,
     pub monitors: Vec<MonitorShot>,
     pub windows: Vec<WindowInfo>,
     pub previous: Option<WindowHandle>,
@@ -81,8 +81,8 @@ pub struct Session {
     pub cursor: Option<(i32, i32)>,
     pub started: Instant,
     shown: Mutex<HashSet<u64>>,
-    /// 原生 D2D 选区完成后交接给 WebView2 编辑态的初始选区（显示器、本屏局部物理矩形、可选自由选区轮廓）
-    handoff_selection: Mutex<Option<(MonitorId, PhysicalRect, Option<Vec<[f64; 2]>>)>>,
+    /// 原生 D2D 选区完成后交接给 WebView2 编辑态的初始选区（显示器、本屏局部物理矩形、可选自由选区轮廓、交接时刻）
+    handoff_selection: Mutex<Option<(MonitorId, PhysicalRect, Option<Vec<[f64; 2]>>, Instant)>>,
     /// 截图 / 录制中途用户自己打开了别的窗口（比如录制栏的"打开文件夹"）：结束时别把焦点还给
     /// 截图前的窗口，不然刚打开的访达窗口被压到后面，看着像被关掉了
     focus_moved: AtomicBool,
@@ -248,12 +248,15 @@ pub fn trigger(app: &AppHandle, intent: CaptureIntent) {
             });
             return;
         }
-        if st.capture.current().is_some() {
-            let handed_off = st
-                .capture
-                .current()
-                .is_some_and(|s| s.handoff_selection.lock().is_some());
+        if let Some(session) = st.capture.current() {
+            let handed_off = session.handoff_selection.lock().is_some();
             if !handed_off && platform::native_capture::is_active() {
+                {
+                    let mut active_intent = session.intent.lock();
+                    if *active_intent != intent {
+                        *active_intent = intent;
+                    }
+                }
                 platform::native_capture::handle_hotkey(intent.as_str());
             } else {
                 let _ = app.emit(events::CAPTURE_HOTKEY, intent);
@@ -350,6 +353,7 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
         Err(err) => {
             if !nested {
                 st.capture.release_busy();
+                overlay::schedule_idle_cleanup_if_hidden(app);
             }
             return Err(err);
         }
@@ -362,6 +366,7 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
     if instant && settings.instant_action != "select" {
         // 不进遮罩：鼠标所在那块屏的整屏图直接复制 / 保存
         st.capture.release_busy();
+        overlay::schedule_idle_cleanup_if_hidden(app);
         let (cx, cy) = cursor.unwrap_or((0, 0));
         let pick = shots
             .iter()
@@ -408,7 +413,7 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
         .collect();
     let session = Arc::new(Session {
         id,
-        intent,
+        intent: Mutex::new(intent),
         monitors,
         windows,
         previous,
@@ -447,7 +452,8 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
                         tracing::error!(monitor = %m.info.id, "装载底图失败：{err}");
                     }
                 }
-                let frame = if matches!(ui_session.intent, CaptureIntent::Ocr | CaptureIntent::Translate)
+                let current_intent = *ui_session.intent.lock();
+                let frame = if matches!(current_intent, CaptureIntent::Ocr | CaptureIntent::Translate)
                 {
                     ui_settings.ocr_frame.clone()
                 } else {
@@ -456,7 +462,7 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
                 let cfg = platform::NativeCaptureConfig {
                     session_id: ui_session.id,
                     focus_monitor: fm,
-                    intent: ui_session.intent.as_str().to_string(),
+                    intent: current_intent.as_str().to_string(),
                     ocr_instant: ui_settings.ocr_instant,
                     smart_detect: ui_settings.detect_windows,
                     element_detect: ui_settings.detect_child_windows,
@@ -609,7 +615,7 @@ fn spawn_reemit_and_watchdog(app: &AppHandle, id: u64, expected: Vec<MonitorId>)
             .handoff_selection
             .lock()
             .as_ref()
-            .map(|(m, _, _)| *m);
+            .map(|(m, _, _, _)| *m);
         let target_focus = handoff_mon.or_else(|| session.focus_monitor());
         let focus_missing = target_focus.is_none_or(|m| missing.contains(&m));
         let all_missing = missing.len() == expected.len();
@@ -686,6 +692,7 @@ fn handle_native_outcome(
                 platform::NativeCaptureFinishAction::Save => FinishAction::Save,
                 platform::NativeCaptureFinishAction::Pin => FinishAction::Pin,
                 platform::NativeCaptureFinishAction::Ocr => FinishAction::Ocr,
+                platform::NativeCaptureFinishAction::Longshot => FinishAction::Longshot,
             };
             let finish_app = app.clone();
             let meta = FinishMeta {
@@ -708,7 +715,7 @@ fn handle_native_outcome(
                 .handoff_selection
                 .lock()
                 .as_ref()
-                .map(|(m, _, _)| *m);
+                .map(|(m, _, _, _)| *m);
             if let Some(mon) = active_mon {
                 let ui_app = app.clone();
                 let _ = app.run_on_main_thread(move || {
@@ -739,7 +746,7 @@ fn handoff_to_webview(
     let Some(shot) = session.monitor(monitor_id) else {
         return;
     };
-    *session.handoff_selection.lock() = Some((monitor_id, rect, shape));
+    *session.handoff_selection.lock() = Some((monitor_id, rect, shape, Instant::now()));
     let mon_info = shot.info.clone();
     let ui_app = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -855,6 +862,7 @@ fn recover_if_stuck(app: &AppHandle) {
                     "上一次截图没收干净（没有会话却一直占着），收回"
                 );
                 st.capture.release_busy();
+                overlay::schedule_idle_cleanup_if_hidden(app);
             }
         }
         Some(session) => {
@@ -864,10 +872,26 @@ fn recover_if_stuck(app: &AppHandle) {
             {
                 return;
             }
-            let mut visible = platform::native_capture::is_active();
-            overlay::for_each(app, |w| {
-                visible |= w.is_visible().unwrap_or(true);
-            });
+            let handoff = session
+                .handoff_selection
+                .lock()
+                .as_ref()
+                .map(|(m, _, _, since)| (*m, *since));
+            if let Some((_, since)) = handoff {
+                if since.elapsed() < ORPHAN_SESSION_AFTER {
+                    return;
+                }
+            }
+            let visible = if let Some((handoff_mon, _)) = handoff {
+                app.get_webview_window(&overlay::label_for(handoff_mon))
+                    .is_some_and(|w| w.is_visible().unwrap_or(true))
+            } else {
+                let mut any_visible = platform::native_capture::is_active();
+                overlay::for_each(app, |w| {
+                    any_visible |= w.is_visible().unwrap_or(true);
+                });
+                any_visible
+            };
             if !visible {
                 tracing::warn!(
                     session = session.id,
@@ -956,14 +980,15 @@ pub fn session_info(app: &AppHandle, monitor: MonitorId) -> AppResult<Option<Ses
     let (handoff_mon, initial_selection, initial_shape) = {
         let handoff = session.handoff_selection.lock();
         match handoff.as_ref() {
-            Some((m, rect, shape)) if *m == monitor => (Some(*m), Some(*rect), shape.clone()),
-            Some((m, _, _)) => (Some(*m), None, None),
+            Some((m, rect, shape, _)) if *m == monitor => (Some(*m), Some(*rect), shape.clone()),
+            Some((m, _, _, _)) => (Some(*m), None, None),
             None => (None, None, None),
         }
     };
+    let intent = *session.intent.lock();
     Ok(Some(SessionInfo {
         session_id: session.id,
-        intent: session.intent,
+        intent,
         monitor: shot.info.clone(),
         image_url_id: image_id(session.id, monitor),
         windows,
@@ -992,7 +1017,7 @@ pub fn overlay_ready(app: &AppHandle, session_id: u64, monitor: MonitorId) -> Ap
         .handoff_selection
         .lock()
         .as_ref()
-        .map(|(m, _, _)| *m)
+        .map(|(m, _, _, _)| *m)
         .or_else(|| session.focus_monitor());
     let focus = focus_monitor == Some(monitor);
     let elapsed = session.started.elapsed().as_millis() as u64;
