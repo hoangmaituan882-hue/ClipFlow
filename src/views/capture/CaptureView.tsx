@@ -393,17 +393,38 @@ async function startSession() {
 
   const cursor = info.cursor ? { x: info.cursor[0], y: info.cursor[1] } : null;
   lastCursor = cursor;
+  const initialSelection = info.initialSelection ?? null;
+  const initialShape: Point[] | null =
+    info.initialShape && info.initialShape.length >= 3
+      ? info.initialShape.map(([x, y]) => ({ x, y }))
+      : null;
+
   // 先把状态同步提交到 DOM，再通知 Rust 上屏 —— 否则可能先亮一帧上次会话的残留画面
-  flushSync(() => {
-    set({
-      ...initialOverlay(),
-      session: info,
-      phase: 'detect',
-      cursor,
-      colorFormat: info.settings.colorFormat,
+  if (initialSelection) {
+    engine.setClip(initialSelection);
+    flushSync(() => {
+      set({
+        ...initialOverlay(),
+        session: info,
+        phase: 'editing',
+        selection: initialSelection,
+        shape: initialShape,
+        cursor,
+        colorFormat: info.settings.colorFormat,
+      });
     });
-  });
-  if (cursor) set({ hover: hoverAt(cursor, true) });
+  } else {
+    flushSync(() => {
+      set({
+        ...initialOverlay(),
+        session: info,
+        phase: 'detect',
+        cursor,
+        colorFormat: info.settings.colorFormat,
+      });
+    });
+    if (cursor) set({ hover: hoverAt(cursor, true) });
+  }
 
   try {
     await capture.overlayReady(info.sessionId, MONITOR_ID);
@@ -413,11 +434,21 @@ async function startSession() {
     void capture.cancel(info.sessionId);
     return;
   }
-  // 仅对当前鼠标所在屏/聚焦屏立即解码整屏 BMP 像素；其余多屏延后到首次指针进入再解码，避免多屏同时解码峰值
-  if (info.cursor !== null || info.hasFocus) {
+  if (get().session?.sessionId !== info.sessionId) return;
+
+  if (initialSelection) {
     ensurePixelsLoaded();
+    if (info.settings.autoScanCodes !== false && info.intent !== 'longshot') void autoScanCodes(info.sessionId);
+    void broadcast('capture-active-monitor', { sessionId: info.sessionId, monitorId: MONITOR_ID });
+    if (info.intent === 'translate' && info.settings.ocrInstant) void translateInPlace();
+    else if (info.intent === 'ocr' && info.settings.ocrInstant) void finish('ocr');
+  } else {
+    // 仅对当前鼠标所在屏/聚焦屏立即解码整屏 BMP 像素；其余多屏延后到首次指针进入再解码，避免多屏同时解码峰值
+    if (info.cursor !== null || info.hasFocus) {
+      ensurePixelsLoaded();
+    }
+    if (info.settings.autoScanCodes !== false && info.intent !== 'longshot') void autoScanCodes(info.sessionId);
   }
-  if (info.settings.autoScanCodes !== false && info.intent !== 'longshot') void autoScanCodes(info.sessionId);
 }
 
 /** 按需触发本屏像素与位图解码（同一会话只执行一次） */

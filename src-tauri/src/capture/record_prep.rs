@@ -87,6 +87,7 @@ pub fn enter(app: &AppHandle, session_id: u64, monitor: MonitorId) -> AppResult<
             return;
         }
         // 冻结的画面撤掉露出真实桌面；遮罩先全部穿透，随后再启动轮询线程（严格保证不会与 poll 的 set_ignore_cursor_events(false) 竞态倒序）
+        platform::native_capture::hide_all();
         platform::backdrop::hide_all();
         overlay::for_each(&ui, |w| {
             let _ = w.set_ignore_cursor_events(true);

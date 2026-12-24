@@ -1223,6 +1223,12 @@ const zhCN = {
       rightClickNone: '无操作',
       rightClickExit: '直接退出截图',
       rightClickCancel: '先取消选区，再按退出',
+      overlayMemoryMode: '遮罩内存策略',
+      overlayMemoryModeOpt: {
+        idleRelease: '闲置自动释放（推荐）',
+        releaseOnClose: '关闭后立即释放',
+        keepAlive: '始终常驻预热',
+      },
     },
     longshot: {
       note: '长截图只做手动滚动：框好区域后自己滚鼠标滚轮，可以一口气滚到底，ClipFlow边滚边拍边拼。',

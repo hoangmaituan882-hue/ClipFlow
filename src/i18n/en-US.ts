@@ -1181,6 +1181,12 @@ const enUS: Dict = {
       rightClickNone: 'Do nothing',
       rightClickExit: 'Exit capture',
       rightClickCancel: 'Clear selection first',
+      overlayMemoryMode: 'Overlay memory policy',
+      overlayMemoryModeOpt: {
+        idleRelease: 'Auto-release when idle (recommended)',
+        releaseOnClose: 'Release on close',
+        keepAlive: 'Keep resident',
+      },
     },
     longshot: {
       note: 'Scrolling capture is manual: select an area and scroll with your mouse wheel, all the way down in one go if you like. ClipFlow captures and stitches as you scroll.',

@@ -737,6 +737,18 @@ pub mod backdrop {
         sys::backdrop::ensure(monitor)
     }
 
+    pub fn hwnd_u64(monitor: MonitorId) -> Option<u64> {
+        #[cfg(windows)]
+        {
+            sys::backdrop::hwnd_u64(monitor)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = monitor;
+            None
+        }
+    }
+
     /// 底图和会话共用同一份像素（`Arc`），不拷贝。
     pub fn load(
         monitor: MonitorId,
@@ -1728,5 +1740,141 @@ pub fn is_native_island_pill_visible() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+// ───────────────────────── 原生 Direct2D 截图选区层（M4：零 WebView2 选区冷启动） ─────────────────────────
+
+/// 是否在当前平台启用原生 Direct2D 截图选区层（Windows = true，其余平台 = false）。
+pub fn uses_native_capture() -> bool {
+    cfg!(windows)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeCaptureFinishAction {
+    Copy,
+    Save,
+    Pin,
+    Ocr,
+}
+
+#[derive(Clone, Debug)]
+pub enum NativeCaptureOutcome {
+    Cancel,
+    Finish {
+        monitor_id: MonitorId,
+        /// 本屏局部物理坐标
+        rect: PhysicalRect,
+        /// 自由选区轮廓（本屏局部物理坐标）
+        shape: Option<Vec<[f64; 2]>>,
+        action: NativeCaptureFinishAction,
+    },
+    PinColor {
+        monitor_id: MonitorId,
+        /// 虚拟桌面全局物理坐标
+        x: i32,
+        y: i32,
+        rgb: [u8; 3],
+    },
+    CopyColor {
+        text: String,
+    },
+    HandoffEdit {
+        monitor_id: MonitorId,
+        /// 本屏局部物理坐标
+        rect: PhysicalRect,
+        /// 自由选区轮廓（本屏局部物理坐标）
+        shape: Option<Vec<[f64; 2]>>,
+    },
+    /// Passive monitor clicked while another monitor is in WebView2 HandoffEdit/Editing
+    RefocusActive,
+}
+
+pub struct NativeCaptureMonitorInput {
+    pub info: MonitorInfo,
+    pub image: std::sync::Arc<image::RgbaImage>,
+    /// Backdrop HWND for Z-order pairing (placed directly below native capture HWND)
+    pub backdrop_hwnd: Option<u64>,
+}
+
+pub struct NativeCaptureConfig {
+    pub session_id: u64,
+    pub focus_monitor: MonitorId,
+    /// `"capture"` / `"normal"` | `"ocr"` | `"translate"` | `"record"` | `"longshot"`
+    pub intent: String,
+    pub ocr_instant: bool,
+    pub smart_detect: bool,
+    pub element_detect: bool,
+    pub show_magnifier: bool,
+    pub show_size: bool,
+    pub snap_threshold: i32,
+    pub mask_opacity: f32,
+    pub ocr_mask_opacity: f32,
+    /// `"none"` | `"cancel"` | `"exit"` | `"reselect"` | `"cancelSelection"`
+    pub right_click_action: String,
+    /// `"hex"` | `"rgb"` | `"hsl"`
+    pub color_format: String,
+    pub frame: crate::settings::FrameStyle,
+    pub windows: Vec<WindowInfo>,
+    pub monitors: Vec<NativeCaptureMonitorInput>,
+}
+
+pub mod native_capture {
+    use super::*;
+
+    pub fn start(
+        cfg: NativeCaptureConfig,
+        on_outcome: std::sync::Arc<dyn Fn(u64, NativeCaptureOutcome) + Send + Sync>,
+    ) -> AppResult<()> {
+        #[cfg(windows)]
+        {
+            sys::native_capture::start(cfg, on_outcome)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (cfg, on_outcome);
+            Err(crate::error::AppError::msg("当前平台不支持原生 Direct2D 截图层"))
+        }
+    }
+
+    pub fn hide_monitor(monitor_id: MonitorId) {
+        #[cfg(windows)]
+        {
+            sys::native_capture::hide_monitor(monitor_id);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = monitor_id;
+        }
+    }
+
+    pub fn hide_all() {
+        #[cfg(windows)]
+        {
+            sys::native_capture::hide_all();
+        }
+    }
+
+    pub fn is_active() -> bool {
+        #[cfg(windows)]
+        {
+            sys::native_capture::is_active()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Called when the user presses the capture hotkey again while native capture is active.
+    pub fn handle_hotkey(intent: &str) {
+        #[cfg(windows)]
+        {
+            sys::native_capture::handle_hotkey(intent);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = intent;
+        }
     }
 }

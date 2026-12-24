@@ -128,6 +128,11 @@ pub fn ensure(monitor: MonitorId) -> AppResult<()> {
     })
 }
 
+pub fn hwnd_u64(monitor: MonitorId) -> Option<u64> {
+    check_thread("hwnd_u64");
+    SURFACES.with_borrow(|m| m.get(&monitor.0).map(|s| super::util::handle_of(s.hwnd)))
+}
+
 pub fn load(monitor: MonitorId, image: &RgbaImage, at: PhysicalRect) -> AppResult<()> {
     check_thread("load");
     ensure(monitor)?;

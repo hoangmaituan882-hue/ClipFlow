@@ -213,6 +213,17 @@ export default function CaptureRecordSection({
           onChange={(v) => set((d) => void (d.capture.rightClick = v))}
         />
       </Row>
+      <Row title={t('settings.capture.overlayMemoryMode')}>
+        <Select
+          value={c.overlayMemoryMode ?? 'idle_release'}
+          options={[
+            { value: 'idle_release', label: t('settings.capture.overlayMemoryModeOpt.idleRelease') },
+            { value: 'release_on_close', label: t('settings.capture.overlayMemoryModeOpt.releaseOnClose') },
+            { value: 'keep_alive', label: t('settings.capture.overlayMemoryModeOpt.keepAlive') },
+          ]}
+          onChange={(v) => set((d) => void (d.capture.overlayMemoryMode = v))}
+        />
+      </Row>
     </Group>
 
     <Group id="record" title={t('settings.section.record')}>

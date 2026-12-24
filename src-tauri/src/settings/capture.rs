@@ -206,6 +206,10 @@ impl RecordSettings {
 
 pub(super) const DEFAULT_FILE_NAME: &str = "DATO OCR_{yyyy}{MM}{dd}_{HH}{mm}{ss}";
 
+fn default_overlay_memory_mode() -> String {
+    "idle_release".to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CaptureSettings {
@@ -266,6 +270,10 @@ pub struct CaptureSettings {
     /// png | jpg
     pub image_format: String,
     pub jpg_quality: u8,
+    /// 截图遮罩内存策略：idle_release = 闲置 45 秒释放（Windows 默认，零常驻 WebView2）
+    /// | release_on_close = 截图结束即释放 | keep_alive = 始终预热常驻主屏遮罩
+    #[serde(default = "default_overlay_memory_mode")]
+    pub overlay_memory_mode: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -310,6 +318,7 @@ impl Default for CaptureSettings {
             file_name_template: DEFAULT_FILE_NAME.into(),
             image_format: "png".into(),
             jpg_quality: 92,
+            overlay_memory_mode: default_overlay_memory_mode(),
             extra: Map::new(),
         }
     }
@@ -620,5 +629,29 @@ impl Default for OcrSettings {
             auto_copy: true,
             extra: Map::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_memory_mode_default_and_camel_case_roundtrip() {
+        let def = CaptureSettings::default();
+        assert_eq!(def.overlay_memory_mode, "idle_release");
+
+        let from_empty: CaptureSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(from_empty.overlay_memory_mode, "idle_release");
+
+        let serialized = serde_json::to_value(&from_empty).unwrap();
+        assert_eq!(serialized["overlayMemoryMode"], "idle_release");
+
+        let parsed: CaptureSettings =
+            serde_json::from_str(r#"{"overlayMemoryMode":"release_on_close"}"#).unwrap();
+        assert_eq!(parsed.overlay_memory_mode, "release_on_close");
+
+        let back = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(back["overlayMemoryMode"], "release_on_close");
     }
 }

@@ -1227,6 +1227,12 @@ const jaJP: Dict = {
       rightClickNone: '何もしない',
       rightClickExit: 'キャプチャをすぐ終了',
       rightClickCancel: 'まず選択を解除し、もう一度で終了',
+      overlayMemoryMode: 'オーバーレイのメモリ管理',
+      overlayMemoryModeOpt: {
+        idleRelease: '待機後に自動解放（推奨）',
+        releaseOnClose: '終了時にすぐ解放',
+        keepAlive: '常に事前待機',
+      },
     },
     longshot: {
       note: 'スクロールキャプチャは手動スクロールのみです。範囲を決めたら自分でマウスホイールを回してください。一気に最後までスクロールしても、ClipFlow がスクロールしながら撮ってつなぎ合わせます。',

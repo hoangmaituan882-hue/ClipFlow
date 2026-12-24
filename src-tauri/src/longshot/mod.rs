@@ -190,6 +190,7 @@ pub fn start(
     };
     app.run_on_main_thread(move || {
         // 底图藏起来，露出真实桌面让用户滚动；遮罩全部鼠标穿透
+        platform::native_capture::hide_all();
         platform::backdrop::hide_all();
         overlay::for_each(&ui_app, |w| {
             let _ = w.set_ignore_cursor_events(true);

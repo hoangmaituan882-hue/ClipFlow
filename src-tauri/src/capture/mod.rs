@@ -55,6 +55,17 @@ pub enum CaptureIntent {
     Translate,
 }
 
+impl CaptureIntent {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Ocr => "ocr",
+            Self::Longshot => "longshot",
+            Self::Translate => "translate",
+        }
+    }
+}
+
 pub struct MonitorShot {
     pub info: MonitorInfo,
     pub image: Arc<RgbaImage>,
@@ -70,6 +81,8 @@ pub struct Session {
     pub cursor: Option<(i32, i32)>,
     pub started: Instant,
     shown: Mutex<HashSet<u64>>,
+    /// 原生 D2D 选区完成后交接给 WebView2 编辑态的初始选区（显示器、本屏局部物理矩形、可选自由选区轮廓）
+    handoff_selection: Mutex<Option<(MonitorId, PhysicalRect, Option<Vec<[f64; 2]>>)>>,
     /// 截图 / 录制中途用户自己打开了别的窗口（比如录制栏的"打开文件夹"）：结束时别把焦点还给
     /// 截图前的窗口，不然刚打开的访达窗口被压到后面，看着像被关掉了
     focus_moved: AtomicBool,
@@ -236,7 +249,15 @@ pub fn trigger(app: &AppHandle, intent: CaptureIntent) {
             return;
         }
         if st.capture.current().is_some() {
-            let _ = app.emit(events::CAPTURE_HOTKEY, intent);
+            let handed_off = st
+                .capture
+                .current()
+                .is_some_and(|s| s.handoff_selection.lock().is_some());
+            if !handed_off && platform::native_capture::is_active() {
+                platform::native_capture::handle_hotkey(intent.as_str());
+            } else {
+                let _ = app.emit(events::CAPTURE_HOTKEY, intent);
+            }
         }
         return;
     }
@@ -395,6 +416,7 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
         cursor,
         started,
         shown: Mutex::new(HashSet::new()),
+        handoff_selection: Mutex::new(None),
         focus_moved: AtomicBool::new(false),
     });
     {
@@ -407,44 +429,127 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
     }
     tracing::info!(session = id, ?intent, capture_ms, nested, "截图会话开始");
 
+    let focus_monitor = session.focus_monitor();
+    let use_native = !nested
+        && platform::uses_native_capture()
+        && focus_monitor.is_some_and(|fm| overlay::should_use_native_selection(app, fm));
+
     let ui_app = app.clone();
     let ui_session = session.clone();
+    let ui_settings = settings.clone();
     app.run_on_main_thread(move || {
-        if nested {
-            // 录制时遮罩是鼠标穿透的，截图要收鼠标
-            overlay::for_each(&ui_app, |w| {
-                let _ = w.set_ignore_cursor_events(false);
-            });
+        let ids: Vec<MonitorId> = ui_session.monitors.iter().map(|m| m.info.id).collect();
+        if use_native {
+            if let Some(fm) = focus_monitor {
+                platform::backdrop::retain(&ids);
+                for m in &ui_session.monitors {
+                    if let Err(err) = platform::backdrop::load(m.info.id, &m.image, m.info.bounds) {
+                        tracing::error!(monitor = %m.info.id, "装载底图失败：{err}");
+                    }
+                }
+                let frame = if matches!(ui_session.intent, CaptureIntent::Ocr | CaptureIntent::Translate)
+                {
+                    ui_settings.ocr_frame.clone()
+                } else {
+                    ui_settings.frame.clone()
+                };
+                let cfg = platform::NativeCaptureConfig {
+                    session_id: ui_session.id,
+                    focus_monitor: fm,
+                    intent: ui_session.intent.as_str().to_string(),
+                    ocr_instant: ui_settings.ocr_instant,
+                    smart_detect: ui_settings.detect_windows,
+                    element_detect: ui_settings.detect_child_windows,
+                    show_magnifier: ui_settings.show_magnifier,
+                    show_size: true,
+                    snap_threshold: ui_settings.snap_threshold as i32,
+                    mask_opacity: ui_settings.mask_opacity as f32,
+                    ocr_mask_opacity: ui_settings.ocr_mask_opacity as f32,
+                    right_click_action: ui_settings.right_click.clone(),
+                    color_format: ui_settings.color_format.clone(),
+                    frame,
+                    windows: ui_session.windows.clone(),
+                    monitors: ui_session
+                        .monitors
+                        .iter()
+                        .map(|m| platform::NativeCaptureMonitorInput {
+                            info: m.info.clone(),
+                            image: m.image.clone(),
+                            backdrop_hwnd: platform::backdrop::hwnd_u64(m.info.id),
+                        })
+                        .collect(),
+                };
+                let cb_app = ui_app.clone();
+                let on_outcome: Arc<
+                    dyn Fn(u64, platform::NativeCaptureOutcome) + Send + Sync,
+                > = Arc::new(move |sid, outcome| {
+                    handle_native_outcome(&cb_app, sid, outcome);
+                });
+                match platform::native_capture::start(cfg, on_outcome) {
+                    Ok(()) => return,
+                    Err(err) => {
+                        tracing::warn!("启动原生 D2D 截图选区失败，回退 WebView2：{err}");
+                        if launch_webview_overlays(&ui_app, &ui_session, nested, true) {
+                            spawn_reemit_and_watchdog(&ui_app, ui_session.id, ids);
+                        }
+                        return;
+                    }
+                }
+            }
         }
-        let infos: Vec<MonitorInfo> = ui_session.monitors.iter().map(|m| m.info.clone()).collect();
-        let focus_mon = ui_session.focus_monitor();
-        if let Err(err) = overlay::arrange(&ui_app, &infos, focus_mon) {
-            tracing::error!("摆放遮罩失败：{err}");
-            end_session(&ui_app, ui_session.id, true);
-            return;
+        if launch_webview_overlays(&ui_app, &ui_session, nested, false) {
+            spawn_reemit_and_watchdog(&ui_app, ui_session.id, ids);
         }
-        // 优先装载并通知鼠标所在屏，再处理其余副屏
-        let mut ordered_shots: Vec<&MonitorShot> = ui_session.monitors.iter().collect();
-        if let Some(fm) = focus_mon {
-            ordered_shots.sort_by_key(|m| if m.info.id == fm { 0u8 } else { 1u8 });
-        }
-        for m in ordered_shots {
+    })?;
+    Ok(())
+}
+
+fn launch_webview_overlays(
+    ui_app: &AppHandle,
+    ui_session: &Session,
+    nested: bool,
+    backdrop_loaded: bool,
+) -> bool {
+    if nested {
+        // 录制时遮罩是鼠标穿透的，截图要收鼠标
+        overlay::for_each(ui_app, |w| {
+            let _ = w.set_ignore_cursor_events(false);
+        });
+    }
+    let infos: Vec<MonitorInfo> = ui_session.monitors.iter().map(|m| m.info.clone()).collect();
+    let focus_mon = ui_session.focus_monitor();
+    if let Err(err) = overlay::arrange(ui_app, &infos, focus_mon) {
+        tracing::error!("摆放遮罩失败：{err}");
+        end_session(ui_app, ui_session.id, true);
+        return false;
+    }
+    // 优先装载并通知鼠标所在屏，再处理其余副屏
+    let mut ordered_shots: Vec<&MonitorShot> = ui_session.monitors.iter().collect();
+    if let Some(fm) = focus_mon {
+        ordered_shots.sort_by_key(|m| if m.info.id == fm { 0u8 } else { 1u8 });
+    }
+    for m in ordered_shots {
+        if !backdrop_loaded {
             if let Err(err) = platform::backdrop::load(m.info.id, &m.image, m.info.bounds) {
                 tracing::error!(monitor = %m.info.id, "装载底图失败：{err}");
             }
-            let label = overlay::label_for(m.info.id);
-            let _ = ui_app.emit_to(
-                label.as_str(),
-                events::CAPTURE_SESSION_START,
-                SessionStart {
-                    session_id: ui_session.id,
-                },
-            );
         }
-    })?;
+        let label = overlay::label_for(m.info.id);
+        let _ = ui_app.emit_to(
+            label.as_str(),
+            events::CAPTURE_SESSION_START,
+            SessionStart {
+                session_id: ui_session.id,
+            },
+        );
+    }
+    true
+}
 
-    // 对刚从 TrySuspend 唤醒或按需新建的副屏遮罩做有界重发，避免首帧事件在页面挂载/Resume 瞬间丢失
+fn spawn_reemit_and_watchdog(app: &AppHandle, id: u64, expected: Vec<MonitorId>) {
+    // 对刚从 TrySuspend 唤醒或按需新建的遮罩做有界重发，避免首帧事件在页面挂载/Resume 瞬间丢失
     let retry_app = app.clone();
+    let retry_expected = expected.clone();
     std::thread::Builder::new()
         .name("capture-start-reemit".into())
         .spawn(move || {
@@ -456,10 +561,9 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
                 };
                 let pending: Vec<MonitorId> = {
                     let shown = session.shown.lock();
-                    session
-                        .monitors
+                    retry_expected
                         .iter()
-                        .map(|m| m.info.id)
+                        .copied()
                         .filter(|m| !shown.contains(&m.0))
                         .collect()
                 };
@@ -492,18 +596,23 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
         };
         let missing: Vec<MonitorId> = {
             let shown = session.shown.lock();
-            session
-                .monitors
+            expected
                 .iter()
-                .map(|m| m.info.id)
+                .copied()
                 .filter(|m| !shown.contains(&m.0))
                 .collect()
         };
         if missing.is_empty() {
             return;
         }
-        let focus_missing = session.focus_monitor().is_none_or(|m| missing.contains(&m));
-        let all_missing = missing.len() == session.monitors.len();
+        let handoff_mon = session
+            .handoff_selection
+            .lock()
+            .as_ref()
+            .map(|(m, _, _)| *m);
+        let target_focus = handoff_mon.or_else(|| session.focus_monitor());
+        let focus_missing = target_focus.is_none_or(|m| missing.contains(&m));
+        let all_missing = missing.len() == expected.len();
         drop(session);
         tracing::error!(
             session = id,
@@ -522,7 +631,139 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
             }
         }
     });
-    Ok(())
+}
+
+fn handle_native_outcome(
+    app: &AppHandle,
+    session_id: u64,
+    outcome: platform::NativeCaptureOutcome,
+) {
+    let Some(session) = state(app).capture.current().filter(|s| s.id == session_id) else {
+        return;
+    };
+    match outcome {
+        platform::NativeCaptureOutcome::Cancel => {
+            end_session(app, session_id, true);
+        }
+        platform::NativeCaptureOutcome::CopyColor { text } => {
+            match platform::clipboard_write(&ClipboardPayload::Text {
+                text: text.clone(),
+                html: None,
+                rtf: None,
+            }) {
+                Ok(()) => wm::toast(app, "success", text),
+                Err(err) => {
+                    tracing::warn!("原生取色写入剪贴板失败：{err}");
+                    wm::toast(app, "error", err.to_string());
+                }
+            }
+        }
+        platform::NativeCaptureOutcome::PinColor {
+            monitor_id,
+            x,
+            y,
+            rgb,
+        } => {
+            let Some(shot) = session.monitor(monitor_id) else {
+                return;
+            };
+            match pin::create_color(app, rgb, (x, y), shot.info.scale_factor) {
+                Ok(_) => end_session(app, session_id, true),
+                Err(err) => {
+                    tracing::error!("原生颜色贴图失败：{err}");
+                    wm::toast(app, "error", err.to_string());
+                }
+            }
+        }
+        platform::NativeCaptureOutcome::Finish {
+            monitor_id,
+            rect,
+            shape,
+            action,
+        } => {
+            let mapped = match action {
+                platform::NativeCaptureFinishAction::Copy => FinishAction::Copy,
+                platform::NativeCaptureFinishAction::Save => FinishAction::Save,
+                platform::NativeCaptureFinishAction::Pin => FinishAction::Pin,
+                platform::NativeCaptureFinishAction::Ocr => FinishAction::Ocr,
+            };
+            let finish_app = app.clone();
+            let meta = FinishMeta {
+                session_id,
+                monitor_id,
+                rect,
+                action: mapped,
+                annotation_at: None,
+                shape,
+            };
+            std::thread::spawn(move || {
+                if let Err(err) = finish(&finish_app, meta, Vec::new()) {
+                    tracing::error!("原生截图完成动作失败：{err}");
+                    wm::toast(&finish_app, "error", err.to_string());
+                }
+            });
+        }
+        platform::NativeCaptureOutcome::RefocusActive => {
+            let active_mon = session
+                .handoff_selection
+                .lock()
+                .as_ref()
+                .map(|(m, _, _)| *m);
+            if let Some(mon) = active_mon {
+                let ui_app = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    overlay::refocus(&ui_app, mon);
+                });
+            }
+        }
+        platform::NativeCaptureOutcome::HandoffEdit {
+            monitor_id,
+            rect,
+            shape,
+        } => {
+            handoff_to_webview(app, session_id, monitor_id, rect, shape);
+        }
+    }
+}
+
+fn handoff_to_webview(
+    app: &AppHandle,
+    session_id: u64,
+    monitor_id: MonitorId,
+    rect: PhysicalRect,
+    shape: Option<Vec<[f64; 2]>>,
+) {
+    let Some(session) = state(app).capture.current().filter(|s| s.id == session_id) else {
+        return;
+    };
+    let Some(shot) = session.monitor(monitor_id) else {
+        return;
+    };
+    *session.handoff_selection.lock() = Some((monitor_id, rect, shape));
+    let mon_info = shot.info.clone();
+    let ui_app = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !state(&ui_app)
+            .capture
+            .current()
+            .is_some_and(|s| s.id == session_id)
+        {
+            return;
+        }
+        if let Err(err) = overlay::arrange_single(&ui_app, &mon_info) {
+            tracing::error!(monitor = %monitor_id, "交接 WebView2 遮罩失败：{err}");
+            end_session(&ui_app, session_id, true);
+            wm::toast(&ui_app, "error", format!("截图编辑界面启动失败：{err}"));
+            return;
+        }
+        let label = overlay::label_for(monitor_id);
+        let _ = ui_app.emit_to(
+            label.as_str(),
+            events::CAPTURE_SESSION_START,
+            SessionStart { session_id },
+        );
+        spawn_reemit_and_watchdog(&ui_app, session_id, vec![monitor_id]);
+    });
 }
 
 type Grabbed = (
@@ -623,7 +864,7 @@ fn recover_if_stuck(app: &AppHandle) {
             {
                 return;
             }
-            let mut visible = false;
+            let mut visible = platform::native_capture::is_active();
             overlay::for_each(app, |w| {
                 visible |= w.is_visible().unwrap_or(true);
             });
@@ -639,6 +880,7 @@ fn recover_if_stuck(app: &AppHandle) {
                     st.images.remove_prefix(&format!("cap-{}-", s.id));
                 }
                 record_prep::leave(app, false);
+                platform::native_capture::hide_all();
                 overlay::hide_all(app);
                 let _ = app.emit(events::CAPTURE_SESSION_END, ());
                 restore_main(app, false);
@@ -689,6 +931,10 @@ pub struct SessionInfo {
     /// 录制中开的截图：工具条上不放录制、长截图
     pub recording: bool,
     pub settings: CaptureSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_selection: Option<PhysicalRect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_shape: Option<Vec<[f64; 2]>>,
 }
 
 pub fn session_info(app: &AppHandle, monitor: MonitorId) -> AppResult<Option<SessionInfo>> {
@@ -707,6 +953,14 @@ pub fn session_info(app: &AppHandle, monitor: MonitorId) -> AppResult<Option<Ses
         .cloned()
         .collect();
     let settings = st.settings.read().capture.clone();
+    let (handoff_mon, initial_selection, initial_shape) = {
+        let handoff = session.handoff_selection.lock();
+        match handoff.as_ref() {
+            Some((m, rect, shape)) if *m == monitor => (Some(*m), Some(*rect), shape.clone()),
+            Some((m, _, _)) => (Some(*m), None, None),
+            None => (None, None, None),
+        }
+    };
     Ok(Some(SessionInfo {
         session_id: session.id,
         intent: session.intent,
@@ -717,9 +971,11 @@ pub fn session_info(app: &AppHandle, monitor: MonitorId) -> AppResult<Option<Ses
             .cursor
             .filter(|(x, y)| b.contains_point(*x, *y))
             .map(|(x, y)| (x - b.x, y - b.y)),
-        has_focus: session.focus_monitor() == Some(monitor),
+        has_focus: handoff_mon.or_else(|| session.focus_monitor()) == Some(monitor),
         recording: st.capture.is_nested(),
         settings,
+        initial_selection,
+        initial_shape,
     }))
 }
 
@@ -732,7 +988,12 @@ pub fn overlay_ready(app: &AppHandle, session_id: u64, monitor: MonitorId) -> Ap
     if session.shown.lock().contains(&monitor.0) {
         return Ok(());
     }
-    let focus_monitor = session.focus_monitor();
+    let focus_monitor = session
+        .handoff_selection
+        .lock()
+        .as_ref()
+        .map(|(m, _, _)| *m)
+        .or_else(|| session.focus_monitor());
     let focus = focus_monitor == Some(monitor);
     let elapsed = session.started.elapsed().as_millis() as u64;
     let ui_app = app.clone();
@@ -747,6 +1008,8 @@ pub fn overlay_ready(app: &AppHandle, session_id: u64, monitor: MonitorId) -> Ap
         }
         match overlay::show_with_backdrop(&ui_app, monitor, focus) {
             Ok(()) => {
+                // 同一 UI 线程帧内隐藏本屏原生选区窗口，实现零闪烁原子交接
+                platform::native_capture::hide_monitor(monitor);
                 let focused_shown = {
                     let mut shown = live_session.shown.lock();
                     shown.insert(monitor.0);
@@ -810,6 +1073,7 @@ pub fn end_session(app: &AppHandle, session_id: u64, restore_focus: bool) {
     let ui_app = app.clone();
     let previous = session.previous;
     let _ = app.run_on_main_thread(move || {
+        platform::native_capture::hide_all();
         overlay::hide_all(&ui_app);
         let _ = ui_app.emit(events::CAPTURE_SESSION_END, ());
         if restore_focus {

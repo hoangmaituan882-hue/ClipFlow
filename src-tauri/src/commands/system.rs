@@ -94,6 +94,10 @@ pub async fn settings_set(
         let ui = app.clone();
         app.run_on_main_thread(move || crate::clipboard::panel::reconfigure_memory_mode(&ui))?;
     }
+    if before.capture.overlay_memory_mode != next.capture.overlay_memory_mode {
+        let ui = app.clone();
+        app.run_on_main_thread(move || crate::capture::overlay::reconfigure_memory_mode(&ui))?;
+    }
     if before.translate.selection != next.translate.selection {
         translate::selection::reconfigure(&app);
     }

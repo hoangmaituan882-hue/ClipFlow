@@ -14,6 +14,8 @@ pub mod hook;
 pub mod input;
 pub mod input_telemetry;
 pub mod media;
+pub mod native_capture;
+mod native_capture_draw;
 pub mod native_deck_pill;
 pub mod native_ghost;
 pub mod native_hud;

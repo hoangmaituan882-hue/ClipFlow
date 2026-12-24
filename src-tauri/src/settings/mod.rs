@@ -502,6 +502,15 @@ impl Settings {
         if !matches!(c.color_format.as_str(), "hex" | "rgb" | "hsl") {
             c.color_format = "hex".into();
         }
+        let overlay_mode = c.overlay_memory_mode.trim().to_ascii_lowercase();
+        if matches!(
+            overlay_mode.as_str(),
+            "idle_release" | "release_on_close" | "keep_alive"
+        ) {
+            c.overlay_memory_mode = overlay_mode;
+        } else {
+            c.overlay_memory_mode = "idle_release".into();
+        }
         let l = &mut self.longshot;
         l.scroll_debounce_ms = l.scroll_debounce_ms.clamp(80, 600);
         l.max_height = l.max_height.clamp(2_000, 32_000);
@@ -783,5 +792,27 @@ impl Settings {
         }
         sanitize_sr_notifications(&mut sr.notifications);
         self
+    }
+}
+
+#[cfg(test)]
+mod overlay_mode_tests {
+    use super::*;
+
+    #[test]
+    fn sanitized_normalizes_capture_overlay_memory_mode() {
+        for valid in ["idle_release", "release_on_close", "keep_alive"] {
+            let mut s = Settings::default();
+            s.capture.overlay_memory_mode = valid.into();
+            let s = s.sanitized();
+            assert_eq!(s.capture.overlay_memory_mode, valid);
+        }
+
+        for invalid in ["", "unknown", "immediate", "KEEP-ALIVE"] {
+            let mut s = Settings::default();
+            s.capture.overlay_memory_mode = invalid.into();
+            let s = s.sanitized();
+            assert_eq!(s.capture.overlay_memory_mode, "idle_release");
+        }
     }
 }

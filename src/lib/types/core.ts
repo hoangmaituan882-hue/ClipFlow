@@ -378,6 +378,7 @@ export interface CaptureSettings {
   fileNameTemplate: string;
   imageFormat: 'png' | 'jpg';
   jpgQuality: number;
+  overlayMemoryMode?: 'idle_release' | 'release_on_close' | 'keep_alive' | string;
 }
 
 export interface VisualCapabilities {
@@ -494,6 +495,8 @@ export interface SessionInfo {
   /** 录制中开的截图（录 DATO 自己的操作）：工具条上不放录制、长截图 */
   recording: boolean;
   settings: CaptureSettings;
+  initialSelection?: PhysicalRect | null;
+  initialShape?: [number, number][] | null;
 }
 
 /** GIF 录制开始 / 结束（rect 是本屏局部物理坐标） */

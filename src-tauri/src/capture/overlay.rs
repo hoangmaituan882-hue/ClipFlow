@@ -3,21 +3,30 @@
 //! 每块显示器一个窗口，标签 `capture-{monitor_id}`。遮罩是**透明的，只画压暗层、选区
 //! 和工具条**；冻结的屏幕画面在它正下方的原生底图窗口里（`platform::backdrop`）。
 //!
-//! 遮罩窗口必须**启动时建好并隐藏**，热键路径上只 show：WebView2 建一个窗口要
-//! 400–1000ms，放在热键之后 150ms 的预算直接爆掉。
+//! 内存策略（`capture.overlay_memory_mode`）：
+//! - `"idle_release"`（Windows 默认）：启动时不预热 WebView2，框选阶段走原生选区零冷启，
+//!   按需创建后的副屏遮罩闲置 20 秒释放、主屏遮罩闲置 45 秒释放；macOS 自动退化为 `"keep_alive"`。
+//! - `"release_on_close"`：截图结束后 500ms 释放全部 `capture-*` 遮罩窗口。
+//! - `"keep_alive"`：启动时预热主屏遮罩并常驻复用，副屏遮罩闲置 20 秒释放。
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::error::{AppError, AppResult};
 use crate::platform::{self, FloatingKind, MonitorId, MonitorInfo};
+use crate::state::state;
 use crate::wm;
 
 pub const LABEL_PREFIX: &str = "capture-";
 const SECONDARY_IDLE_DESTROY_SECS: u64 = 20;
-static SECONDARY_CLEANUP_GEN: AtomicU64 = AtomicU64::new(0);
+const PRIMARY_IDLE_DESTROY_SECS: u64 = 45;
+const RELEASE_ON_CLOSE_GRACE_MS: u64 = 500;
+static IDLE_CLEANUP_GEN: AtomicU64 = AtomicU64::new(0);
+/// 计划自动销毁的主屏（或即将释放的）截图遮罩截止时间，供诊断面板展示倒计时。
+static PRIMARY_RELEASE_DEADLINE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
 pub fn label_for(monitor: MonitorId) -> String {
     format!("{LABEL_PREFIX}{}", monitor.0)
@@ -27,17 +36,73 @@ fn primary_monitor(monitors: &[MonitorInfo]) -> Option<&MonitorInfo> {
     monitors.iter().find(|m| m.is_primary).or_else(|| monitors.first())
 }
 
-/// 启动时（和插拔屏之后）仅预建**主显示器**的 1 个遮罩窗口与所有屏幕的原生底图窗口。**必须在 UI 线程调用。**
-///
-/// 副屏遮罩按需在截图热键触发时创建，并在截图结束空闲约 20 秒后自动销毁（A4），
-/// 在多屏环境下直接省去 1–N 个常驻 WebView2 渲染进程，同时保持主屏热键零冷启动。
+fn normalize_memory_mode(raw: &str, uses_native_capture: bool) -> &'static str {
+    let mode = match raw.trim().to_ascii_lowercase().as_str() {
+        "keep_alive" => "keep_alive",
+        "release_on_close" => "release_on_close",
+        _ => "idle_release",
+    };
+    if !uses_native_capture && mode == "idle_release" {
+        "keep_alive"
+    } else {
+        mode
+    }
+}
+
+/// 当前生效的截图遮罩内存策略：
+/// - Windows（支持原生选区）：返回 `"idle_release"` | `"release_on_close"` | `"keep_alive"`；
+/// - macOS（不支持原生选区）：`"release_on_close"` 保留，`"idle_release"` 退化为 `"keep_alive"` 以避免冷启延迟。
+pub fn effective_memory_mode(app: &AppHandle) -> &'static str {
+    let raw = state(app).settings.read().capture.overlay_memory_mode.clone();
+    normalize_memory_mode(&raw, platform::uses_native_capture())
+}
+
+/// 当前截图入口是否应使用原生选区阶段（0 WebView2 启动延迟）。
+pub fn should_use_native_selection(app: &AppHandle, focus_monitor: MonitorId) -> bool {
+    if !platform::uses_native_capture() {
+        return false;
+    }
+    if effective_memory_mode(app) == "keep_alive" {
+        let label = label_for(focus_monitor);
+        let ready =
+            app.get_webview_window(&label).is_some() && crate::lifecycle::is_ready(&label);
+        return !ready;
+    }
+    true
+}
+
+/// 返回指定 `capture-*` 窗口距自动释放的剩余秒数（仅当命中计划释放目标且截止时间在未来时返回 `Some`）。
+pub fn release_left_secs(label: &str) -> Option<u64> {
+    let guard = PRIMARY_RELEASE_DEADLINE.lock();
+    let (target, deadline) = guard.as_ref()?;
+    if target != label {
+        return None;
+    }
+    let now = Instant::now();
+    if *deadline <= now {
+        return None;
+    }
+    Some(deadline.saturating_duration_since(now).as_secs())
+}
+
+fn is_capture_busy(app: &AppHandle) -> bool {
+    let st = state(app);
+    st.capture.is_busy()
+        || st.capture.current().is_some()
+        || st.capture.is_nested()
+        || st.longshot.is_active()
+        || crate::gif_record::is_active()
+        || crate::capture::record_prep::is_active()
+}
+
+/// 启动时（和插拔屏之后）准备所有屏幕的原生底图窗口；仅当生效策略为 `"keep_alive"` 时
+/// 预建主显示器的 1 个遮罩 WebView2 窗口。**必须在 UI 线程调用。**
 pub fn prewarm(app: &AppHandle) {
-    let st = crate::state::state(app);
-    if st.capture.current().is_some() || st.longshot.is_active() || crate::gif_record::is_active() {
+    if is_capture_busy(app) {
         tracing::debug!("截图进行中，跳过预建遮罩");
         return;
     }
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let monitors = match platform::list_monitors() {
         Ok(m) => m,
         Err(err) => {
@@ -45,11 +110,18 @@ pub fn prewarm(app: &AppHandle) {
             return;
         }
     };
+    let mode = effective_memory_mode(app);
     let primary_label = primary_monitor(&monitors).map(|m| label_for(m.id));
-    // 清理拔掉的屏以及闲置副屏的旧遮罩窗口，只保留主屏 1 枚常驻预热遮罩
+    // 清理拔掉的屏；在 keep_alive 模式下同时清掉闲置副屏，只保留主屏 1 枚常驻预热遮罩
     for (label, window) in app.webview_windows() {
-        if label.starts_with(LABEL_PREFIX) && primary_label.as_deref() != Some(label.as_str()) {
+        if !label.starts_with(LABEL_PREFIX) {
+            continue;
+        }
+        let plugged = monitors.iter().any(|m| label_for(m.id) == label);
+        let drop_secondary = mode == "keep_alive" && primary_label.as_deref() != Some(label.as_str());
+        if !plugged || drop_secondary {
             crate::lifecycle::forget(&label);
+            crate::web_watch::clear(&label);
             let _ = window.destroy();
         }
     }
@@ -60,63 +132,87 @@ pub fn prewarm(app: &AppHandle) {
             tracing::warn!(monitor = %info.id, "预建底图窗口失败：{err}");
         }
     }
-    if let Some(primary) = primary_monitor(&monitors) {
-        let p_label = label_for(primary.id);
-        if app.get_webview_window(&p_label).is_none() {
-            match ensure_one(app, primary) {
-                Ok(window) => {
-                    check_loaded(app, window);
-                    // 等主屏遮罩首次加载报到完毕后再自动停靠并 TrySuspend，避免加载未完成就被挂起
-                    let park_app = app.clone();
-                    let park_lbl = p_label.clone();
-                    std::thread::Builder::new()
-                        .name("capture-primary-park".into())
-                        .spawn(move || {
-                            for _ in 0..40 {
-                                std::thread::sleep(Duration::from_millis(150));
-                                if crate::lifecycle::is_ready(&park_lbl) {
-                                    let ui = park_app.clone();
-                                    let lbl = park_lbl.clone();
-                                    let _ = park_app.run_on_main_thread(move || {
-                                        let st = crate::state::state(&ui);
-                                        if st.capture.current().is_none()
-                                            && !st.longshot.is_active()
-                                            && !crate::gif_record::is_active()
-                                        {
-                                            if let Some(w) = ui.get_webview_window(&lbl) {
-                                                if !w.is_visible().unwrap_or(false) {
-                                                    platform::park_overlay(&w);
+    if mode == "keep_alive" {
+        if let Some(primary) = primary_monitor(&monitors) {
+            let p_label = label_for(primary.id);
+            if app.get_webview_window(&p_label).is_none() {
+                match ensure_one(app, primary) {
+                    Ok(window) => {
+                        check_loaded(app, window);
+                        // 等主屏遮罩首次加载报到完毕后再自动停靠并 TrySuspend，避免加载未完成就被挂起
+                        let park_app = app.clone();
+                        let park_lbl = p_label.clone();
+                        std::thread::Builder::new()
+                            .name("capture-primary-park".into())
+                            .spawn(move || {
+                                for _ in 0..40 {
+                                    std::thread::sleep(Duration::from_millis(150));
+                                    if crate::lifecycle::is_ready(&park_lbl) {
+                                        let ui = park_app.clone();
+                                        let lbl = park_lbl.clone();
+                                        let _ = park_app.run_on_main_thread(move || {
+                                            if !is_capture_busy(&ui) {
+                                                if let Some(w) = ui.get_webview_window(&lbl) {
+                                                    if !w.is_visible().unwrap_or(false) {
+                                                        platform::park_overlay(&w);
+                                                    }
                                                 }
                                             }
-                                        }
-                                    });
-                                    return;
+                                        });
+                                        return;
+                                    }
                                 }
-                            }
-                        })
-                        .ok();
+                            })
+                            .ok();
+                    }
+                    Err(err) => tracing::warn!(monitor = %primary.id, "预建主屏遮罩窗口失败：{err}"),
                 }
-                Err(err) => tracing::warn!(monitor = %primary.id, "预建主屏遮罩窗口失败：{err}"),
             }
         }
     }
-    // 已就绪且隐藏的遮罩先缩起来并挂起，截图时 `arrange` 再铺满唤醒（见 `platform::park_overlay`）
+    // 已就绪且隐藏的遮罩先缩起来并挂起，截图时 `arrange` / `arrange_single` 再铺满唤醒（见 `platform::park_overlay`）
     for_each(app, |w| {
         if crate::lifecycle::is_ready(w.label()) && !w.is_visible().unwrap_or(false) {
             platform::park_overlay(w);
         }
     });
     tracing::info!(
+        mode,
         monitors = monitors.len(),
         elapsed_ms = started.elapsed().as_millis() as u64,
-        "主屏遮罩窗口预建完成"
+        "截图遮罩预热检查完成"
     );
+}
+
+/// 用户在设置里切换 `capture.overlay_memory_mode` 时即时生效。**必须在 UI 线程调用。**
+pub fn reconfigure_memory_mode(app: &AppHandle) {
+    let mode = effective_memory_mode(app);
+    if mode == "keep_alive" {
+        IDLE_CLEANUP_GEN.fetch_add(1, Ordering::SeqCst);
+        *PRIMARY_RELEASE_DEADLINE.lock() = None;
+        if !is_capture_busy(app) {
+            prewarm(app);
+        }
+        return;
+    }
+    if is_capture_busy(app) {
+        return;
+    }
+    let has_hidden_overlay = app.webview_windows().iter().any(|(label, win)| {
+        label.starts_with(LABEL_PREFIX) && !win.is_visible().unwrap_or(false)
+    });
+    if has_hidden_overlay {
+        schedule_idle_cleanup(app);
+    } else {
+        IDLE_CLEANUP_GEN.fetch_add(1, Ordering::SeqCst);
+        *PRIMARY_RELEASE_DEADLINE.lock() = None;
+    }
 }
 
 /// 新建的遮罩页面过一会儿还没报到（网页进程没起来、加载失败），重新加载一次。
 /// 不然要等到按下截图那一刻才发现这块屏的遮罩是空壳（见 `start` 里的看门狗）。
 fn check_loaded(app: &AppHandle, window: WebviewWindow) {
-    const GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+    const GRACE: Duration = Duration::from_secs(10);
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(GRACE);
@@ -126,8 +222,7 @@ fn check_loaded(app: &AppHandle, window: WebviewWindow) {
         if current.is_none() || crate::lifecycle::is_ready(&label) {
             return;
         }
-        let st = crate::state::state(&app);
-        if st.capture.current().is_some() || st.longshot.is_active() {
+        if is_capture_busy(&app) {
             return;
         }
         tracing::warn!(%label, "预建的遮罩页面迟迟没报到，重新加载");
@@ -137,12 +232,14 @@ fn check_loaded(app: &AppHandle, window: WebviewWindow) {
 
 /// 热键路径：优先唤醒鼠标所在屏遮罩，再按需补建副屏遮罩，同时清掉已拔掉的显示器窗口。**UI 线程。**
 pub fn arrange(app: &AppHandle, monitors: &[MonitorInfo], focus: Option<MonitorId>) -> AppResult<()> {
-    // 取消上一次截图结束后排队的副屏销毁定时器
-    SECONDARY_CLEANUP_GEN.fetch_add(1, Ordering::SeqCst);
+    // 取消上一次截图结束后排队的闲置销毁定时器
+    IDLE_CLEANUP_GEN.fetch_add(1, Ordering::SeqCst);
+    *PRIMARY_RELEASE_DEADLINE.lock() = None;
 
     for (label, window) in app.webview_windows() {
         if label.starts_with(LABEL_PREFIX) && !monitors.iter().any(|m| label_for(m.id) == label) {
             crate::lifecycle::forget(&label);
+            crate::web_watch::clear(&label);
             let _ = window.destroy();
         }
     }
@@ -172,6 +269,18 @@ pub fn arrange(app: &AppHandle, monitors: &[MonitorInfo], focus: Option<MonitorI
     Ok(())
 }
 
+/// 按需准备单块显示器的遮罩窗口（例如原生选区完成后交接给 WebView2 标注工具条）。**UI 线程。**
+pub fn arrange_single(app: &AppHandle, info: &MonitorInfo) -> AppResult<()> {
+    IDLE_CLEANUP_GEN.fetch_add(1, Ordering::SeqCst);
+    *PRIMARY_RELEASE_DEADLINE.lock() = None;
+    if let Err(err) = platform::backdrop::ensure(info.id) {
+        tracing::warn!(monitor = %info.id, "准备单屏底图窗口失败：{err}");
+    }
+    let window = ensure_one(app, info)?;
+    platform::unpark_overlay(&window);
+    Ok(())
+}
+
 fn ensure_one(app: &AppHandle, info: &MonitorInfo) -> AppResult<WebviewWindow> {
     let label = label_for(info.id);
     if let Some(existing) = app.get_webview_window(&label) {
@@ -186,22 +295,24 @@ fn ensure_one(app: &AppHandle, info: &MonitorInfo) -> AppResult<WebviewWindow> {
     } else {
         1.0
     };
-    let overlay = wm::builder(app, &label)
-        .position(f64::from(info.bounds.x) / s, f64::from(info.bounds.y) / s)
-        .inner_size(
-            f64::from(info.bounds.width) / s,
-            f64::from(info.bounds.height) / s,
-        )
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .maximizable(false)
-        .minimizable(false)
-        .shadow(false)
-        // 焦点在 show 时再抢。预建阶段抢焦点会把用户正在打字的窗口顶掉
-        .focused(false);
-    let window = platform::build_floating(overlay, FloatingKind::Overlay)?;
+    let window = crate::webview_env::build_with_retry(|| {
+        let overlay = wm::builder(app, &label)
+            .position(f64::from(info.bounds.x) / s, f64::from(info.bounds.y) / s)
+            .inner_size(
+                f64::from(info.bounds.width) / s,
+                f64::from(info.bounds.height) / s,
+            )
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .maximizable(false)
+            .minimizable(false)
+            .shadow(false)
+            // 焦点在 show 时再抢。预建阶段抢焦点会把用户正在打字的窗口顶掉
+            .focused(false);
+        platform::build_floating(overlay, FloatingKind::Overlay)
+    })?;
     place(&window, info)?;
     platform::set_exclude_from_capture(&window, true);
     Ok(window)
@@ -253,7 +364,7 @@ pub fn for_each(app: &AppHandle, mut f: impl FnMut(&WebviewWindow)) {
     }
 }
 
-/// 收工：藏起并挂起所有遮罩与底图；主屏遮罩保留复用，副屏遮罩在空闲约 20 秒后自动销毁释放内存。
+/// 收工：藏起并挂起所有遮罩与底图，并按生效内存策略排队清理闲置 `capture-*` 遮罩窗口。
 pub fn hide_all(app: &AppHandle) {
     for_each(app, |w| {
         let _ = w.set_ignore_cursor_events(false);
@@ -262,59 +373,197 @@ pub fn hide_all(app: &AppHandle) {
         platform::park_overlay(w);
     });
     platform::backdrop::release_all();
-    schedule_secondary_cleanup(app);
+    schedule_idle_cleanup(app);
 }
 
-fn schedule_secondary_cleanup(app: &AppHandle) {
-    let gen = SECONDARY_CLEANUP_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let app_bg = app.clone();
-    std::thread::Builder::new()
-        .name("capture-secondary-cleanup".into())
-        .spawn(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(SECONDARY_IDLE_DESTROY_SECS);
-            while std::time::Instant::now() < deadline {
-                if SECONDARY_CLEANUP_GEN.load(Ordering::SeqCst) != gen {
+fn wait_until_gen(deadline: Instant, gen: u64, poll: Duration) -> bool {
+    while Instant::now() < deadline {
+        if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen {
+            return false;
+        }
+        let step = deadline.saturating_duration_since(Instant::now()).min(poll);
+        std::thread::sleep(step);
+    }
+    IDLE_CLEANUP_GEN.load(Ordering::SeqCst) == gen
+}
+
+fn destroy_hidden_overlays(app: &AppHandle, keep_label: Option<&str>) {
+    let mut destroyed = Vec::new();
+    for (label, window) in app.webview_windows() {
+        if !label.starts_with(LABEL_PREFIX) {
+            continue;
+        }
+        if keep_label == Some(label.as_str()) {
+            continue;
+        }
+        if window.is_visible().unwrap_or(false) {
+            continue;
+        }
+        crate::lifecycle::forget(&label);
+        crate::web_watch::clear(&label);
+        let _ = window.destroy();
+        destroyed.push(label);
+    }
+    if !destroyed.is_empty() {
+        let any_remaining = app
+            .webview_windows()
+            .keys()
+            .any(|l| l.starts_with(LABEL_PREFIX) && !destroyed.iter().any(|d| d == l));
+        if !any_remaining {
+            platform::trim_process_memory();
+        }
+        tracing::info!(
+            destroyed = destroyed.len(),
+            any_remaining,
+            "已销毁闲置截图遮罩窗口"
+        );
+    }
+}
+
+fn schedule_idle_cleanup(app: &AppHandle) {
+    let gen = IDLE_CLEANUP_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let existing: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter(|l| l.starts_with(LABEL_PREFIX))
+        .cloned()
+        .collect();
+    if existing.is_empty() {
+        *PRIMARY_RELEASE_DEADLINE.lock() = None;
+        return;
+    }
+
+    let mode = effective_memory_mode(app);
+    let primary_label = platform::list_monitors()
+        .ok()
+        .and_then(|ms| primary_monitor(&ms).map(|m| label_for(m.id)));
+
+    if mode == "release_on_close" {
+        let delay = Duration::from_millis(RELEASE_ON_CLOSE_GRACE_MS);
+        let deadline = Instant::now() + delay;
+        let tracked = primary_label
+            .filter(|p| existing.iter().any(|e| e == p))
+            .or_else(|| existing.first().cloned());
+        *PRIMARY_RELEASE_DEADLINE.lock() = tracked.map(|lbl| (lbl, deadline));
+        let app_bg = app.clone();
+        std::thread::Builder::new()
+            .name("capture-idle-cleanup".into())
+            .spawn(move || {
+                if !wait_until_gen(deadline, gen, Duration::from_millis(100)) {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(500));
+                let ui = app_bg.clone();
+                let _ = app_bg.run_on_main_thread(move || {
+                    if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen || is_capture_busy(&ui) {
+                        return;
+                    }
+                    *PRIMARY_RELEASE_DEADLINE.lock() = None;
+                    if effective_memory_mode(&ui) == "keep_alive" {
+                        return;
+                    }
+                    destroy_hidden_overlays(&ui, None);
+                });
+            })
+            .ok();
+        return;
+    }
+
+    if mode == "keep_alive" {
+        *PRIMARY_RELEASE_DEADLINE.lock() = None;
+        let has_secondary = existing
+            .iter()
+            .any(|l| primary_label.as_deref() != Some(l.as_str()));
+        if !has_secondary {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(SECONDARY_IDLE_DESTROY_SECS);
+        let app_bg = app.clone();
+        std::thread::Builder::new()
+            .name("capture-idle-cleanup".into())
+            .spawn(move || {
+                if !wait_until_gen(deadline, gen, Duration::from_millis(500)) {
+                    return;
+                }
+                let ui = app_bg.clone();
+                let _ = app_bg.run_on_main_thread(move || {
+                    if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen || is_capture_busy(&ui) {
+                        return;
+                    }
+                    let Ok(monitors) = platform::list_monitors() else {
+                        return;
+                    };
+                    let primary = primary_monitor(&monitors).map(|m| label_for(m.id));
+                    destroy_hidden_overlays(&ui, primary.as_deref());
+                });
+            })
+            .ok();
+        return;
+    }
+
+    // "idle_release"：副屏 20 秒释放，主屏 45 秒释放并暴露倒计时
+    let now = Instant::now();
+    let secondary_deadline = now + Duration::from_secs(SECONDARY_IDLE_DESTROY_SECS);
+    let primary_deadline = now + Duration::from_secs(PRIMARY_IDLE_DESTROY_SECS);
+    let has_secondary = existing
+        .iter()
+        .any(|l| primary_label.as_deref() != Some(l.as_str()));
+    let tracked = primary_label
+        .filter(|p| existing.iter().any(|e| e == p))
+        .or_else(|| existing.first().cloned());
+    *PRIMARY_RELEASE_DEADLINE.lock() = tracked.map(|lbl| (lbl, primary_deadline));
+
+    let app_bg = app.clone();
+    std::thread::Builder::new()
+        .name("capture-idle-cleanup".into())
+        .spawn(move || {
+            if has_secondary {
+                if !wait_until_gen(secondary_deadline, gen, Duration::from_millis(500)) {
+                    return;
+                }
+                let ui = app_bg.clone();
+                let _ = app_bg.run_on_main_thread(move || {
+                    if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen || is_capture_busy(&ui) {
+                        return;
+                    }
+                    let Ok(monitors) = platform::list_monitors() else {
+                        return;
+                    };
+                    let primary = primary_monitor(&monitors).map(|m| label_for(m.id));
+                    destroy_hidden_overlays(&ui, primary.as_deref());
+                });
             }
-            if SECONDARY_CLEANUP_GEN.load(Ordering::SeqCst) != gen {
+            if !wait_until_gen(primary_deadline, gen, Duration::from_millis(500)) {
                 return;
             }
             let ui = app_bg.clone();
             let _ = app_bg.run_on_main_thread(move || {
-                if SECONDARY_CLEANUP_GEN.load(Ordering::SeqCst) != gen {
+                if IDLE_CLEANUP_GEN.load(Ordering::SeqCst) != gen || is_capture_busy(&ui) {
                     return;
                 }
-                let st = crate::state::state(&ui);
-                if st.capture.current().is_some()
-                    || st.capture.outer.lock().is_some()
-                    || st.longshot.is_active()
-                    || crate::gif_record::is_active()
-                {
+                *PRIMARY_RELEASE_DEADLINE.lock() = None;
+                if effective_memory_mode(&ui) == "keep_alive" {
                     return;
                 }
-                let Ok(monitors) = platform::list_monitors() else {
-                    return;
-                };
-                let primary_label = primary_monitor(&monitors).map(|m| label_for(m.id));
-                let mut destroyed = 0usize;
-                for (label, window) in ui.webview_windows() {
-                    if label.starts_with(LABEL_PREFIX)
-                        && primary_label.as_deref() != Some(label.as_str())
-                        && !window.is_visible().unwrap_or(false)
-                    {
-                        crate::lifecycle::forget(&label);
-                        if window.destroy().is_ok() {
-                            destroyed += 1;
-                        }
-                    }
-                }
-                if destroyed > 0 {
-                    tracing::info!(destroyed, "已销毁闲置副屏截图遮罩窗口");
-                    platform::trim_process_memory();
-                }
+                destroy_hidden_overlays(&ui, None);
             });
         })
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_mode_degrades_idle_release_without_native_capture() {
+        assert_eq!(normalize_memory_mode("idle_release", true), "idle_release");
+        assert_eq!(normalize_memory_mode("release_on_close", true), "release_on_close");
+        assert_eq!(normalize_memory_mode("keep_alive", true), "keep_alive");
+        assert_eq!(normalize_memory_mode("unknown", true), "idle_release");
+
+        assert_eq!(normalize_memory_mode("idle_release", false), "keep_alive");
+        assert_eq!(normalize_memory_mode("release_on_close", false), "release_on_close");
+        assert_eq!(normalize_memory_mode("keep_alive", false), "keep_alive");
+        assert_eq!(normalize_memory_mode("unknown", false), "keep_alive");
+    }
 }
