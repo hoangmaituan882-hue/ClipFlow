@@ -16,7 +16,7 @@ use crate::storage::screen_record as repo;
 
 use super::*;
 
-pub(super) fn pop_next_job(q: &mut UpgradeQueueState) -> Option<UpgradeJob> {
+fn pop_next_job(q: &mut UpgradeQueueState) -> Option<UpgradeJob> {
     if q.jobs.is_empty() {
         return None;
     }
@@ -179,7 +179,7 @@ pub(super) fn apply_background_ocr_outcome_to_queue(
     }
 }
 
-pub(super) fn gate_matches_target(
+fn gate_matches_target(
     gate: &LiveOcrGate,
     expected_primary: &str,
     expected_fingerprint: Option<&str>,

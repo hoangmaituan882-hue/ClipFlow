@@ -804,7 +804,7 @@ mod tests {
             .with_read(|c| {
                 let mut stmt = c.prepare(
                     "EXPLAIN QUERY PLAN
-                     SELECT session_id FROM v_companion_screen_sessions_v1
+                     SELECT session_id, stage FROM v_companion_screen_sessions_v1
                      WHERE start_ms >= 0 AND start_ms < 120000",
                 )?;
                 let rows = stmt
@@ -814,8 +814,9 @@ mod tests {
             })
             .unwrap();
         assert!(
-            plan.iter().any(|p| p.contains("idx_sr_sessions_time")),
-            "expected companion view query to push down onto idx_sr_sessions_time, got: {plan:?}"
+            plan.iter()
+                .any(|p| p.contains("SEARCH") && p.contains("idx_sr_sessions_time")),
+            "expected companion view query to push down as index SEARCH on idx_sr_sessions_time, got: {plan:?}"
         );
     }
 }

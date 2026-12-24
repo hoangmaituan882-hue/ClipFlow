@@ -277,7 +277,7 @@ pub fn background_cloud_ocr_allowed_for_cfg(
     )
 }
 
-pub(super) fn best_local_engine(app: &AppHandle) -> String {
+fn best_local_engine(app: &AppHandle) -> String {
     let eng = ocr::status(app);
     if eng.paddle {
         "paddle".into()
@@ -362,7 +362,7 @@ pub(super) fn local_chain(app: &AppHandle) -> Vec<String> {
     locals
 }
 
-pub(super) fn ocr_result_to_platform_lines(res: &OcrResult) -> Vec<platform::SysOcrLine> {
+fn ocr_result_to_platform_lines(res: &OcrResult) -> Vec<platform::SysOcrLine> {
     res.blocks
         .iter()
         .map(|b| {
@@ -423,7 +423,7 @@ pub(super) fn filter_sensitive_text(raw: &str) -> String {
 }
 
 /// 提取经过敏感词过滤的归一化 OCR 行坐标（用于搜索结果原图 `MatchMark` 黄框精准高亮）。
-pub(super) fn extract_safe_ocr_blocks(
+fn extract_safe_ocr_blocks(
     res: &OcrResult,
     img_w: u32,
     img_h: u32,

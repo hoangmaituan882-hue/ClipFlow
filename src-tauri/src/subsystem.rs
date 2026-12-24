@@ -44,21 +44,27 @@ pub struct SubsystemRecord {
     pub active: bool,
 }
 
-/// 挂在 `AppState` 上的子系统注册表，保证启动可观测、半启动可回收、停机严格逆序且幂等。
+struct RegistryInner<C> {
+    stopped: bool,
+    specs: Vec<LifecycleEntry<C>>,
+    records: Vec<SubsystemRecord>,
+}
+
+/// 挂在 `AppState` 上的子系统注册表，保证启动可观测、半启动在途子系统原子回收、停机严格逆序且幂等。
 pub struct LifecycleRegistry<C> {
     started: AtomicBool,
-    stopped: AtomicBool,
-    specs: Mutex<Vec<LifecycleEntry<C>>>,
-    records: Mutex<Vec<SubsystemRecord>>,
+    inner: Mutex<RegistryInner<C>>,
 }
 
 impl<C> Default for LifecycleRegistry<C> {
     fn default() -> Self {
         Self {
             started: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
-            specs: Mutex::new(Vec::new()),
-            records: Mutex::new(Vec::new()),
+            inner: Mutex::new(RegistryInner {
+                stopped: false,
+                specs: Vec::new(),
+                records: Vec::new(),
+            }),
         }
     }
 }
@@ -66,7 +72,8 @@ impl<C> Default for LifecycleRegistry<C> {
 pub type SubsystemRegistry = LifecycleRegistry<AppHandle>;
 
 impl<C> LifecycleRegistry<C> {
-    /// 按声明顺序依次启动全部子系统（仅执行一次）；每启完一项立即登记，若中途收到停机信号则提前中止。
+    /// 按声明顺序依次启动全部子系统（仅执行一次）；
+    /// 启动前后在同一把锁下核验停机状态：若在途子系统返回时已触发停机，立即回收该子系统并中止后续启动。
     pub fn start_all(&self, ctx: &C, specs: &[LifecycleEntry<C>]) {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
@@ -75,7 +82,7 @@ impl<C> LifecycleRegistry<C> {
         let mut started_count = 0usize;
 
         for &spec in specs {
-            if self.stopped.load(Ordering::SeqCst) {
+            if self.inner.lock().stopped {
                 tracing::info!(
                     subsystem = spec.name,
                     "检测到停机信号，中止后续子系统启动"
@@ -94,14 +101,42 @@ impl<C> LifecycleRegistry<C> {
             } else {
                 tracing::debug!(subsystem = spec.name, elapsed_ms, "子系统已启动");
             }
-            self.specs.lock().push(spec);
-            self.records.lock().push(SubsystemRecord {
-                name: spec.name,
-                phase: spec.phase,
-                start_ms: elapsed_ms,
-                active: true,
-            });
+
+            let stopped_mid_flight = {
+                let mut guard = self.inner.lock();
+                if guard.stopped {
+                    guard.records.push(SubsystemRecord {
+                        name: spec.name,
+                        phase: spec.phase,
+                        start_ms: elapsed_ms,
+                        active: false,
+                    });
+                    true
+                } else {
+                    guard.specs.push(spec);
+                    guard.records.push(SubsystemRecord {
+                        name: spec.name,
+                        phase: spec.phase,
+                        start_ms: elapsed_ms,
+                        active: true,
+                    });
+                    false
+                }
+            };
             started_count += 1;
+
+            if stopped_mid_flight {
+                if let Some(stop_fn) = spec.stop {
+                    let stop_t0 = Instant::now();
+                    stop_fn(ctx);
+                    tracing::debug!(
+                        subsystem = spec.name,
+                        elapsed_ms = stop_t0.elapsed().as_millis() as u64,
+                        "已回收半启动在途子系统"
+                    );
+                }
+                break;
+            }
         }
 
         tracing::info!(
@@ -113,10 +148,17 @@ impl<C> LifecycleRegistry<C> {
 
     /// 严格按启动的逆序停止全部已登记且带 `stop` 钩子的子系统（幂等）。
     pub fn stop_all(&self, ctx: &C) {
-        if self.stopped.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let specs = self.specs.lock().clone();
+        let specs = {
+            let mut guard = self.inner.lock();
+            if guard.stopped {
+                return;
+            }
+            guard.stopped = true;
+            for rec in guard.records.iter_mut() {
+                rec.active = false;
+            }
+            std::mem::take(&mut guard.specs)
+        };
         for spec in specs.iter().rev() {
             if let Some(stop_fn) = spec.stop {
                 let t0 = Instant::now();
@@ -128,14 +170,11 @@ impl<C> LifecycleRegistry<C> {
                 );
             }
         }
-        for rec in self.records.lock().iter_mut() {
-            rec.active = false;
-        }
     }
 
     #[allow(dead_code)]
     pub fn snapshot(&self) -> Vec<SubsystemRecord> {
-        self.records.lock().clone()
+        self.inner.lock().records.clone()
     }
 }
 
@@ -190,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_aborts_remaining_starts_when_stopped_midway() {
+    fn registry_stops_in_flight_subsystem_and_aborts_remaining_when_stopped_midway() {
         struct Ctx {
             reg: LifecycleRegistry<Ctx>,
             log: Mutex<Vec<&'static str>>,
@@ -226,7 +265,14 @@ mod tests {
         ctx.reg.start_all(&ctx, &specs);
         assert_eq!(
             *ctx.log.lock(),
-            vec!["start:first", "start:trigger_stop", "stop:first"]
+            vec![
+                "start:first",
+                "start:trigger_stop",
+                "stop:first",
+                "stop:trigger_stop",
+            ]
         );
+        assert_eq!(ctx.reg.snapshot().len(), 2);
+        assert!(ctx.reg.snapshot().iter().all(|r| !r.active));
     }
 }

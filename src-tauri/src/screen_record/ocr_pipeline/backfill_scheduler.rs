@@ -42,7 +42,7 @@ pub(super) fn run_manual_local_ocr_redaction(
     }
 }
 
-pub(super) fn build_local_ocr_status_from_counts(
+fn build_local_ocr_status_from_counts(
     pending_count: i64,
     failed_count: i64,
 ) -> LocalOcrBackfillStatus {
@@ -50,7 +50,7 @@ pub(super) fn build_local_ocr_status_from_counts(
     status_from_job(&j, pending_count, failed_count)
 }
 
-pub(super) fn snapshot_local_ocr_status(app: &AppHandle, day_key: Option<&str>) -> AppResult<LocalOcrBackfillStatus> {
+fn snapshot_local_ocr_status(app: &AppHandle, day_key: Option<&str>) -> AppResult<LocalOcrBackfillStatus> {
     let ((pending_count, failed_count), persisted_with_rem) = state(app).db.with(|c| {
         let counts = repo::pending_ocr_counts(c, day_key)?;
         let st = load_persisted_backfill_state(c);
@@ -191,7 +191,7 @@ pub(super) fn maybe_resume_persisted_backfill(app: &AppHandle) {
 }
 
 /// 键鼠活动判定阈值（毫秒）：空闲自动补识期间一旦系统空闲时长低于此值（说明用户动了鼠标或按了键），立即暂停并释放内存。
-pub(super) const ACTIVE_INPUT_IDLE_THRESHOLD_MS: u64 = 1_500;
+const ACTIVE_INPUT_IDLE_THRESHOLD_MS: u64 = 1_500;
 
 #[inline]
 pub(crate) fn should_trigger_idle_ocr(idle_ms: u64, threshold_secs: u32) -> bool {

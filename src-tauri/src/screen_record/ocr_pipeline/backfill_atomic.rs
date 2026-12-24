@@ -21,7 +21,7 @@ use super::*;
 
 // ───────────────────────── 方案 Y：统一单并发本地延迟 OCR 补识调度器 ─────────────────────────
 
-pub(super) const BACKFILL_RESUME_KV_KEY: &str = "sr_local_ocr_backfill_resume_v1";
+const BACKFILL_RESUME_KV_KEY: &str = "sr_local_ocr_backfill_resume_v1";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,13 +95,13 @@ pub(super) struct LocalOcrJobState {
     pub(super) skipped: usize,
     /// 跨暂停/重启保持连贯的累计进度基线
     pub(super) batch_total: usize,
-    pub(super) batch_base_done: usize,
+    batch_base_done: usize,
     pub(super) paused: bool,
     pub(super) active_frame_id: Option<i64>,
     pub(super) cancel: Arc<AtomicBool>,
     /// 后台补识线程句柄，仅在统一 `job` 锁内发布与回收
     pub(super) worker_handle: Option<std::thread::JoinHandle<()>>,
-    pub(super) in_flight: HashSet<(i64, i64)>,
+    in_flight: HashSet<(i64, i64)>,
 }
 
 impl Default for LocalOcrJobState {
@@ -442,16 +442,16 @@ pub(crate) fn evaluate_local_ocr_failure(
     }
 }
 
-pub(super) struct NewFileRollbackGuard {
+struct NewFileRollbackGuard {
     path: Option<PathBuf>,
 }
 
 impl NewFileRollbackGuard {
-    pub(super) fn new(path: PathBuf) -> Self {
+    fn new(path: PathBuf) -> Self {
         Self { path: Some(path) }
     }
 
-    pub(super) fn disarm(&mut self) {
+    fn disarm(&mut self) {
         self.path = None;
     }
 }

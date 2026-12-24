@@ -196,7 +196,7 @@ impl<H> WorkerLifecycleController<H> {
 }
 
 pub(super) struct UpgradeWorkerRuntime {
-    pub(super) lifecycle: WorkerLifecycleController<tauri::async_runtime::JoinHandle<()>>,
+    lifecycle: WorkerLifecycleController<tauri::async_runtime::JoinHandle<()>>,
     pub(super) wake: tokio::sync::Notify,
     pub(super) state: Mutex<UpgradeQueueState>,
 }
@@ -211,9 +211,9 @@ pub(super) fn upgrade_rt() -> &'static UpgradeWorkerRuntime {
     })
 }
 
-pub(super) const CLOUD_OCR_REQUESTS_KV_PREFIX: &str = "sr:cloud_ocr_requests:";
+const CLOUD_OCR_REQUESTS_KV_PREFIX: &str = "sr:cloud_ocr_requests:";
 
-pub(super) fn cloud_ocr_requests_kv_key(day_key: &str) -> String {
+fn cloud_ocr_requests_kv_key(day_key: &str) -> String {
     format!("{CLOUD_OCR_REQUESTS_KV_PREFIX}{day_key}")
 }
 
