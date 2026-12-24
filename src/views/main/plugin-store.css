@@ -1,0 +1,1056 @@
+/* 设置 → 插件商店（可视化伴侣插件画廊）：高信息密度、清晰视觉层级、克制 macOS 质感 */
+
+.pstore-canvas {
+  background: transparent !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cn-space-3);
+}
+
+/* ── 顶部筛选与状态条 ── */
+.pstore-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cn-space-3);
+  flex-wrap: wrap;
+}
+
+.pstore-bar__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pstore-seg-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pstore-seg-count {
+  font-size: 11px;
+  color: var(--cn-label-tertiary);
+}
+
+.pstore-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--cn-radius-full);
+  background: color-mix(in srgb, var(--cn-green) 13%, transparent);
+  color: #1f7a35;
+  font: 500 11.5px/1 var(--cn-font-sans);
+}
+
+[data-theme='dark'] .pstore-live-pill {
+  background: color-mix(in srgb, var(--cn-green) 18%, transparent);
+  color: #30d158;
+}
+
+.pstore-live-pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.pstore-live-pill__sep {
+  opacity: 0.45;
+}
+
+.pstore-spin svg {
+  animation: pstore-rotate 0.85s linear infinite;
+}
+
+@keyframes pstore-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ── 2 列可视化插件画廊 ── */
+.pstore-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 680px) {
+  .pstore-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.pstore-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  background: var(--cn-bg-elevated);
+  box-shadow:
+    var(--cn-shadow-sm),
+    0 0 0 0.5px var(--cn-separator);
+  overflow: hidden;
+  transition:
+    box-shadow 180ms var(--cn-ease-out),
+    transform 180ms var(--cn-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pstore-card:hover {
+    box-shadow:
+      var(--cn-shadow-md),
+      0 0 0 0.5px color-mix(in srgb, var(--cn-separator) 80%, var(--cn-label-tertiary));
+  }
+}
+
+/* ── 顶部微型 UI 视觉预览舞台 ── */
+.pstore-stage {
+  position: relative;
+  height: 156px;
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  border-bottom: 0.5px solid color-mix(in srgb, var(--cn-separator) 55%, transparent);
+  background:
+    radial-gradient(
+      120% 90% at 14% 0%,
+      color-mix(in srgb, var(--plugin-accent, var(--cn-accent)) 18%, transparent) 0%,
+      transparent 65%
+    ),
+    radial-gradient(
+      90% 80% at 92% 100%,
+      color-mix(in srgb, var(--plugin-accent, var(--cn-accent)) 11%, transparent) 0%,
+      transparent 62%
+    ),
+    color-mix(in srgb, var(--cn-fill-quaternary) 78%, var(--cn-bg-grouped));
+}
+
+[data-theme='dark'] .pstore-stage {
+  background:
+    radial-gradient(
+      120% 90% at 14% 0%,
+      color-mix(in srgb, var(--plugin-accent, var(--cn-accent)) 24%, transparent) 0%,
+      transparent 66%
+    ),
+    radial-gradient(
+      90% 80% at 92% 100%,
+      color-mix(in srgb, var(--plugin-accent, var(--cn-accent)) 14%, transparent) 0%,
+      transparent 62%
+    ),
+    #16171a;
+}
+
+.pstore-stage__ambient {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(color-mix(in srgb, var(--cn-label) 7%, transparent) 0.75px, transparent 0.75px);
+  background-size: 12px 12px;
+  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.55), transparent 85%);
+  pointer-events: none;
+}
+
+.pstore-stage__chrome {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pstore-stage__stack {
+  max-width: 68%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: var(--cn-radius-full);
+  background: color-mix(in srgb, var(--cn-bg-elevated) 78%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--cn-separator) 70%, transparent);
+  font: 500 10.5px/16px var(--cn-font-sans);
+  color: var(--cn-label-secondary);
+}
+
+.pstore-stage__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--cn-radius-full);
+  font: 600 10.5px/16px var(--cn-font-sans);
+  backdrop-filter: blur(10px);
+  flex: none;
+}
+
+.pstore-stage__status.is-running {
+  background: rgba(52, 199, 89, 0.16);
+  color: #1f7a35;
+  box-shadow: inset 0 0 0 0.5px rgba(52, 199, 89, 0.3);
+}
+
+[data-theme='dark'] .pstore-stage__status.is-running {
+  background: rgba(48, 209, 88, 0.22);
+  color: #4be371;
+}
+
+.pstore-stage__status.is-ready {
+  background: color-mix(in srgb, var(--cn-bg-elevated) 76%, transparent);
+  color: var(--cn-label-secondary);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--cn-separator) 75%, transparent);
+}
+
+.pstore-stage__status.is-update {
+  background: var(--cn-accent);
+  color: #fff;
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--cn-accent) 42%, transparent);
+}
+
+.pstore-stage__dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.pstore-stage__viewport {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-top: 8px;
+}
+
+/* ── 微型应用预览窗口共性 ── */
+.pstore-mock {
+  width: 100%;
+  max-width: 288px;
+  border-radius: 9px;
+  overflow: hidden;
+  transition: transform 220ms var(--cn-ease-out);
+  will-change: transform;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pstore-card:hover .pstore-mock {
+    transform: translateY(-2px) scale(1.015);
+  }
+}
+
+.pstore-mock__bar {
+  height: 18px;
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pstore-mock__dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.pstore-mock__dots i {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  background: var(--cn-label-quaternary);
+}
+
+.pstore-mock__dots i:nth-child(1) {
+  background: #ff5f57;
+}
+.pstore-mock__dots i:nth-child(2) {
+  background: #febc2e;
+}
+.pstore-mock__dots i:nth-child(3) {
+  background: #28c840;
+}
+
+/* Day0 微型日历预览 */
+.pstore-mock--day0 {
+  height: 104px;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.1),
+    0 0 0 0.5px rgba(0, 0, 0, 0.08);
+}
+
+[data-theme='dark'] .pstore-mock--day0 {
+  background: #1d1e22;
+  box-shadow:
+    0 8px 20px rgba(0, 0, 0, 0.42),
+    0 0 0 0.5px rgba(255, 255, 255, 0.1);
+}
+
+.pstore-mock--day0 .pstore-mock__bar {
+  background: #fafafa;
+  border-bottom: 0.5px solid rgba(0, 0, 0, 0.07);
+}
+
+[data-theme='dark'] .pstore-mock--day0 .pstore-mock__bar {
+  background: #232429;
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+}
+
+.pstore-mock__seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 1.5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.06);
+  font: 600 7.5px/1 var(--cn-font-sans);
+  color: rgba(0, 0, 0, 0.45);
+}
+
+[data-theme='dark'] .pstore-mock__seg {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.pstore-mock__seg b {
+  padding: 1.5px 4px;
+  border-radius: 3px;
+  font-weight: 600;
+}
+
+.pstore-mock__seg b.is-on {
+  background: #fff;
+  color: #1c1c1e;
+  box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.12);
+}
+
+[data-theme='dark'] .pstore-mock__seg b.is-on {
+  background: #34353b;
+  color: #fff;
+}
+
+.pstore-mock__bar-chip {
+  width: 18px;
+  height: 7px;
+  border-radius: 3px;
+  background: rgba(242, 107, 29, 0.22);
+}
+
+.pstore-day0-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 54px;
+}
+
+.pstore-day0-cal {
+  display: flex;
+  flex-direction: column;
+  padding: 3px 5px 4px;
+}
+
+.pstore-day0-cols {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  text-align: center;
+  font: 600 8px/12px var(--cn-font-sans);
+  color: var(--cn-label-tertiary);
+  margin-bottom: 2px;
+}
+
+.pstore-day0-cols .is-today b {
+  display: inline-grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #f26b1d;
+  color: #fff;
+  font-size: 7.5px;
+}
+
+.pstore-day0-grid {
+  position: relative;
+  flex: 1;
+  background:
+    linear-gradient(90deg, transparent 33%, rgba(128, 128, 136, 0.12) 33.4%, transparent 33.8%, transparent 66.3%, rgba(128, 128, 136, 0.12) 66.7%, transparent 67.1%);
+}
+
+.pstore-day0-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0.5px;
+  background: rgba(128, 128, 136, 0.14);
+}
+
+.pstore-day0-ev {
+  position: absolute;
+  border-radius: 3.5px;
+  padding: 2px 3.5px 2px 5px;
+  overflow: hidden;
+  font: 600 7px/1.15 var(--cn-font-sans);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pstore-day0-ev.is-mint {
+  background: rgba(52, 199, 89, 0.18);
+  color: #166534;
+  box-shadow: inset 2px 0 0 #22c55e;
+}
+
+[data-theme='dark'] .pstore-day0-ev.is-mint {
+  background: rgba(52, 199, 89, 0.22);
+  color: #86efac;
+}
+
+.pstore-day0-ev.is-coral {
+  background: #f26b1d;
+  color: #fff;
+}
+
+.pstore-day0-ev.is-lavender {
+  background: rgba(139, 92, 246, 0.18);
+  color: #5b21b6;
+  box-shadow: inset 2px 0 0 #8b5cf6;
+}
+
+[data-theme='dark'] .pstore-day0-ev.is-lavender {
+  background: rgba(139, 92, 246, 0.24);
+  color: #ddd6fe;
+}
+
+.pstore-day0-ev.is-sky {
+  background: rgba(14, 165, 233, 0.18);
+  box-shadow: inset 2px 0 0 #0ea5e9;
+}
+
+.pstore-day0-now {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  background: #ea3c48;
+  z-index: 2;
+}
+
+.pstore-day0-now i {
+  position: absolute;
+  left: -1px;
+  top: -2px;
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: #ea3c48;
+}
+
+.pstore-day0-todo {
+  border-left: 0.5px solid rgba(128, 128, 136, 0.16);
+  padding: 7px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  background: rgba(128, 128, 136, 0.04);
+}
+
+.pstore-day0-todo__item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pstore-day0-todo__item i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 136, 0.45);
+  flex: none;
+}
+
+.pstore-day0-todo__item.is-done i {
+  border-color: #f26b1d;
+  background: #f26b1d;
+}
+
+.pstore-day0-todo__item span {
+  height: 4px;
+  width: 100%;
+  border-radius: 2px;
+  background: rgba(128, 128, 136, 0.24);
+}
+
+/* ftop-win 微型悬浮监视器预览 */
+.pstore-mock--ftop {
+  height: 104px;
+  padding: 7px 9px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: linear-gradient(180deg, rgba(28, 30, 35, 0.94), rgba(18, 20, 24, 0.96));
+  color: rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.24),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.14),
+    0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
+.pstore-ftop-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 9px;
+}
+
+.pstore-ftop-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #34c759;
+  opacity: 0.75;
+}
+
+.pstore-ftop-dot.is-live {
+  opacity: 1;
+  box-shadow: 0 0 0 2px rgba(52, 199, 89, 0.3);
+}
+
+.pstore-ftop-title {
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.pstore-ftop-ram {
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(52, 199, 89, 0.16);
+  color: #4be371;
+  font-size: 8.5px;
+  font-weight: 600;
+}
+
+.pstore-ftop-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: 1fr auto;
+  gap: 5px 8px;
+}
+
+.pstore-ftop-tile {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 4px 6px 3px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.pstore-ftop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 8px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.pstore-ftop-row b {
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.pstore-ftop-spark {
+  width: 100%;
+  height: 19px;
+  display: block;
+}
+
+.pstore-ftop-stroke {
+  fill: none;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pstore-ftop-spark.is-cpu .pstore-ftop-stroke {
+  stroke: #34c759;
+}
+.pstore-ftop-spark.is-cpu .pstore-ftop-area {
+  fill: rgba(52, 199, 89, 0.22);
+}
+
+.pstore-ftop-spark.is-gpu .pstore-ftop-stroke {
+  stroke: #30b0c7;
+}
+.pstore-ftop-spark.is-gpu .pstore-ftop-area {
+  fill: rgba(48, 176, 199, 0.22);
+}
+
+.pstore-ftop-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 8px;
+  color: rgba(255, 255, 255, 0.52);
+}
+
+.pstore-ftop-bar-row b {
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.pstore-ftop-meter {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.pstore-ftop-meter i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.pstore-ftop-meter i.is-ram {
+  background: #6e6bf0;
+}
+
+.pstore-ftop-meter i.is-net {
+  background: #ff9f0a;
+}
+
+/* 通用伴侣插件预览兜底 */
+.pstore-mock--generic {
+  height: 100px;
+  background: var(--cn-bg-elevated);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.1),
+    0 0 0 0.5px var(--cn-separator);
+}
+
+.pstore-mock__generic-name {
+  font: 600 8.5px/1 var(--cn-font-sans);
+  color: var(--cn-label-secondary);
+}
+
+.pstore-generic-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 14px;
+}
+
+.pstore-generic-emblem {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: var(--plugin-accent, var(--cn-accent));
+  flex: none;
+}
+
+.pstore-generic-lines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pstore-generic-lines span {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--cn-fill-tertiary);
+}
+
+/* ── 卡片主体：紧凑高信息密度 ── */
+.pstore-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 13px;
+}
+
+.pstore-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pstore-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--plugin-accent, var(--cn-accent)) 82%, #fff),
+    var(--plugin-accent, var(--cn-accent))
+  );
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.16),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.34);
+}
+
+.pstore-head__info {
+  flex: 1;
+  min-width: 0;
+}
+
+.pstore-head__name {
+  font: 600 14.5px/1.25 var(--cn-font-sans);
+  color: var(--cn-label);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pstore-head__repo {
+  display: block;
+  max-width: 100%;
+  margin-top: 1px;
+  font: 11px/1.3 var(--cn-font-mono);
+  color: var(--cn-label-tertiary);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--cn-duration-fast);
+}
+
+.pstore-head__repo:hover {
+  color: var(--cn-accent);
+}
+
+.pstore-desc {
+  margin: 0;
+  font: var(--cn-text-callout);
+  color: var(--cn-label-secondary);
+  line-height: 1.48;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 2.96em;
+}
+
+/* ── 3 列单行指标带（替代旧版 2×2 厚重灰块） ── */
+.pstore-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-radius: var(--cn-radius-md);
+  background: var(--cn-fill-quaternary);
+  overflow: hidden;
+}
+
+.pstore-metric {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+.pstore-metric + .pstore-metric::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 0.5px;
+  background: var(--cn-separator);
+  opacity: 0.55;
+}
+
+.pstore-metric__k {
+  font: 500 10.5px/13px var(--cn-font-sans);
+  color: var(--cn-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pstore-metric__v {
+  font: 600 11.5px/15px var(--cn-font-sans);
+  color: var(--cn-label);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pstore-metric.is-live .pstore-metric__v {
+  color: #1f7a35;
+}
+
+[data-theme='dark'] .pstore-metric.is-live .pstore-metric__v {
+  color: #30d158;
+}
+
+.pstore-metric.is-update .pstore-metric__v {
+  color: var(--cn-accent);
+}
+
+/* ── 下载 / 校验进度 ── */
+.pstore-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: var(--cn-radius-md);
+  background: var(--cn-fill-quaternary);
+}
+
+.pstore-progress__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: 500 11.5px/1.3 var(--cn-font-sans);
+  color: var(--cn-label);
+}
+
+.pstore-progress__track {
+  width: 100%;
+  height: 4px;
+  border-radius: var(--cn-radius-full);
+  background: var(--cn-fill-tertiary);
+  overflow: hidden;
+}
+
+.pstore-progress__fill {
+  height: 100%;
+  border-radius: var(--cn-radius-full);
+  background: var(--cn-accent);
+  transition: width 140ms var(--cn-ease-out);
+}
+
+.pstore-progress__fill.is-indeterminate {
+  width: 38%;
+  animation: pstore-slide 1.1s ease-in-out infinite;
+}
+
+@keyframes pstore-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+.pstore-progress.is-error .pstore-progress__head {
+  color: var(--cn-red);
+}
+
+.pstore-progress__err {
+  font: var(--cn-text-footnote);
+  color: var(--cn-label-secondary);
+}
+
+/* ── 视觉引导操作栏：1 个明确主 CTA + 右侧收纳次级操作 ── */
+.pstore-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.pstore-footer__primary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pstore-footer__utils {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+/* ── 可折叠内联偏好抽屉 ── */
+.pstore-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 0.5px solid var(--cn-separator);
+  background: color-mix(in srgb, var(--cn-fill-quaternary) 55%, transparent);
+}
+
+.pstore-pref {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 24px;
+}
+
+.pstore-pref__label {
+  font: var(--cn-text-callout);
+  color: var(--cn-label);
+}
+
+.pstore-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  padding: 5px 8px;
+  border-radius: var(--cn-radius-sm);
+  background: var(--cn-fill-quaternary);
+  min-width: 0;
+}
+
+.pstore-path__mode {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--cn-fill-tertiary);
+  color: var(--cn-label-secondary);
+  font: 500 10.5px/15px var(--cn-font-sans);
+}
+
+.pstore-path__code {
+  flex: 1;
+  min-width: 0;
+  font: 11px/1.3 var(--cn-font-mono);
+  color: var(--cn-label-secondary);
+}
+
+/* ── 空筛选状态 ── */
+.pstore-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 20px;
+  border-radius: 14px;
+  background: var(--cn-bg-elevated);
+  box-shadow:
+    var(--cn-shadow-sm),
+    0 0 0 0.5px var(--cn-separator);
+  color: var(--cn-label-secondary);
+  font: var(--cn-text-body);
+}
+
+/* ── 底部开发者生态紧凑条 ── */
+.pstore-dev {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--cn-bg-elevated);
+  box-shadow:
+    var(--cn-shadow-sm),
+    0 0 0 0.5px var(--cn-separator);
+}
+
+.pstore-dev__left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pstore-dev__icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: var(--cn-fill-quaternary);
+  color: var(--cn-label-secondary);
+  flex: none;
+}
+
+.pstore-dev__title {
+  font: 500 13px/1.3 var(--cn-font-sans);
+  color: var(--cn-label);
+}
+
+.pstore-dev__meta {
+  font: var(--cn-text-footnote);
+  color: var(--cn-label-secondary);
+}
+
+.pstore-dev__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+[data-glass='off'] .pstore-stage__stack,
+[data-glass='off'] .pstore-stage__status.is-ready {
+  background: var(--cn-bg-elevated);
+  backdrop-filter: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .pstore-stage__stack,
+  .pstore-stage__status {
+    backdrop-filter: none;
+  }
+  .pstore-stage__stack,
+  .pstore-stage__status.is-ready {
+    background: var(--cn-bg-elevated);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pstore-card,
+  .pstore-mock,
+  .pstore-progress__fill {
+    transition: none;
+  }
+  .pstore-card:hover .pstore-mock {
+    transform: none;
+  }
+  .pstore-spin svg,
+  .pstore-progress__fill.is-indeterminate {
+    animation: none;
+  }
+}
+
+[data-reduced-motion='true'] .pstore-card,
+[data-reduced-motion='true'] .pstore-mock,
+[data-reduced-motion='true'] .pstore-progress__fill {
+  transition: none;
+}
+
+[data-reduced-motion='true'] .pstore-card:hover .pstore-mock {
+  transform: none;
+}
+
+[data-reduced-motion='true'] .pstore-spin svg,
+[data-reduced-motion='true'] .pstore-progress__fill.is-indeterminate {
+  animation: none;
+}

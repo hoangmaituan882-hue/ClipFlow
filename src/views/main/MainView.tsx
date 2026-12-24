@@ -3,7 +3,7 @@
 import './main.css';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ClipboardList, Clock, Crop, Download, Gauge, Images, Keyboard, MonitorSmartphone, PanelTop, Puzzle, ScanText, ScrollText, Search, Settings as SettingsIcon, Square, StickyNote, type LucideIcon } from 'lucide-react';
+import { Activity, Calendar, ClipboardList, Clock, Crop, Download, Gauge, Images, Keyboard, MonitorSmartphone, PanelTop, Puzzle, ScanText, ScrollText, Search, Settings as SettingsIcon, Square, StickyNote, type LucideIcon } from 'lucide-react';
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -152,6 +152,7 @@ const InputStatsCountBadge = memo(function InputStatsCountBadge() {
 });
 
 const SIDEBAR_PLUGIN_ICONS: Record<string, LucideIcon> = {
+  calendar: Calendar,
   gauge: Gauge,
   download: Download,
 };

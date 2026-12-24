@@ -109,6 +109,12 @@
 
 Tauri v2 + React + TypeScript + Rust。Windows 是主平台；macOS 版已移植，部分功能还没有真人逐项验证。
 
+## 伴侣插件生态与开发
+
+ClipFlow 采用**主包零捆绑 + 独立进程伴侣插件**架构（如 [Day0](https://github.com/hoangmaituan882-hue/Day0) 日历与 [ftop-win](https://github.com/hoangmaituan882-hue/ftop-win) 系统监视器），推荐基于 **Rust + GPUI 0.3**（全功能桌面应用）或 **Go + MyGo**（极轻悬浮窗小工具）开发，按需通过 GitHub Releases + SHA-256 接入插件商店。
+
+- 完整架构规范、极速编译热重启调试、常用动效范式、GPUI / MyGo 实战指南、发布流水线与开箱即用的 **AI 编程助手系统提示词**，详见：[`docs/PLUGIN_DEVELOPMENT_GUIDE.md`](docs/PLUGIN_DEVELOPMENT_GUIDE.md)。
+
 ## 开发
 
 ### 环境要求

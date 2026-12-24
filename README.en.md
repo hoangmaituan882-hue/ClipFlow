@@ -111,6 +111,8 @@ Get it from the [releases page](https://github.com/Chenfugui69/DATO-OCR/releases
 Tauri v2 + React + TypeScript + Rust. Windows is the primary platform; the macOS port is in place, with some features not yet verified by hand.
 Build instructions, debug switches and the code map are in the [Chinese README](README.md#给开发者).
 
+- **Companion Plugin Development (Rust + GPUI 0.3 / Go + MyGo)**: architecture guide, fast live-reload debugging, motion primitives, ClipFlow host protocol, GitHub Release packaging & ready-to-use AI agent prompt are in [`docs/PLUGIN_DEVELOPMENT_GUIDE.md`](docs/PLUGIN_DEVELOPMENT_GUIDE.md).
+
 ```bash
 corepack pnpm install
 corepack pnpm fetch-ocr      # Windows only: downloads the offline OCR engine

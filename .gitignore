@@ -20,6 +20,7 @@ scripts/test/*.txt
 # 方案、规格、交接文档只留在本地，不进开源仓库
 docs/*
 !docs/readme/
+!docs/PLUGIN_DEVELOPMENT_GUIDE.md
 
 .DS_Store
 Thumbs.db

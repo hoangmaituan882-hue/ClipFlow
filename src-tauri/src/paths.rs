@@ -284,6 +284,25 @@ impl AppPaths {
         ] {
             std::fs::create_dir_all(&dir)?;
         }
+        // 为外部伴侣插件（如 Day0）发布当前活跃数据目录指针到 LOCALAPPDATA（不触碰 %APPDATA%\ClipFlow，
+        // 避免干扰便携版零污染约定及旧品牌目录迁移）
+        if std::env::var_os("CHENOCR_TEST_DATA_DIR").is_none() {
+            let meta_dir = std::env::var_os("LOCALAPPDATA")
+                .filter(|s| !s.is_empty())
+                .map(|p| PathBuf::from(p).join(DIR_NAME))
+                .unwrap_or_else(|| paths.root.clone());
+            if std::fs::create_dir_all(&meta_dir).is_ok() {
+                let payload = serde_json::json!({
+                    "dataDir": paths.root.to_string_lossy(),
+                    "dbPath": paths.db_file().to_string_lossy(),
+                    "updatedAtMs": chrono::Utc::now().timestamp_millis(),
+                });
+                let _ = std::fs::write(
+                    meta_dir.join("runtime.json"),
+                    serde_json::to_vec_pretty(&payload).unwrap_or_default(),
+                );
+            }
+        }
         Ok(paths)
     }
 

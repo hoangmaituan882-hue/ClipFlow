@@ -50,22 +50,43 @@ pub struct PluginCatalogEntry {
     pub default_local_candidates: &'static [&'static str],
 }
 
-pub const CATALOG: &[PluginCatalogEntry] = &[PluginCatalogEntry {
-    id: "ftop-win",
-    name: "ftop-win",
-    version: "0.1.0",
-    repo: "hoangmaituan882-hue/ftop-win",
-    exe_name: "ftop-win.exe",
-    asset_name: "ftop-win-windows-x86_64.zip",
-    icon: "gauge",
-    accent: "#34c759",
-    tech_stack: "Go · MyGo · Direct3D 11 Native GPU",
-    memory_footprint: "~15–24 MB",
-    description: "纯 Go + Native GPU 渲染的极轻桌面悬浮监视窗，实时展示 CPU / GPU / 内存 / 磁盘与网络速率，零 WebView 开销。",
-    download_size_hint: 32_420_180,
-    companion_args: &[],
-    default_local_candidates: &[r"D:\2027ceshi\mygo\ftop-win.exe"],
-}];
+pub const CATALOG: &[PluginCatalogEntry] = &[
+    PluginCatalogEntry {
+        id: "day0",
+        name: "Day0",
+        version: "0.1.0",
+        repo: "hoangmaituan882-hue/Day0",
+        exe_name: "day0.exe",
+        asset_name: "day0-windows-x86_64.zip",
+        icon: "calendar",
+        accent: "#f26b1d",
+        tech_stack: "Rust · GPUI 0.3 · Direct3D 11 Native GPU",
+        memory_footprint: "~65–85 MB",
+        description: "纯 Rust GPU 原生极简日历与待办工作台，支持 0ms 离线自然语言排程与双向弹簧缩放，并可只读直连 ClipFlow 屏幕时间在日历中对照复盘。",
+        download_size_hint: 10_504_613,
+        companion_args: &[],
+        default_local_candidates: &[
+            r"e:\123pan\AI xianmu\2030\jtieban\day0\target\release\day0.exe",
+            r"e:\123pan\AI xianmu\2030\jtieban\day0\target\debug\day0.exe",
+        ],
+    },
+    PluginCatalogEntry {
+        id: "ftop-win",
+        name: "ftop-win",
+        version: "0.1.0",
+        repo: "hoangmaituan882-hue/ftop-win",
+        exe_name: "ftop-win.exe",
+        asset_name: "ftop-win-windows-x86_64.zip",
+        icon: "gauge",
+        accent: "#34c759",
+        tech_stack: "Go · MyGo · Direct3D 11 Native GPU",
+        memory_footprint: "~15–24 MB",
+        description: "纯 Go + Native GPU 渲染的极轻桌面悬浮监视窗，实时展示 CPU / GPU / 内存 / 磁盘与网络速率，零 WebView 开销。",
+        download_size_hint: 32_420_180,
+        companion_args: &[],
+        default_local_candidates: &[r"D:\2027ceshi\mygo\ftop-win.exe"],
+    },
+];
 
 pub fn catalog_entry(id: &str) -> Option<&'static PluginCatalogEntry> {
     CATALOG.iter().find(|entry| entry.id == id)
@@ -1116,6 +1137,9 @@ pub fn launch(app: &AppHandle, id: &str) -> AppResult<PluginInfo> {
     if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);
     }
+    let st = state(app);
+    cmd.env("CLIPFLOW_DATA_DIR", st.paths.root());
+    cmd.env("CLIPFLOW_DB_PATH", st.paths.db_file());
     if !entry.companion_args.is_empty() {
         cmd.args(entry.companion_args);
     }

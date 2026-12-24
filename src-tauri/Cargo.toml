@@ -13,7 +13,8 @@ rust-version = "1.82"
 
 [lib]
 name = "chenocr_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# 纯桌面端（Windows / macOS）只需 rlib 供二进制入口链接，去掉 Tauri 移动端模板遗产 staticlib/cdylib 避免重复链接
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -211,27 +212,34 @@ dispatch2 = "0.3"
 security-framework = "3"
 aes-gcm = "0.10"
 
-# 调试版也开优化：不开的话抓屏和图像处理慢二三十倍（4K 屏连续抓屏一秒只有 3 帧），
-# `tauri dev` 里长截图、GIF 一滚就跟丢，试不出真实效果。依赖只编一次，开到 3 且关掉调试符号（debug = 0）避免 target 膨胀到几十 GB；
-# 自己的代码开到 1 并保留行号表（line-tables-only），报错回溯清晰、链接快且体积精简。
+# 调试版：第三方重度依赖（抓屏/图像处理/OCR/SQLite）只编一次并满血开到 opt-level = 3 且关 debug，
+# 保证 `tauri dev` 流畅不掉帧；自身代码 opt-level = 0 + debug = 0 跳过优化与大 PDB，增量重编最快且防止 incremental 膨胀。
 [profile.dev]
-opt-level = 1
-debug = "line-tables-only"
+opt-level = 0
+debug = 0
+incremental = true
 
 [profile.dev.package."*"]
 opt-level = 3
 debug = 0
 
+# 发版构建：使用 ThinLTO + 8 并行代码生成单元（相比全量单核 LTO 提速 2–3×，体积仅微增 ~2–4%）
 [profile.release]
 opt-level = "s"
-lto = true
-codegen-units = 1
+lto = "thin"
+codegen-units = 8
 panic = "abort"
 strip = true
 
-# 量性能用：和 release 一样开优化，但关掉全量 LTO，重编快得多。不用于发版。
+# 开发绿色版与性能测试用：依赖保持完整体积/性能优化，自身代码降为 opt-level = 1 + debug = 0 + 增量多单元并行，大幅缩短 update-dev-app.ps1 重编耗时
 [profile.perf]
 inherits = "release"
+opt-level = 1
+debug = 0
 lto = false
-codegen-units = 16
-strip = false
+incremental = true
+codegen-units = 64
+strip = "symbols"
+
+[profile.perf.package."*"]
+opt-level = "s"

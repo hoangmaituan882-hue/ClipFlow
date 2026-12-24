@@ -78,7 +78,17 @@ if (!keyEnv && !existsSync(keyPath)) {
 // 直接用 node 跑 Tauri CLI：不经过 shell，参数（比如空密码 ""）原样传过去
 const cli = join(ROOT, 'node_modules/@tauri-apps/cli/tauri.js');
 if (!existsSync(cli)) fail('找不到 Tauri CLI，先 corepack pnpm install');
-const run = (args) => execFileSync(process.execPath, [cli, ...args], { cwd: ROOT, stdio: 'inherit' });
+const buildEnv = { ...process.env };
+if (!MAC && !MAC_PREBUILT && !buildEnv.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER) {
+  try {
+    const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8' }).trim();
+    const rustLld = join(sysroot, 'lib', 'rustlib', 'x86_64-pc-windows-msvc', 'bin', 'rust-lld.exe');
+    if (existsSync(rustLld)) {
+      buildEnv.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = rustLld;
+    }
+  } catch {}
+}
+const run = (args) => execFileSync(process.execPath, [cli, ...args], { cwd: ROOT, env: buildEnv, stdio: 'inherit' });
 
 const skipBuild = process.argv.includes('--skip-build');
 const outDir = join(ROOT, 'release', version);
