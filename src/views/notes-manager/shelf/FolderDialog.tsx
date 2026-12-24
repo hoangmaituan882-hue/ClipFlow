@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 
 import { closeTopLayerDialog } from '@/lib/motion';
 import type { NoteFolderColor } from '@/lib/types';
-import { confirmDialog } from '@/ui/overlays';
+import { confirmDialog } from '@/ui/host';
 
 import { FOLDER_SWATCHES, swatchOfFolder } from './folderTheme';
 import { useNotesShelf } from './useNotesShelfState';

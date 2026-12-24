@@ -15,12 +15,12 @@ import {
   PencilLine,
   Search,
 } from 'lucide-react';
+import { lazy, Suspense } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { isMac } from '@/lib/platform';
 
 import { FolderDialog } from './FolderDialog';
-import { NotesCanvasEditor } from './NotesCanvasEditor';
 import { NotesCommandPalette } from './NotesCommandPalette';
 import { NotesFrostedSidebar } from './NotesFrostedSidebar';
 import { NotesOnboarding } from './NotesOnboarding';
@@ -29,6 +29,10 @@ import { NotesShelfHome } from './NotesShelfHome';
 import { NotesTabStrip } from './NotesTabStrip';
 import { StackedDragOverlay } from './StackedDragOverlay';
 import { NotesShelfProvider, useNotesShelf } from './useNotesShelfState';
+
+const LazyNotesCanvasEditor = lazy(() =>
+  import('./NotesCanvasEditor').then((m) => ({ default: m.NotesCanvasEditor })),
+);
 
 const SIDEBAR_SPRING = { type: 'spring' as const, stiffness: 420, damping: 36, mass: 0.85 };
 
@@ -109,7 +113,9 @@ export function NotesShelfStage({
 
         <div className="ns-stage-body">
           {shelf.route.kind === 'note' ? (
-            <NotesCanvasEditor noteId={shelf.route.noteId} />
+            <Suspense fallback={null}>
+              <LazyNotesCanvasEditor noteId={shelf.route.noteId} />
+            </Suspense>
           ) : shelf.route.kind === 'blank-tab' ? (
             <div className="ns-blank-tab">
               <button

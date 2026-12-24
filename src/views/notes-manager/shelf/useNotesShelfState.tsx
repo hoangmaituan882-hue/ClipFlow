@@ -14,7 +14,7 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { notes as notesApi } from '@/lib/ipc';
+import { notes as notesApi } from '@/lib/ipc/workspace';
 import { useNoteFolders, useNotes } from '@/lib/queries';
 import type { NoteFolder, NoteFolderColor, NoteItem } from '@/lib/types';
 import { notify } from '@/ui/host';

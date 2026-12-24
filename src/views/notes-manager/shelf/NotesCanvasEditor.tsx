@@ -16,36 +16,31 @@ import {
   Mic,
   Trash2,
 } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { notes as notesApi } from '@/lib/ipc';
+import { notes as notesApi } from '@/lib/ipc/workspace';
 import { useSettingsStore } from '@/lib/settings';
 import type { KnownAppEntry, NoteTrigger } from '@/lib/types';
-import { confirmDialog, notify } from '@/ui/overlays';
-import { NotePhotoDeck } from '@/views/notes/NotePhotoDeck';
+import { confirmDialog, notify } from '@/ui/host';
 import {
   NoteRichEditor,
   type NoteRichEditorHandle,
 } from '@/views/notes/NoteRichEditor';
-import { NoteVoiceDeck } from '@/views/notes/NoteVoiceDeck';
-import { NoteVoiceRecorder } from '@/views/notes/NoteVoiceRecorder';
+import { useSmartFloatWidthPct } from '@/views/notes/lazySmartFloat';
 import {
   composeNoteBodyWithAudio,
   splitNoteBodyAndAudio,
   type NoteAudioItem,
 } from '@/views/notes/noteAudio';
+import type { CanvasObstacleBox } from '@/views/notes/noteCanvasAvoidance';
 import {
   composeNoteBodyWithImages,
   extFromImageMime,
   splitNoteBodyAndImages,
   type NoteImagePlacement,
 } from '@/views/notes/noteImages';
-import {
-  computeSmartFloatWidthPct,
-  type CanvasObstacleBox,
-} from '@/views/notes/notePretextWrap';
 import {
   formatCreatedUpdated,
   noteBodySizePx,
@@ -57,6 +52,16 @@ import type { RecordedVoiceClip } from '@/views/notes/voiceRecorder';
 
 import { swatchOfFolder } from './folderTheme';
 import { useNotesShelf } from './useNotesShelfState';
+
+const LazyNotePhotoDeck = lazy(() =>
+  import('@/views/notes/NotePhotoDeck').then((m) => ({ default: m.NotePhotoDeck })),
+);
+const LazyNoteVoiceDeck = lazy(() =>
+  import('@/views/notes/NoteVoiceDeck').then((m) => ({ default: m.NoteVoiceDeck })),
+);
+const LazyNoteVoiceRecorder = lazy(() =>
+  import('@/views/notes/NoteVoiceRecorder').then((m) => ({ default: m.NoteVoiceRecorder })),
+);
 
 export function NotesCanvasEditor({ noteId }: { noteId: string }) {
   const { t, i18n } = useTranslation();
@@ -360,11 +365,13 @@ export function NotesCanvasEditor({ noteId }: { noteId: string }) {
     [activeNote?.font, settings?.notes?.fontStyle, settings?.notes?.customFont],
   );
 
-  const smartFloatW = useMemo(() => {
-    if (images.length === 0) return 44;
-    const innerW = Math.max(260, (bodyWrapRef.current?.clientWidth ?? 620) - 24);
-    return computeSmartFloatWidthPct(textBody, `${bodyWeight} ${bodySize}px ${noteFont}`, innerW);
-  }, [bodySize, bodyWeight, images.length, noteFont, textBody]);
+  const smartFloatW = useSmartFloatWidthPct(
+    images.length > 0,
+    textBody,
+    `${bodyWeight} ${bodySize}px ${noteFont}`,
+    Math.max(260, (bodyWrapRef.current?.clientWidth ?? 620) - 24),
+    44,
+  );
 
   const charCount = useMemo(
     () => textBody.replace(/\s+/g, '').length,
@@ -588,51 +595,53 @@ export function NotesCanvasEditor({ noteId }: { noteId: string }) {
               )}
 
               {images.length > 0 && (
-                <NotePhotoDeck
-                  noteId={activeNote.id}
-                  images={images}
-                  placement={placement}
-                  defaultFloatWidthPct={smartFloatW}
-                  onRemove={(relPath) => {
-                    const next = images.filter((i) => i.relPath !== relPath);
-                    applyBodyParts(textBody, next, placement, audios);
-                    void flushDraft().then((ok) => {
-                      if (ok) void notesApi.deleteImage(relPath).catch(notify.error);
-                    });
-                  }}
-                  onReorder={(fromIdx, toIdx) => {
-                    const list = [...images];
-                    const [moved] = list.splice(fromIdx, 1);
-                    if (!moved) return;
-                    list.splice(toIdx, 0, moved);
-                    applyBodyParts(textBody, list, placement, audios);
-                  }}
-                  onPlacementChange={(nextPlacement) =>
-                    applyBodyParts(textBody, images, nextPlacement, audios)
-                  }
-                  onFreeMove={(pos) => {
-                    const next = images.map((img, i) =>
-                      i === 0
-                        ? {
-                            ...img,
-                            xPct: pos.xPct,
-                            yPx: pos.yPx,
-                            ...(pos.widthPct !== undefined ? { widthPct: pos.widthPct } : {}),
-                            ...(pos.heightPx !== undefined ? { heightPx: pos.heightPx } : {}),
-                          }
-                        : img,
-                    );
-                    applyBodyParts(textBody, next, 'free', audios);
-                  }}
-                  onResize={(heightPx, widthPct) => {
-                    const next = images.map((img, idx) =>
-                      idx === 0 ? { ...img, heightPx, widthPct } : { ...img, heightPx },
-                    );
-                    applyBodyParts(textBody, next, placement, audios);
-                  }}
-                  onPlacementHintChange={setPhotoHint}
-                  onFreeObstacleChange={setPhotoObstacle}
-                />
+                <Suspense fallback={null}>
+                  <LazyNotePhotoDeck
+                    noteId={activeNote.id}
+                    images={images}
+                    placement={placement}
+                    defaultFloatWidthPct={smartFloatW}
+                    onRemove={(relPath) => {
+                      const next = images.filter((i) => i.relPath !== relPath);
+                      applyBodyParts(textBody, next, placement, audios);
+                      void flushDraft().then((ok) => {
+                        if (ok) void notesApi.deleteImage(relPath).catch(notify.error);
+                      });
+                    }}
+                    onReorder={(fromIdx, toIdx) => {
+                      const list = [...images];
+                      const [moved] = list.splice(fromIdx, 1);
+                      if (!moved) return;
+                      list.splice(toIdx, 0, moved);
+                      applyBodyParts(textBody, list, placement, audios);
+                    }}
+                    onPlacementChange={(nextPlacement) =>
+                      applyBodyParts(textBody, images, nextPlacement, audios)
+                    }
+                    onFreeMove={(pos) => {
+                      const next = images.map((img, i) =>
+                        i === 0
+                          ? {
+                              ...img,
+                              xPct: pos.xPct,
+                              yPx: pos.yPx,
+                              ...(pos.widthPct !== undefined ? { widthPct: pos.widthPct } : {}),
+                              ...(pos.heightPx !== undefined ? { heightPx: pos.heightPx } : {}),
+                            }
+                          : img,
+                      );
+                      applyBodyParts(textBody, next, 'free', audios);
+                    }}
+                    onResize={(heightPx, widthPct) => {
+                      const next = images.map((img, idx) =>
+                        idx === 0 ? { ...img, heightPx, widthPct } : { ...img, heightPx },
+                      );
+                      applyBodyParts(textBody, next, placement, audios);
+                    }}
+                    onPlacementHintChange={setPhotoHint}
+                    onFreeObstacleChange={setPhotoObstacle}
+                  />
+                </Suspense>
               )}
 
               <NoteRichEditor
@@ -664,52 +673,56 @@ export function NotesCanvasEditor({ noteId }: { noteId: string }) {
               {isFloat && <div className="hmn-float-clear" aria-hidden="true" />}
 
               {audios.length > 0 && (
-                <NoteVoiceDeck
-                  audios={audios}
-                  transcribingPaths={transcribing}
-                  transcribeErrors={transcribeErrors}
-                  onDismissTranscribeError={(relPath) =>
-                    setTranscribeErrors((prev) => {
-                      if (!(relPath in prev)) return prev;
-                      const next = { ...prev };
-                      delete next[relPath];
-                      return next;
-                    })
-                  }
-                  autoExpandPath={autoExpandVoice}
-                  suspendPlayback={voiceOpen}
-                  fontFamily={noteFont}
-                  fontSize={bodySize}
-                  fontWeight={bodyWeight}
-                  onPasteImages={handlePasteImages}
-                  onBlurAttached={() => void flushDraft()}
-                  onUpdateAudio={(relPath, patch) => {
-                    const next = audios.map((a) =>
-                      a.relPath === relPath ? { ...a, ...patch } : a,
-                    );
-                    applyBodyParts(textBody, images, placement, next);
-                  }}
-                  onDeleteAudio={(relPath) => {
-                    const next = audios.filter((a) => a.relPath !== relPath);
-                    applyBodyParts(textBody, images, placement, next);
-                    void flushDraft().then((ok) => {
-                      if (ok) void notesApi.deleteAudio(relPath).catch(notify.error);
-                    });
-                  }}
-                  onRetryTranscribe={(relPath) => void runTranscribe(relPath)}
-                  onInsertText={appendLines}
-                  onInsertTodo={appendLines}
-                  onInsertReminder={appendLines}
-                  onFreeObstaclesChange={setVoiceObstacles}
-                />
+                <Suspense fallback={null}>
+                  <LazyNoteVoiceDeck
+                    audios={audios}
+                    transcribingPaths={transcribing}
+                    transcribeErrors={transcribeErrors}
+                    onDismissTranscribeError={(relPath) =>
+                      setTranscribeErrors((prev) => {
+                        if (!(relPath in prev)) return prev;
+                        const next = { ...prev };
+                        delete next[relPath];
+                        return next;
+                      })
+                    }
+                    autoExpandPath={autoExpandVoice}
+                    suspendPlayback={voiceOpen}
+                    fontFamily={noteFont}
+                    fontSize={bodySize}
+                    fontWeight={bodyWeight}
+                    onPasteImages={handlePasteImages}
+                    onBlurAttached={() => void flushDraft()}
+                    onUpdateAudio={(relPath, patch) => {
+                      const next = audios.map((a) =>
+                        a.relPath === relPath ? { ...a, ...patch } : a,
+                      );
+                      applyBodyParts(textBody, images, placement, next);
+                    }}
+                    onDeleteAudio={(relPath) => {
+                      const next = audios.filter((a) => a.relPath !== relPath);
+                      applyBodyParts(textBody, images, placement, next);
+                      void flushDraft().then((ok) => {
+                        if (ok) void notesApi.deleteAudio(relPath).catch(notify.error);
+                      });
+                    }}
+                    onRetryTranscribe={(relPath) => void runTranscribe(relPath)}
+                    onInsertText={appendLines}
+                    onInsertTodo={appendLines}
+                    onInsertReminder={appendLines}
+                    onFreeObstaclesChange={setVoiceObstacles}
+                  />
+                </Suspense>
               )}
 
               {voiceOpen && (
-                <NoteVoiceRecorder
-                  autoStart
-                  onCommit={(clip) => void handleCommitVoice(clip)}
-                  onClose={() => setVoiceOpen(false)}
-                />
+                <Suspense fallback={null}>
+                  <LazyNoteVoiceRecorder
+                    autoStart
+                    onCommit={(clip) => void handleCommitVoice(clip)}
+                    onClose={() => setVoiceOpen(false)}
+                  />
+                </Suspense>
               )}
 
               {photoHint === 'bottom' && (

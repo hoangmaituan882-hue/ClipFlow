@@ -20,7 +20,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { notes } from '@/lib/ipc';
+import { notes } from '@/lib/ipc/workspace';
 import { useSettingsStore } from '@/lib/settings';
 import type {
   DeckDockHoverPayload,

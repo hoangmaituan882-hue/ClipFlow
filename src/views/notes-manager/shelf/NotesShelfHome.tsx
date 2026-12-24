@@ -6,8 +6,8 @@ import { useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { isMac } from '@/lib/platform';
-import { notes as notesApi } from '@/lib/ipc';
-import { confirmDialog, notify } from '@/ui/overlays';
+import { notes as notesApi } from '@/lib/ipc/workspace';
+import { confirmDialog, notify } from '@/ui/host';
 
 import { formatHeroDate } from './folderTheme';
 import { GlossyNotebookCover, NotebookShelf } from './NotebookShelf';

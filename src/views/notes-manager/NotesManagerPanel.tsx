@@ -23,32 +23,30 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { clipboard, notes } from '@/lib/ipc';
+import { clipboard } from '@/lib/ipc/clipboard';
+import { notes } from '@/lib/ipc/workspace';
 import { captureFlipRects, playFlipRects, useMotionStore } from '@/lib/motion';
 import { useNotes } from '@/lib/queries';
 import { useSettingsStore } from '@/lib/settings';
 import type { NoteColor, NoteItem, NotePresetColor, NotesExportFormat } from '@/lib/types';
-import { notify } from '@/ui/overlays';
+import { notify } from '@/ui/host';
 
-import { NoteFormatToolbar } from '../notes/NoteFormatToolbar';
-import { NoteMarkdown } from '../notes/NoteMarkdownView';
-import { NotePhotoDeck } from '../notes/NotePhotoDeck';
 import {
   NoteRichEditor,
   type NoteRichEditorHandle,
   type RichFormatState,
 } from '../notes/NoteRichEditor';
-import { NoteVoiceDeck } from '../notes/NoteVoiceDeck';
-import { NoteVoiceRecorder } from '../notes/NoteVoiceRecorder';
+import { useSmartFloatWidthPct } from '../notes/lazySmartFloat';
 import {
   composeNoteBodyWithAudio,
   splitNoteBodyAndAudio,
   type NoteAudioItem,
 } from '../notes/noteAudio';
+import type { CanvasObstacleBox } from '../notes/noteCanvasAvoidance';
 import type { RecordedVoiceClip } from '../notes/voiceRecorder';
 import {
   composeNoteBodyWithImages,
@@ -57,10 +55,6 @@ import {
   type NoteImagePlacement,
 } from '../notes/noteImages';
 import { formatCompactPreview, parseTodoStats, toggleTodoLine } from '../notes/noteMarkdown';
-import {
-  computeSmartFloatWidthPct,
-  type CanvasObstacleBox,
-} from '../notes/notePretextWrap';
 import {
   buildPaletteList,
   formatCreatedUpdated,
@@ -72,6 +66,22 @@ import {
   paletteOf,
   resolveNoteFont,
 } from '../notes/noteTheme';
+
+const LazyNoteFormatToolbar = lazy(() =>
+  import('../notes/NoteFormatToolbar').then((m) => ({ default: m.NoteFormatToolbar })),
+);
+const LazyNoteMarkdown = lazy(() =>
+  import('../notes/NoteMarkdownView').then((m) => ({ default: m.NoteMarkdown })),
+);
+const LazyNotePhotoDeck = lazy(() =>
+  import('../notes/NotePhotoDeck').then((m) => ({ default: m.NotePhotoDeck })),
+);
+const LazyNoteVoiceDeck = lazy(() =>
+  import('../notes/NoteVoiceDeck').then((m) => ({ default: m.NoteVoiceDeck })),
+);
+const LazyNoteVoiceRecorder = lazy(() =>
+  import('../notes/NoteVoiceRecorder').then((m) => ({ default: m.NoteVoiceRecorder })),
+);
 
 type StatusFilter = 'all' | 'active' | 'archived';
 const FILTER_TABS: StatusFilter[] = ['all', 'active', 'archived'];
@@ -460,15 +470,13 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
       ),
     [activeNote?.font, settings?.notes?.fontStyle, settings?.notes?.customFont],
   );
-  const mgrSmartFloatW = useMemo(() => {
-    if (mgrImages.length === 0) return 46;
-    const innerW = Math.max(200, (mgrBodyWrapRef.current?.clientWidth ?? 440) - 32);
-    return computeSmartFloatWidthPct(
-      mgrText,
-      `${bodyWeight} ${bodySize}px ${mgrFont}`,
-      innerW,
-    );
-  }, [mgrImages.length, mgrText, bodyWeight, bodySize, mgrFont]);
+  const mgrSmartFloatW = useSmartFloatWidthPct(
+    mgrImages.length > 0,
+    mgrText,
+    `${bodyWeight} ${bodySize}px ${mgrFont}`,
+    Math.max(200, (mgrBodyWrapRef.current?.clientWidth ?? 440) - 32),
+    46,
+  );
   const mgrObstacles = useMemo<CanvasObstacleBox[]>(
     () => [...(mgrPhotoObstacle ? [mgrPhotoObstacle] : []), ...mgrVoiceObstacles],
     [mgrPhotoObstacle, mgrVoiceObstacles],
@@ -1142,41 +1150,45 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                         </div>
                       )}
                       {mgrImages.length > 0 && (
-                        <NotePhotoDeck
-                          noteId={activeNote.id}
-                          images={mgrImages}
-                          placement={mgrPlacement}
-                          defaultFloatWidthPct={mgrSmartFloatW}
-                          onRemove={handleMgrRemoveImage}
-                          onReorder={handleMgrReorder}
-                          onPlacementChange={handleMgrPlacementChange}
-                          onFreeMove={handleMgrPhotoFreeMove}
-                          onResize={handleMgrResize}
-                          onPlacementHintChange={setMgrPhotoHint}
-                          onFreeObstacleChange={setMgrPhotoObstacle}
-                        />
+                        <Suspense fallback={null}>
+                          <LazyNotePhotoDeck
+                            noteId={activeNote.id}
+                            images={mgrImages}
+                            placement={mgrPlacement}
+                            defaultFloatWidthPct={mgrSmartFloatW}
+                            onRemove={handleMgrRemoveImage}
+                            onReorder={handleMgrReorder}
+                            onPlacementChange={handleMgrPlacementChange}
+                            onFreeMove={handleMgrPhotoFreeMove}
+                            onResize={handleMgrResize}
+                            onPlacementHintChange={setMgrPhotoHint}
+                            onFreeObstacleChange={setMgrPhotoObstacle}
+                          />
+                        </Suspense>
                       )}
                       {previewMode ? (
-                        <NoteMarkdown
-                          body={mgrText}
-                          fontFamily={mgrFont}
-                          fontSize={bodySize}
-                          fontWeight={bodyWeight}
-                          canvasObstacles={mgrObstacles}
-                          emptyPlaceholder={
-                            mgrImages.length > 0 || mgrAudios.length > 0
-                              ? ''
-                              : t('notes.bodyPlaceholder')
-                          }
-                          onToggleTodo={(lineIdx) => {
-                            const nextText = toggleTodoLine(mgrText, lineIdx);
-                            if (nextText !== mgrText) applyMgrText(nextText);
-                          }}
-                          onDoubleClick={() => {
-                            setPreviewMode(false);
-                            window.requestAnimationFrame(() => richRef.current?.focus(true));
-                          }}
-                        />
+                        <Suspense fallback={null}>
+                          <LazyNoteMarkdown
+                            body={mgrText}
+                            fontFamily={mgrFont}
+                            fontSize={bodySize}
+                            fontWeight={bodyWeight}
+                            canvasObstacles={mgrObstacles}
+                            emptyPlaceholder={
+                              mgrImages.length > 0 || mgrAudios.length > 0
+                                ? ''
+                                : t('notes.bodyPlaceholder')
+                            }
+                            onToggleTodo={(lineIdx) => {
+                              const nextText = toggleTodoLine(mgrText, lineIdx);
+                              if (nextText !== mgrText) applyMgrText(nextText);
+                            }}
+                            onDoubleClick={() => {
+                              setPreviewMode(false);
+                              window.requestAnimationFrame(() => richRef.current?.focus(true));
+                            }}
+                          />
+                        </Suspense>
                       ) : (
                         <NoteRichEditor
                           ref={richRef}
@@ -1198,74 +1210,78 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                       )}
                       {isMgrFloat && <div className="hmn-float-clear" aria-hidden="true" />}
                       {mgrAudios.length > 0 && (
-                        <NoteVoiceDeck
-                          audios={mgrAudios}
-                          transcribingPaths={mgrTranscribing}
-                          transcribeErrors={mgrTranscribeErrors}
-                          onDismissTranscribeError={(relPath) =>
-                            setMgrTranscribeErrors((prev) => {
-                              if (!(relPath in prev)) return prev;
-                              const next = { ...prev };
-                              delete next[relPath];
-                              return next;
-                            })
-                          }
-                          autoExpandPath={mgrAutoExpandVoice}
-                          suspendPlayback={mgrVoiceOpen}
-                          fontFamily={mgrFont}
-                          fontSize={bodySize}
-                          fontWeight={bodyWeight}
-                          previewMode={previewMode}
-                          onPasteImages={handleMgrPasteImages}
-                          onBlurAttached={() => void flushDraft()}
-                          onDoubleClickPreview={() => setPreviewMode(false)}
-                          onUpdateAudio={(relPath, patch) =>
-                            commitMgrAudios(
-                              mgrAudios.map((a) => (a.relPath === relPath ? { ...a, ...patch } : a)),
-                            )
-                          }
-                          onDeleteAudio={(relPath) => {
-                            const idx = mgrAudios.findIndex((a) => a.relPath === relPath);
-                            const rescued = idx >= 0 ? (mgrAudios[idx]?.noteBelow?.trim() ?? '') : '';
-                            let nextTxt = mgrText;
-                            const nextAudios = mgrAudios
-                              .filter((a) => a.relPath !== relPath)
-                              .map((a) => ({ ...a }));
-                            if (rescued) {
-                              if (idx > 0 && nextAudios[idx - 1]) {
-                                const prevB = (nextAudios[idx - 1]!.noteBelow ?? '').replace(/\s+$/, '');
-                                nextAudios[idx - 1]!.noteBelow = prevB ? `${prevB}\n${rescued}` : rescued;
-                              } else {
-                                const base = nextTxt.replace(/\s+$/, '');
-                                nextTxt = base ? `${base}\n${rescued}` : rescued;
-                              }
+                        <Suspense fallback={null}>
+                          <LazyNoteVoiceDeck
+                            audios={mgrAudios}
+                            transcribingPaths={mgrTranscribing}
+                            transcribeErrors={mgrTranscribeErrors}
+                            onDismissTranscribeError={(relPath) =>
+                              setMgrTranscribeErrors((prev) => {
+                                if (!(relPath in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[relPath];
+                                return next;
+                              })
                             }
-                            const merged = composeMgr(nextTxt, mgrImages, mgrPlacement, nextAudios);
-                            setDraftBody(merged);
-                            scheduleDraftSave(activeNote.id, draftTitle, merged);
-                            setMgrTranscribeErrors((prev) => {
-                              if (!(relPath in prev)) return prev;
-                              const next = { ...prev };
-                              delete next[relPath];
-                              return next;
-                            });
-                            void flushDraft().then((ok) => {
-                              if (ok) void notes.deleteAudio(relPath).catch(notify.error);
-                            });
-                          }}
-                          onRetryTranscribe={runMgrTranscribe}
-                          onInsertText={appendMgrLines}
-                          onInsertTodo={appendMgrLines}
-                          onInsertReminder={appendMgrLines}
-                          onFreeObstaclesChange={setMgrVoiceObstacles}
-                        />
+                            autoExpandPath={mgrAutoExpandVoice}
+                            suspendPlayback={mgrVoiceOpen}
+                            fontFamily={mgrFont}
+                            fontSize={bodySize}
+                            fontWeight={bodyWeight}
+                            previewMode={previewMode}
+                            onPasteImages={handleMgrPasteImages}
+                            onBlurAttached={() => void flushDraft()}
+                            onDoubleClickPreview={() => setPreviewMode(false)}
+                            onUpdateAudio={(relPath, patch) =>
+                              commitMgrAudios(
+                                mgrAudios.map((a) => (a.relPath === relPath ? { ...a, ...patch } : a)),
+                              )
+                            }
+                            onDeleteAudio={(relPath) => {
+                              const idx = mgrAudios.findIndex((a) => a.relPath === relPath);
+                              const rescued = idx >= 0 ? (mgrAudios[idx]?.noteBelow?.trim() ?? '') : '';
+                              let nextTxt = mgrText;
+                              const nextAudios = mgrAudios
+                                .filter((a) => a.relPath !== relPath)
+                                .map((a) => ({ ...a }));
+                              if (rescued) {
+                                if (idx > 0 && nextAudios[idx - 1]) {
+                                  const prevB = (nextAudios[idx - 1]!.noteBelow ?? '').replace(/\s+$/, '');
+                                  nextAudios[idx - 1]!.noteBelow = prevB ? `${prevB}\n${rescued}` : rescued;
+                                } else {
+                                  const base = nextTxt.replace(/\s+$/, '');
+                                  nextTxt = base ? `${base}\n${rescued}` : rescued;
+                                }
+                              }
+                              const merged = composeMgr(nextTxt, mgrImages, mgrPlacement, nextAudios);
+                              setDraftBody(merged);
+                              scheduleDraftSave(activeNote.id, draftTitle, merged);
+                              setMgrTranscribeErrors((prev) => {
+                                if (!(relPath in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[relPath];
+                                return next;
+                              });
+                              void flushDraft().then((ok) => {
+                                if (ok) void notes.deleteAudio(relPath).catch(notify.error);
+                              });
+                            }}
+                            onRetryTranscribe={runMgrTranscribe}
+                            onInsertText={appendMgrLines}
+                            onInsertTodo={appendMgrLines}
+                            onInsertReminder={appendMgrLines}
+                            onFreeObstaclesChange={setMgrVoiceObstacles}
+                          />
+                        </Suspense>
                       )}
                       {mgrVoiceOpen && (
-                        <NoteVoiceRecorder
-                          autoStart
-                          onCommit={handleMgrCommitVoice}
-                          onClose={() => setMgrVoiceOpen(false)}
-                        />
+                        <Suspense fallback={null}>
+                          <LazyNoteVoiceRecorder
+                            autoStart
+                            onCommit={handleMgrCommitVoice}
+                            onClose={() => setMgrVoiceOpen(false)}
+                          />
+                        </Suspense>
                       )}
                       {mgrPhotoHint === 'bottom' && (
                         <div className="hmn-mgr-photo-drop-slot" aria-hidden="true">
@@ -1277,51 +1293,55 @@ export function NotesManagerPanel({ initialSelectId }: { initialSelectId?: strin
                 );
               })()}
 
-              <NoteFormatToolbar
-                open={formatBarOpen}
-                formatState={formatState}
-                noteFont={activeNote.font ?? ''}
-                globalFontStyle={settings?.notes?.fontStyle}
-                globalCustomFont={settings?.notes?.customFont}
-                fontWeight={bodyWeight}
-                onSelectBlock={(b) => {
-                  if (previewMode) {
-                    setPreviewMode(false);
-                    window.requestAnimationFrame(() => richRef.current?.setBlockType(b));
-                  } else {
-                    richRef.current?.setBlockType(b);
-                  }
-                }}
-                onToggleBullet={() => {
-                  if (previewMode) {
-                    setPreviewMode(false);
-                    window.requestAnimationFrame(() => richRef.current?.toggleBullet());
-                  } else {
-                    richRef.current?.toggleBullet();
-                  }
-                }}
-                onToggleTodo={handleInsertTodo}
-                onToggleFormat={(cmd) => {
-                  if (previewMode) {
-                    setPreviewMode(false);
-                    window.requestAnimationFrame(() => richRef.current?.toggleFormat(cmd));
-                  } else {
-                    richRef.current?.toggleFormat(cmd);
-                  }
-                }}
-                onOpenLink={() => {
-                  if (previewMode) {
-                    setPreviewMode(false);
-                    window.requestAnimationFrame(() => richRef.current?.openLinkDialog());
-                  } else {
-                    richRef.current?.openLinkDialog();
-                  }
-                }}
-                onSelectFont={(f) => {
-                  void notes.update({ id: activeNote.id, font: f }).catch(notify.error);
-                }}
-                onChangeFontWeight={handleWeightChange}
-              />
+              {formatBarOpen && (
+                <Suspense fallback={null}>
+                  <LazyNoteFormatToolbar
+                    open={formatBarOpen}
+                    formatState={formatState}
+                    noteFont={activeNote.font ?? ''}
+                    globalFontStyle={settings?.notes?.fontStyle}
+                    globalCustomFont={settings?.notes?.customFont}
+                    fontWeight={bodyWeight}
+                    onSelectBlock={(b) => {
+                      if (previewMode) {
+                        setPreviewMode(false);
+                        window.requestAnimationFrame(() => richRef.current?.setBlockType(b));
+                      } else {
+                        richRef.current?.setBlockType(b);
+                      }
+                    }}
+                    onToggleBullet={() => {
+                      if (previewMode) {
+                        setPreviewMode(false);
+                        window.requestAnimationFrame(() => richRef.current?.toggleBullet());
+                      } else {
+                        richRef.current?.toggleBullet();
+                      }
+                    }}
+                    onToggleTodo={handleInsertTodo}
+                    onToggleFormat={(cmd) => {
+                      if (previewMode) {
+                        setPreviewMode(false);
+                        window.requestAnimationFrame(() => richRef.current?.toggleFormat(cmd));
+                      } else {
+                        richRef.current?.toggleFormat(cmd);
+                      }
+                    }}
+                    onOpenLink={() => {
+                      if (previewMode) {
+                        setPreviewMode(false);
+                        window.requestAnimationFrame(() => richRef.current?.openLinkDialog());
+                      } else {
+                        richRef.current?.openLinkDialog();
+                      }
+                    }}
+                    onSelectFont={(f) => {
+                      void notes.update({ id: activeNote.id, font: f }).catch(notify.error);
+                    }}
+                    onChangeFontWeight={handleWeightChange}
+                  />
+                </Suspense>
+              )}
 
               <div className="hmn-mgr-card__foot">
                 <span className="hmn-mgr-card__stamp">

@@ -28,7 +28,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { NoteItem } from '@/lib/types';
-import { confirmDialog } from '@/ui/overlays';
+import { confirmDialog } from '@/ui/host';
 import { splitNoteBodyAndAudio } from '@/views/notes/noteAudio';
 import { splitNoteBodyAndImages } from '@/views/notes/noteImages';
 import { formatCompactPreview } from '@/views/notes/noteMarkdown';

@@ -31,7 +31,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useTranslation } from 'react-i18next';
 
 import { useEvent, useWindowEvent } from '@/lib/events';
-import { notes } from '@/lib/ipc';
+import { notes } from '@/lib/ipc/workspace';
 import { windowLabel } from '@/lib/platform';
 import { useSettingsStore } from '@/lib/settings';
 import { isAppMenuOpen } from '@/ui/nativeMenu';
