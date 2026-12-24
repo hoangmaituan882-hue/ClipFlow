@@ -4,7 +4,7 @@
 //! `liquid` / `custom`），忠实移植 `liquidLens.ts::drawLens` 凸透镜色散折射与 `BrandMark.tsx`
 //! 三行矢量几何；支持入场淡入与悬停缩放，稳态立即 `KillTimer`，隐藏释放 DIB 与像素缓存。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
@@ -44,9 +44,75 @@ const BRAND_ROWS: [(f32, usize, f32); 3] = [(352.0, 1, 760.0), (512.0, 3, 664.0)
 static SURFACE_HWND: AtomicU64 = AtomicU64::new(0);
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 static TARGET_HOVER: AtomicBool = AtomicBool::new(false);
+static SHOW_GEN: AtomicU64 = AtomicU64::new(0);
+static PENDING_HIDE_GEN: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static STATE: RefCell<Option<SelBtnState>> = const { RefCell::new(None) };
+    static IN_USE: Cell<bool> = const { Cell::new(false) };
+}
+
+fn take_state() -> Option<SelBtnState> {
+    STATE.try_with(|s| s.try_borrow_mut().ok()?.take()).ok().flatten()
+}
+
+fn put_state(st: SelBtnState) {
+    let _ = STATE.try_with(|s| {
+        if let Ok(mut slot) = s.try_borrow_mut() {
+            *slot = Some(st);
+        }
+    });
+}
+
+struct CheckoutGuard {
+    state: Option<SelBtnState>,
+}
+
+impl CheckoutGuard {
+    fn enter() -> Option<Self> {
+        if IN_USE.try_with(|flag| flag.replace(true)).unwrap_or(true) {
+            return None;
+        }
+        Some(Self { state: take_state() })
+    }
+
+    fn run<R>(&mut self, f: impl FnOnce(&mut SelBtnState) -> R) -> Option<R> {
+        let st = self.state.as_mut()?;
+        let out = f(st);
+        reconcile(st);
+        Some(out)
+    }
+}
+
+impl Drop for CheckoutGuard {
+    fn drop(&mut self) {
+        if let Some(st) = self.state.take() {
+            put_state(st);
+        }
+        let _ = IN_USE.try_with(|flag| flag.set(false));
+    }
+}
+
+fn reconcile(st: &mut SelBtnState) {
+    for _ in 0..4 {
+        let cur_gen = SHOW_GEN.load(Ordering::SeqCst);
+        if cur_gen != 0
+            && PENDING_HIDE_GEN
+                .compare_exchange(cur_gen, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            st.hide_inner();
+            continue;
+        }
+        if st.surface.is_visible() {
+            let desired = TARGET_HOVER.load(Ordering::SeqCst);
+            if st.hovered != desired {
+                st.apply_hover(desired);
+                continue;
+            }
+        }
+        break;
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -194,21 +260,25 @@ impl SelBtnState {
 
 /// 在 UI 线程显示原生划词悬浮按钮；成功返回原生窗口句柄（供 `screen_patch` 排除旧按钮）。
 pub fn show(spec: NativeSelBtnSpec<'_>) -> Option<u64> {
-    STATE.with_borrow_mut(|slot| {
-        if slot.is_none() {
-            match SelBtnState::new() {
-                Ok(st) => *slot = Some(st),
-                Err(err) => { tracing::warn!("创建原生划词按钮失败：{err}"); return None; }
-            }
+    if spec.rect.width == 0 || spec.rect.height == 0 { return None; }
+    let mut guard = CheckoutGuard::enter()?;
+    let _ = SHOW_GEN.fetch_add(1, Ordering::SeqCst);
+    if guard.state.is_none() {
+        match SelBtnState::new() {
+            Ok(st) => guard.state = Some(st),
+            Err(err) => { tracing::warn!("创建原生划词按钮失败：{err}"); return None; }
         }
-        slot.as_mut().and_then(|st| st.show(spec))
-    })
+    }
+    let res = guard.run(|st| st.show(spec)).flatten();
+    res.filter(|_| guard.state.as_ref().is_some_and(|st| st.surface.is_visible()))
 }
 
 /// 更新悬停状态（线程安全：可由后台轮询线程或 UI 线程调用）。
 pub fn set_hover(hovered: bool) {
     TARGET_HOVER.store(hovered, Ordering::SeqCst);
-    if STATE.with_borrow_mut(|slot| slot.as_mut().map(|st| st.apply_hover(hovered)).is_some()) { return; }
+    let Some(mut guard) = CheckoutGuard::enter() else { return };
+    if guard.run(|st| st.apply_hover(hovered)).is_some() { return; }
+    drop(guard);
     let h = SURFACE_HWND.load(Ordering::SeqCst);
     if h != 0 {
         // SAFETY: 跨线程异步投递自定义消息至本进程原生分层窗口。
@@ -218,13 +288,22 @@ pub fn set_hover(hovered: bool) {
 
 /// 隐藏原生划词按钮并释放 DIB 缓冲；返回此前是否处于可见状态。
 pub fn hide() -> bool {
-    if let Some(was) = STATE.with_borrow_mut(|slot| slot.as_mut().map(SelBtnState::hide_inner)) { return was; }
+    let Some(mut guard) = CheckoutGuard::enter() else {
+        let show_gen = SHOW_GEN.load(Ordering::SeqCst);
+        let was = VISIBLE.swap(false, Ordering::SeqCst);
+        TARGET_HOVER.store(false, Ordering::SeqCst);
+        if show_gen != 0 { PENDING_HIDE_GEN.store(show_gen, Ordering::SeqCst); }
+        return was;
+    };
+    if let Some(was) = guard.run(SelBtnState::hide_inner) { return was; }
+    drop(guard);
+    let show_gen = SHOW_GEN.load(Ordering::SeqCst);
     let was = VISIBLE.swap(false, Ordering::SeqCst);
     TARGET_HOVER.store(false, Ordering::SeqCst);
     let h = SURFACE_HWND.load(Ordering::SeqCst);
     if was && h != 0 {
-        // SAFETY: 跨线程通知 UI 线程隐藏窗口并释放 DIB。
-        let _ = unsafe { PostMessageW(Some(to_hwnd(h)), WM_APP_HIDE, WPARAM(0), LPARAM(0)) };
+        // SAFETY: 跨线程通知 UI 线程隐藏窗口并释放 DIB，附带显示代数防止误藏新按钮。
+        let _ = unsafe { PostMessageW(Some(to_hwnd(h)), WM_APP_HIDE, WPARAM(show_gen as usize), LPARAM(0)) };
     }
     was
 }
@@ -242,18 +321,29 @@ pub fn conceal_from_capture() {
 }
 
 fn on_timer(_hwnd: HWND, id: usize) {
-    if id == TIMER_ID { STATE.with_borrow_mut(|slot| { if let Some(st) = slot.as_mut() { st.tick(); } }); }
+    if id != TIMER_ID { return; }
+    if let Some(mut guard) = CheckoutGuard::enter() {
+        let _ = guard.run(SelBtnState::tick);
+    }
 }
 
 unsafe extern "system" fn selbtn_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_APP_HOVER => {
-            let h = TARGET_HOVER.load(Ordering::SeqCst);
-            STATE.with_borrow_mut(|slot| { if let Some(st) = slot.as_mut() { st.apply_hover(h); } });
+            if let Some(mut guard) = CheckoutGuard::enter() {
+                let _ = guard.run(|st| st.apply_hover(TARGET_HOVER.load(Ordering::SeqCst)));
+            }
             LRESULT(0)
         }
         WM_APP_HIDE => {
-            STATE.with_borrow_mut(|slot| { if let Some(st) = slot.as_mut() { st.hide_inner(); } });
+            let cur_gen = SHOW_GEN.load(Ordering::SeqCst);
+            if (cur_gen as usize) == wparam.0 {
+                if let Some(mut guard) = CheckoutGuard::enter() {
+                    let _ = guard.run(SelBtnState::hide_inner);
+                } else if cur_gen != 0 {
+                    PENDING_HIDE_GEN.store(cur_gen, Ordering::SeqCst);
+                }
+            }
             LRESULT(0)
         }
         WM_NCDESTROY => {
@@ -480,18 +570,18 @@ fn draw_button(rt: &ID2D1DCRenderTarget, snap: &RenderSnapshot, hovered: bool, s
             draw_soft_shadow_circle(rt, cx, cy, r, 3.0 * s, 8.0 * s, drop)?;
             draw_soft_shadow_circle(rt, cx, cy, r, 1.0 * s, 2.0 * s, drop * 0.8)?;
             let ell = circle(cx, cy, r);
-            // SAFETY: rt 处于 BeginDraw；PushLayer 与下方 PopLayer 严格成对，并显式释放 ManuallyDrop 掩码。
+            // SAFETY: rt 处于 BeginDraw；PushLayer 与下方 PopLayer 严格成对，PopLayer 后再释放 ManuallyDrop 掩码。
             let factory = unsafe { rt.GetFactory()? };
             let geom: ID2D1Geometry = unsafe { factory.CreateEllipseGeometry(&ell)? }.into();
             let layer = unsafe { rt.CreateLayer(None)? };
-            let mut lp = D2D1_LAYER_PARAMETERS {
+            let lp = D2D1_LAYER_PARAMETERS {
                 contentBounds: D2D_RECT_F { left: cx - r - 1.0, top: cy - r - 1.0, right: cx + r + 1.0, bottom: cy + r + 1.0 },
                 geometricMask: ManuallyDrop::new(Some(geom)),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: Matrix3x2::identity(), opacity: 1.0,
                 opacityBrush: ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS_NONE,
             };
-            unsafe { rt.PushLayer(&lp, &layer); ManuallyDrop::drop(&mut lp.geometricMask); }
+            unsafe { rt.PushLayer(&lp, &layer); }
             let inner = (|| -> windows::core::Result<()> {
                 if let Some(bg) = &snap.backdrop {
                     let bmp = create_bgra_bitmap(rt, bg.w, bg.h, &bg.premul_bgra)?;
@@ -510,8 +600,10 @@ fn draw_button(rt: &ID2D1DCRenderTarget, snap: &RenderSnapshot, hovered: bool, s
                 stroke_circle(rt, cx, cy + 0.75 * s, r, 0.75 * s, d2d_color(255, 255, 255, rim * 0.7))?;
                 stroke_circle(rt, cx, cy - 0.75 * s, r, 1.0 * s, d2d_color(0, 0, 0, 0.12))
             })();
-            // SAFETY: 与 PushLayer 严格配对。
+            // SAFETY: 与 PushLayer 严格配对；PopLayer 之后释放几何掩码。
             unsafe { rt.PopLayer(); }
+            let _ = ManuallyDrop::into_inner(lp.geometricMask);
+            let _ = ManuallyDrop::into_inner(lp.opacityBrush);
             inner?;
 
             stroke_circle(rt, cx, cy, r + 0.25 * s, 0.5 * s, edge)?;

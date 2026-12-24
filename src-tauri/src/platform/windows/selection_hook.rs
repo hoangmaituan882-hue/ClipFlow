@@ -9,9 +9,8 @@
 //!
 //! 和长截图的钩子一样：专用线程 + 消息循环，回调里只做轻量判断和一次 channel 发送。
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::OnceLock;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -159,11 +158,15 @@ pub fn set_popup_dismiss_flag(flag: PopupDismissFlag, open: bool) {
 }
 
 fn is_ibeam_cursor() -> bool {
-    static IBEAM: OnceLock<isize> = OnceLock::new();
-    let ibeam = *IBEAM.get_or_init(|| {
-        // SAFETY: 系统共享光标句柄在进程生命周期内稳定有效，不需要释放。
-        unsafe { LoadCursorW(None, IDC_IBEAM).map_or(0, |h| h.0 as isize) }
-    });
+    static IBEAM: AtomicIsize = AtomicIsize::new(0);
+    let mut ibeam = IBEAM.load(Ordering::Relaxed);
+    if ibeam == 0 {
+        // SAFETY: 系统共享光标句柄在进程生命周期内稳定有效，不需要释放；仅缓存非零结果以便瞬态失败自动重试。
+        ibeam = unsafe { LoadCursorW(None, IDC_IBEAM).map_or(0, |h| h.0 as isize) };
+        if ibeam != 0 {
+            IBEAM.store(ibeam, Ordering::Relaxed);
+        }
+    }
     if ibeam == 0 {
         return false;
     }

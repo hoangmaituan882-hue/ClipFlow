@@ -34,8 +34,8 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowDisplayAffinity, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
-    WINDOW_DISPLAY_AFFINITY,
+    GetWindowDisplayAffinity, IsWindowVisible, SetWindowDisplayAffinity, ShowWindowAsync, SW_HIDE,
+    SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WINDOW_DISPLAY_AFFINITY,
 };
 use xcap::Monitor;
 
@@ -52,25 +52,46 @@ pub fn patch(rect: PhysicalRect, below: Option<WindowHandle>) -> Option<RgbaImag
     if rect.width == 0 || rect.height == 0 {
         return None;
     }
+    enum Restore {
+        Affinity(windows::Win32::Foundation::HWND, WINDOW_DISPLAY_AFFINITY),
+        Hidden(windows::Win32::Foundation::HWND),
+    }
     let restore = below.and_then(|w| {
         let h = hwnd(w.0);
         let mut old = 0u32;
-        // SAFETY: h 是本进程的按钮窗口；只读、改它的显示亲和性。
+        // SAFETY: h 是本进程的按钮窗口；先尝试 WDA_EXCLUDEFROMCAPTURE，Win10 分层穿透窗口返回错误时回退临时隐藏。
         unsafe {
-            GetWindowDisplayAffinity(h, &mut old).ok()?;
-            if old == WDA_EXCLUDEFROMCAPTURE.0 {
-                return None;
+            if GetWindowDisplayAffinity(h, &mut old).is_ok() {
+                if old == WDA_EXCLUDEFROMCAPTURE.0 {
+                    return None;
+                }
+                if SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE).is_ok() {
+                    // 亲和性在 DWM 合成下一帧才生效
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    return Some(Restore::Affinity(h, WINDOW_DISPLAY_AFFINITY(old)));
+                }
             }
-            SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE).ok()?;
+            if IsWindowVisible(h).as_bool() {
+                let _ = ShowWindowAsync(h, SW_HIDE);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                return Some(Restore::Hidden(h));
+            }
+            None
         }
-        // 亲和性在 DWM 合成下一帧才生效
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        Some((h, WINDOW_DISPLAY_AFFINITY(old)))
     });
     let image = grab(rect);
-    if let Some((h, old)) = restore {
+    if let Some(r) = restore {
         // SAFETY: 同上。
-        let _ = unsafe { SetWindowDisplayAffinity(h, old) };
+        unsafe {
+            match r {
+                Restore::Affinity(h, old) => {
+                    let _ = SetWindowDisplayAffinity(h, old);
+                }
+                Restore::Hidden(h) => {
+                    let _ = ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+                }
+            }
+        }
     }
     match image {
         Ok(image) => Some(image),

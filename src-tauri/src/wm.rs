@@ -522,7 +522,7 @@ pub fn toast(app: &AppHandle, kind: &'static str, message: impl Into<String>) {
     if crate::island::try_notice(app, kind, &message) {
         return;
     }
-    let (dark, reduced_motion, capturable) = {
+    let (dark, reduced_motion) = {
         let st = state(app);
         let theme = st.settings.read().appearance.theme.clone();
         let v = *st.visuals.read();
@@ -531,13 +531,15 @@ pub fn toast(app: &AppHandle, kind: &'static str, message: impl Into<String>) {
             "light" => false,
             _ => v.dark_mode,
         };
-        let capturable =
-            !(st.capture.is_busy() || st.longshot.is_active() || crate::gif_record::is_active());
-        (dark, v.reduced_motion, capturable)
+        (dark, v.reduced_motion)
     };
     let app = app.clone();
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
+        let capturable = {
+            let st = state(&ui);
+            !(st.capture.is_busy() || st.longshot.is_active() || crate::gif_record::is_active())
+        };
         if let Some(monitor) = monitor_under_cursor() {
             if platform::show_native_toast(
                 kind,

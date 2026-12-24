@@ -74,13 +74,19 @@ fn scale_at(cursor: (i32, i32)) -> f64 {
     wm::monitor_at(cursor.0, cursor.1).map_or(1.0, |m| m.scale_factor.max(0.5))
 }
 
-/// 窗口左上角该在哪（物理像素）：鼠标按在卡片上 `grab`（逻辑像素）那个点，影子里的卡片也是那个点在鼠标下
-fn origin_for(cursor: (i32, i32), grab: (f64, f64)) -> PhysicalPosition<i32> {
-    let s = scale_at(cursor);
+/// 按给定 DPI 缩放 `scale` 计算窗口左上角物理坐标：使影子里的卡片 `grab` 点始终贴在鼠标 `cursor` 下。
+/// 原生分层表面在本次拖动期间保持起拖时的固定 DIB 缩放，使用固定 `scale` 可避免跨混合 DPI 屏拖动时卡片脱离鼠标或缩放枢轴偏移。
+fn origin_for_scale(cursor: (i32, i32), grab: (f64, f64), scale: f64) -> PhysicalPosition<i32> {
+    let s = if scale.is_finite() { scale.clamp(0.5, 4.0) } else { 1.0 };
     PhysicalPosition::new(
         cursor.0 - ((PAD + grab.0) * s).round() as i32,
         cursor.1 - ((PAD + grab.1) * s).round() as i32,
     )
+}
+
+/// 窗口左上角该在哪（物理像素）：按当前所在显示器缩放，供自动随跨屏 DPI 缩放的 WebView2 窗口使用
+fn origin_for(cursor: (i32, i32), grab: (f64, f64)) -> PhysicalPosition<i32> {
+    origin_for_scale(cursor, grab, scale_at(cursor))
 }
 
 fn resolve_dark(app: &AppHandle) -> bool {
@@ -94,7 +100,7 @@ fn resolve_dark(app: &AppHandle) -> bool {
 }
 
 enum GhostTarget {
-    Native(u64),
+    Native { hwnd: u64, scale: f64 },
     Webview(tauri::WebviewWindow),
 }
 
@@ -105,7 +111,7 @@ fn spawn_follow_and_target(
     gen: u64,
     target: GhostTarget,
 ) {
-    let is_native = matches!(target, GhostTarget::Native(_));
+    let is_native = matches!(target, GhostTarget::Native { .. });
     let follow_app = app.clone();
     // 开始拖的那个窗口占的地方（物理像素）。拖动期间它不动
     let origin_rect = app.get_webview_window(&origin).and_then(|o| {
@@ -141,12 +147,13 @@ fn spawn_follow_and_target(
             if let Some(c) = cursor {
                 if last != Some(c) {
                     last = Some(c);
-                    let pos = origin_for(c, grab);
                     match &target {
-                        GhostTarget::Native(hwnd) => {
+                        GhostTarget::Native { hwnd, scale } => {
+                            let pos = origin_for_scale(c, grab, *scale);
                             platform::move_hwnd_async(*hwnd, pos.x, pos.y);
                         }
                         GhostTarget::Webview(w) => {
+                            let pos = origin_for(c, grab);
                             let _ = w.set_position(pos);
                         }
                     }
@@ -197,8 +204,9 @@ pub fn start(app: &AppHandle, items: Value, grab: (f64, f64), origin: String) ->
         let cursor = platform::cursor_position();
         let (pos, scale) = match cursor {
             Some(c) => {
-                let p = origin_for(c, grab);
-                ((p.x, p.y), scale_at(c))
+                let s = scale_at(c);
+                let p = origin_for_scale(c, grab, s);
+                ((p.x, p.y), s)
             }
             None => (
                 (0, 0),
@@ -211,12 +219,13 @@ pub fn start(app: &AppHandle, items: Value, grab: (f64, f64), origin: String) ->
             platform::native_ghost_start(&items, grab, pos, scale, dark, st.paths.root())
         else {
             ACTIVE.store(false, Ordering::SeqCst);
+            GEN.fetch_add(1, Ordering::SeqCst);
             return Ok(());
         };
         ACTIVE.store(true, Ordering::SeqCst);
         RELEASED_AT.lock().take();
         let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
-        spawn_follow_and_target(app, origin, grab, gen, GhostTarget::Native(hwnd));
+        spawn_follow_and_target(app, origin, grab, gen, GhostTarget::Native { hwnd, scale });
         return Ok(());
     }
 
@@ -258,7 +267,8 @@ pub fn start(app: &AppHandle, items: Value, grab: (f64, f64), origin: String) ->
     Ok(())
 }
 
-/// 拖完了（松手、取消）：影子收起
+/// 拖完了（松手、取消）：影子收起。
+/// 建议在 UI 线程调用；在非 UI 线程调用时，原生影子路径会经 `native_ghost::end()` 安全回退至异步消息隐藏。
 pub fn end(app: &AppHandle) {
     ACTIVE.store(false, Ordering::SeqCst);
     GEN.fetch_add(1, Ordering::SeqCst);

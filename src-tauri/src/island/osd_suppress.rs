@@ -102,8 +102,9 @@ pub fn stop() {
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::sync::mpsc::{self, Sender};
+    use std::sync::Arc;
     use std::thread::JoinHandle;
     use std::time::Duration;
 
@@ -125,9 +126,9 @@ mod imp {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW,
         FindWindowW, GetClassNameW, GetMessageW, GetParent, GetShellWindow, GetWindowRect,
         GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-        PostThreadMessageW, RegisterClassW, RegisterWindowMessageW, ShowWindowAsync,
+        PeekMessageW, PostThreadMessageW, RegisterClassW, RegisterWindowMessageW, ShowWindowAsync,
         TranslateMessage, UnregisterClassW, CW_USEDEFAULT, EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW,
-        MSG, OBJID_WINDOW, SW_HIDE, SW_RESTORE, SW_SHOWMINNOACTIVE, WINDOW_EX_STYLE,
+        MSG, OBJID_WINDOW, PM_NOREMOVE, SW_HIDE, SW_RESTORE, SW_SHOWMINNOACTIVE, WINDOW_EX_STYLE,
         WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_HOTKEY, WM_QUIT, WNDCLASSW,
         WS_OVERLAPPED,
     };
@@ -154,7 +155,8 @@ mod imp {
     }
 
     struct SuppressHandle {
-        watcher_tid: u32,
+        watcher_tid: Arc<AtomicU32>,
+        stop_requested: Arc<AtomicBool>,
         watcher_join: Option<JoinHandle<()>>,
         worker_join: Option<JoinHandle<()>>,
     }
@@ -216,7 +218,11 @@ mod imp {
         //    - Win10 启动即持久化最小化并隐藏已有 NativeHWNDHost，并监听 CREATE/SHOW；
         //    - Win11 精准限定 explorer.exe PID，零堆分配匹配紧凑音量胶囊；
         //    - 监听 TaskbarCreated 广播，explorer.exe 重启后自动重挂。
-        let (w_tid_tx, w_tid_rx) = mpsc::channel::<u32>();
+        let watcher_tid = Arc::new(AtomicU32::new(0));
+        let stop_requested = Arc::new(AtomicBool::new(false));
+        let watcher_tid_bg = Arc::clone(&watcher_tid);
+        let stop_requested_bg = Arc::clone(&stop_requested);
+        let (w_ready_tx, w_ready_rx) = mpsc::channel::<()>();
         let watcher_join = std::thread::Builder::new()
             .name("island-osd-watcher".into())
             .spawn(move || {
@@ -224,6 +230,11 @@ mod imp {
                 // SAFETY: 标准线程级隐藏窗口 + RegisterHotKey + SetWinEventHook 消息循环，退出前成对释放资源。
                 unsafe {
                     let tid = GetCurrentThreadId();
+                    watcher_tid_bg.store(tid, Ordering::Release);
+                    // 即使 CreateWindowExW 失败也强制建立线程消息队列，防止 stop() 的 PostThreadMessageW 丢失 WM_QUIT
+                    let mut init_msg = MSG::default();
+                    let _ = PeekMessageW(&mut init_msg, None, 0, 0, PM_NOREMOVE);
+
                     let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null())
                         .map(Into::into)
                         .unwrap_or_default();
@@ -270,10 +281,12 @@ mod imp {
 
                     reinstall_explorer_hook();
                     suppress_existing_win10_osd();
-                    let _ = w_tid_tx.send(tid);
+                    let _ = w_ready_tx.send(());
 
                     let mut msg = MSG::default();
-                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                    while !stop_requested_bg.load(Ordering::Acquire)
+                        && GetMessageW(&mut msg, None, 0, 0).0 > 0
+                    {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
@@ -291,9 +304,10 @@ mod imp {
             })
             .ok();
 
-        let watcher_tid = w_tid_rx.recv_timeout(Duration::from_millis(800)).unwrap_or(0);
+        let _ = w_ready_rx.recv_timeout(Duration::from_millis(800));
         *guard = Some(SuppressHandle {
             watcher_tid,
+            stop_requested,
             watcher_join,
             worker_join,
         });
@@ -301,14 +315,24 @@ mod imp {
     }
 
     pub fn stop(heal_orphaned: bool) {
-        let taken = HANDLE.lock().take();
+        // 持锁贯穿线程回收，防止并发 stop()/start() 触发热键占用冲突或 RegisterClassW/UnregisterClassW 竞态
+        let mut guard = HANDLE.lock();
+        let taken = guard.take();
         let was_active = taken.is_some();
         if let Some(mut h) = taken {
-            if h.watcher_tid != 0 {
-                // SAFETY: 向窗口监听线程投递 WM_QUIT 以安全退出 GetMessageW 并释放热键与钩子。
-                unsafe {
-                    let _ = PostThreadMessageW(h.watcher_tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            h.stop_requested.store(true, Ordering::Release);
+            for _ in 0..30 {
+                let tid = h.watcher_tid.load(Ordering::Acquire);
+                if tid != 0 {
+                    // SAFETY: 向窗口监听线程投递 WM_QUIT 以安全退出 GetMessageW 并释放热键与钩子。
+                    let posted = unsafe {
+                        PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)).is_ok()
+                    };
+                    if posted {
+                        break;
+                    }
                 }
+                std::thread::sleep(Duration::from_millis(10));
             }
             if let Some(j) = h.watcher_join.take() {
                 let _ = j.join();
@@ -317,6 +341,7 @@ mod imp {
                 let _ = j.join();
             }
         }
+        drop(guard);
 
         // 先等 watcher 线程完全摘除钩子，再还原被最小化的 Win10 原生 OSD，防止还原动作被自身钩子重新压制；
         // 若用户显式关闭开关（heal_orphaned=true），一并自愈异常崩溃遗留的最小化 OSD。

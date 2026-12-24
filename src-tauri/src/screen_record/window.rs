@@ -36,7 +36,6 @@ pub fn open_window(app: &AppHandle, tab: Option<&str>) {
         lifecycle::when_ready(&ui, WINDOW, create_window, move |app, window| {
             ensure_window_on_visible_monitor(&window, DEFAULT_W, DEFAULT_H, MIN_W, MIN_H);
             let _ = window.unminimize();
-            platform::set_popup_dismiss_flag(platform::PopupDismissFlag::Resume, true);
             let _ = window.show();
             let _ = platform::take_focus(&window);
             if let Some(tab) = target_tab {
@@ -60,7 +59,6 @@ pub fn open_simple_window(app: &AppHandle, section: Option<&str>) {
                 SIMPLE_MIN_H,
             );
             let _ = window.unminimize();
-            platform::set_popup_dismiss_flag(platform::PopupDismissFlag::Resume, true);
             let _ = window.show();
             let _ = platform::take_focus(&window);
             if let Some(sec) = target {

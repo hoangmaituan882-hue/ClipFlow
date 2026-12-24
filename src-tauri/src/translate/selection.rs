@@ -1011,6 +1011,7 @@ fn show_button(
         let shown = Instant::now();
         let mut hovered_at: Option<Instant> = None;
         let mut last_hover = false;
+        let mut last_rect_refresh = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(50));
             if BUTTON_GEN.load(Ordering::SeqCst) != generation {
@@ -1018,12 +1019,17 @@ fn show_button(
             }
             let hover =
                 platform::cursor_position().is_some_and(|(cx, cy)| dot_rect.contains_point(cx, cy));
-            if hover != last_hover {
+            if BUTTON_ON_SCREEN.load(Ordering::SeqCst) && hover != last_hover {
                 last_hover = hover;
                 platform::set_native_selection_button_hover(hover);
             }
             if hover {
                 hovered_at = Some(Instant::now());
+                // 持续悬停超过 3s 时刷新钩子按钮过期时间，避免 8s 安全兜底提前失效导致点击穿透
+                if last_rect_refresh.elapsed() >= Duration::from_secs(3) {
+                    platform::set_selection_button_rect(Some(dot_rect));
+                    last_rect_refresh = Instant::now();
+                }
                 continue;
             }
             let idle_since = hovered_at.unwrap_or(shown);
@@ -1057,6 +1063,10 @@ fn hide_button(app: &AppHandle) {
     platform::set_selection_button_rect(None);
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
+        // 若在排入 UI 线程前已有新按钮弹出，跳过本次滞后隐藏，避免误藏新按钮同时残留吞点状态
+        if BUTTON_GEN.load(Ordering::SeqCst) != generation || BUTTON.lock().is_some() {
+            return;
+        }
         let _ = platform::hide_native_selection_button();
         if let Some(window) = ui.get_webview_window(BUTTON_WINDOW) {
             // 按钮是用原生调用"显示但不激活"弹出来的，Tauri 记的可见状态可能没跟上，

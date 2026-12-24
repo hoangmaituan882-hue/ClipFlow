@@ -471,6 +471,17 @@ impl BackdropRect {
 /// 强制隐藏当前窗口（同时清 Win32 WS_VISIBLE 与 tao 内部状态，并重置 Win10 BACKDROP_HIDDEN，避免残留透明吞点浮层）。
 #[tauri::command]
 pub async fn window_hide(window: tauri::WebviewWindow) -> AppResult<()> {
+    let flag = match window.label() {
+        "translate" => Some(crate::platform::PopupDismissFlag::Translate),
+        "spotlight" => Some(crate::platform::PopupDismissFlag::Spotlight),
+        "popmenu" => Some(crate::platform::PopupDismissFlag::Popmenu),
+        "screen-time-resume" => Some(crate::platform::PopupDismissFlag::Resume),
+        "selbtn" => Some(crate::platform::PopupDismissFlag::SelBtn),
+        _ => None,
+    };
+    if let Some(f) = flag {
+        crate::platform::set_popup_dismiss_flag(f, false);
+    }
     let w = window.clone();
     window.run_on_main_thread(move || crate::platform::hide_window(&w))?;
     Ok(())

@@ -1233,7 +1233,9 @@ pub fn set_hwnd_capturable(handle: u64, visible: bool) {
 pub fn sync_native_menu_theme(dark: Option<bool>) {
     use std::sync::OnceLock;
     use windows::core::{w, PCSTR};
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
 
     type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
     type FlushMenuThemesFn = unsafe extern "system" fn();
@@ -1253,7 +1255,7 @@ pub fn sync_native_menu_theme(dark: Option<bool>) {
         // SAFETY: 动态解析 uxtheme.dll 稳定序号导出，缺失时返回 None 安全降级；
         // 模块句柄保留至进程退出以维持 uxtheme 内部 PreferredAppMode 状态。
         unsafe {
-            let Ok(hmod) = LoadLibraryW(w!("uxtheme.dll")) else {
+            let Ok(hmod) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else {
                 return UxThemeMenuApi {
                     set_mode: None,
                     flush: None,

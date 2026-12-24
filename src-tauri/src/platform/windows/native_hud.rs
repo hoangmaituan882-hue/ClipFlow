@@ -78,6 +78,7 @@ pub struct LayeredSurface {
 
 impl LayeredSurface {
     /// 创建鼠标穿透（`WS_EX_TRANSPARENT`）分层表面；可选 `on_timer` 接收 UI 线程 `WM_TIMER`。
+    #[allow(dead_code)]
     pub fn new(title: &str, on_timer: Option<fn(HWND, usize)>) -> AppResult<Self> {
         Self::new_with_proc(title, false, None, on_timer)
     }
@@ -105,8 +106,8 @@ impl LayeredSurface {
 
     /// 按需重建自上而下 32bpp BGRA DIB 缓冲；尺寸未变且已分配时零开销复用。
     pub fn resize_dib(&mut self, w: u32, h: u32) -> AppResult<()> {
-        if w == 0 || h == 0 {
-            return Err(AppError::msg("分层表面 DIB 尺寸不能为 0"));
+        if w == 0 || h == 0 || w > i32::MAX as u32 || h > i32::MAX as u32 {
+            return Err(AppError::msg("分层表面 DIB 尺寸非法"));
         }
         let _ = (w as usize).checked_mul(h as usize).and_then(|px| px.checked_mul(4))
             .ok_or_else(|| AppError::msg("分层表面 DIB 尺寸溢出"))?;
@@ -137,7 +138,13 @@ impl LayeredSurface {
                 let _ = DeleteObject(bitmap.into());
                 return Err(AppError::msg("创建分层表面内存 DC 失败"));
             }
-            (self.previous, self.dc, self.bitmap) = (SelectObject(dc, bitmap.into()), dc, bitmap);
+            let prev = SelectObject(dc, bitmap.into());
+            if prev.is_invalid() {
+                let _ = DeleteDC(dc);
+                let _ = DeleteObject(bitmap.into());
+                return Err(AppError::msg("将分层表面 DIB 选入内存 DC 失败"));
+            }
+            (self.previous, self.dc, self.bitmap) = (prev, dc, bitmap);
         }
         (self.bits, self.width, self.height) = (bits.cast(), w, h);
         Ok(())
@@ -162,6 +169,7 @@ impl LayeredSurface {
     pub fn size(&self) -> (u32, u32) { (self.width, self.height) }
     pub fn hdc(&self) -> HDC { self.dc }
     pub fn is_visible(&self) -> bool { self.visible }
+    #[allow(dead_code)]
     pub fn hwnd(&self) -> HWND { self.hwnd }
     pub fn hwnd_u64(&self) -> u64 { handle_of(self.hwnd) }
 
@@ -186,6 +194,19 @@ impl LayeredSurface {
         let blend = alpha_blend(alpha);
         // SAFETY: hwnd 与 dc 均由本实例持有，dc 选中 DIB 尺寸等于 size。
         unsafe { UpdateLayeredWindow(self.hwnd, None, Some(&pt_dst), Some(&size), Some(self.dc), Some(&pt_src), COLORREF(0), Some(&blend), ULW_ALPHA)?; }
+        Ok(())
+    }
+
+    /// 原位提交当前 DIB（`pptDst = None`）：保留由异步线程移动的窗口坐标，仅刷新像素与整体不透明度。
+    pub fn present_in_place(&self, alpha: u8) -> AppResult<()> {
+        if self.dc.is_invalid() || self.width == 0 || self.height == 0 {
+            return Err(AppError::msg("分层表面尚未分配 DIB，无法原位提交"));
+        }
+        let pt_src = POINT { x: 0, y: 0 };
+        let size = SIZE { cx: self.width as i32, cy: self.height as i32 };
+        let blend = alpha_blend(alpha);
+        // SAFETY: pptDst 为 None 时系统保留当前窗口位置，dc 选中 DIB 尺寸等于 size。
+        unsafe { UpdateLayeredWindow(self.hwnd, None, None, Some(&size), Some(self.dc), Some(&pt_src), COLORREF(0), Some(&blend), ULW_ALPHA)?; }
         Ok(())
     }
 
@@ -255,9 +276,9 @@ impl Drop for LayeredSurface {
     fn drop(&mut self) {
         self.release_dib();
         if !self.hwnd.is_invalid() {
-            HOOKS.with_borrow_mut(|m| { m.remove(&(self.hwnd.0 as isize)); });
-            // SAFETY: hwnd 由本实例创建，Drop 后不再使用。
+            // SAFETY: 先销毁窗口让 WM_NCDESTROY 正常派发给自定义 wndproc，再兜底清理 HOOKS。
             unsafe { let _ = DestroyWindow(self.hwnd); }
+            HOOKS.with_borrow_mut(|m| { m.remove(&(self.hwnd.0 as isize)); });
         }
     }
 }
@@ -346,11 +367,17 @@ fn recreate_d2d_target() -> AppResult<ID2D1DCRenderTarget> {
     })
 }
 
+/// 获取当前 UI 线程共享的 `IDWriteFactory`（与 `with_d2d` 复用同一实例）。
+pub fn ensure_dwrite() -> AppResult<IDWriteFactory> {
+    ensure_d2d().map(|(_, dw)| dw)
+}
+
 /// 在 `surface` 的内存 DC 上执行一次 Direct2D / DirectWrite 绘制。
-/// 完成 `BindDC` → `BeginDraw` → 清空透明 / 96 DPI / 灰度 AA / 单位矩阵 → `f` → `EndDraw`，遇 `D2DERR_RECREATE_TARGET` 自动重建。
-pub fn with_d2d<F>(surface: &LayeredSurface, f: F) -> AppResult<()>
+/// 完成 `BindDC` → `BeginDraw` → 清空透明 / 96 DPI / 灰度 AA / 单位矩阵 → `f` → `EndDraw`，
+/// 遇 `D2DERR_RECREATE_TARGET` 自动重建渲染目标并重试一次，若 `f` panic 则清理失效上下文防污染。
+pub fn with_d2d<F>(surface: &LayeredSurface, mut f: F) -> AppResult<()>
 where
-    F: FnOnce(&ID2D1DCRenderTarget, &IDWriteFactory) -> windows::core::Result<()>,
+    F: FnMut(&ID2D1DCRenderTarget, &IDWriteFactory) -> windows::core::Result<()>,
 {
     let ((w, h), dc) = (surface.size(), surface.hdc());
     if dc.is_invalid() || w == 0 || h == 0 {
@@ -358,33 +385,59 @@ where
     }
     let (mut rt, dw) = ensure_d2d()?;
     let rect = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-    // SAFETY: dc 已选中尺寸为 (w, h) 的有效 32bpp DIB。
-    match unsafe { rt.BindDC(dc, &rect) } {
-        Ok(()) => {}
-        Err(e) if e.code() == D2DERR_RECREATE_TARGET => {
-            rt = recreate_d2d_target()?;
-            unsafe { rt.BindDC(dc, &rect)? };
-        }
-        Err(e) => return Err(e.into()),
-    }
     let transparent = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
     let identity = Matrix3x2::identity();
-    // SAFETY: rt 已绑定有效 DC，BeginDraw 与下方 EndDraw 严格成对。
-    unsafe {
-        rt.BeginDraw();
-        rt.SetDpi(96.0, 96.0);
-        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        rt.SetTransform(&identity);
-        rt.Clear(Some(&transparent));
+
+    struct DrawGuard {
+        ended: bool,
     }
-    let draw_res = f(&rt, &dw);
-    // SAFETY: 无论 f 成功或失败，均须配对结束绘制。
-    let end_res = unsafe { rt.EndDraw(None, None) };
-    if matches!(&end_res, Err(e) if e.code() == D2DERR_RECREATE_TARGET) {
-        let _ = recreate_d2d_target();
+    impl Drop for DrawGuard {
+        fn drop(&mut self) {
+            if !self.ended {
+                // f unwinds inside BeginDraw: 丢弃处于未配对状态的 render target，避免后续全部 D2DERR_WRONG_STATE
+                let _ = D2D_CTX.try_with(|slot| {
+                    if let Ok(mut g) = slot.try_borrow_mut() {
+                        *g = None;
+                    }
+                });
+            }
+        }
     }
-    draw_res?;
-    end_res?;
+
+    for attempt in 0..2 {
+        // SAFETY: dc 已选中尺寸为 (w, h) 的有效 32bpp DIB。
+        match unsafe { rt.BindDC(dc, &rect) } {
+            Ok(()) => {}
+            Err(e) if e.code() == D2DERR_RECREATE_TARGET && attempt == 0 => {
+                rt = recreate_d2d_target()?;
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        // SAFETY: rt 已绑定有效 DC，BeginDraw 与下方 EndDraw 严格成对。
+        unsafe {
+            rt.BeginDraw();
+            rt.SetDpi(96.0, 96.0);
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            rt.SetTransform(&identity);
+            rt.Clear(Some(&transparent));
+        }
+        let mut guard = DrawGuard { ended: false };
+        let draw_res = f(&rt, &dw);
+        // SAFETY: 无论 f 成功或失败，均须配对结束绘制。
+        let end_res = unsafe { rt.EndDraw(None, None) };
+        guard.ended = true;
+        if matches!(&end_res, Err(e) if e.code() == D2DERR_RECREATE_TARGET) {
+            if attempt == 0 {
+                rt = recreate_d2d_target()?;
+                continue;
+            }
+            let _ = recreate_d2d_target();
+        }
+        draw_res?;
+        end_res?;
+        return Ok(());
+    }
     Ok(())
 }
 

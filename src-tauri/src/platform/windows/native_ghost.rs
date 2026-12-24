@@ -3,16 +3,18 @@
 //! 复用 [`LayeredSurface`] 与 Direct2D / DirectWrite 在 UI 线程直接绘制拖拽卡片与多选叠放（Pile），
 //! 拖拽跟随期间零 WebView2 进程、零 IPC 往返，悬停目标输入框时经 UI 线程 16ms `WM_TIMER` 平滑缩放。
 
-use std::cell::RefCell;
-use std::mem::ManuallyDrop;
-use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::fs;
+use std::mem::ManuallyDrop;
+use std::num::NonZeroU64;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
 
 use serde_json::Value;
 use windows::core::Interface;
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DCRenderTarget, ID2D1Geometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
@@ -27,8 +29,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
-use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
-use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
+use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, PostMessageW, WM_APP, WM_NCDESTROY};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::native_hud::{
@@ -36,6 +37,7 @@ use super::native_hud::{
     draw_soft_shadow_rrect, parse_hex_rgb, rgba_to_premul_bgra, system_accent_rgb, with_d2d,
     LayeredSurface,
 };
+use super::util::hwnd as to_hwnd;
 use crate::error::AppResult;
 
 const CANVAS_W: f32 = 332.0;
@@ -51,7 +53,10 @@ const SCALE_OVER: f32 = 0.42;
 const ANIM_DURATION_MS: f32 = 200.0;
 const ANIM_TIMER_ID: usize = 1;
 const ANIM_INTERVAL_MS: u32 = 16;
+const WM_APP_END: u32 = WM_APP + 1;
 const MAX_IMAGE_BYTES: u64 = 15 * 1024 * 1024;
+const MAX_GIF_DECODE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_GIF_DIM: u32 = 16384;
 const MAX_IMAGE_DIM: u32 = 420;
 const MAX_PREVIEW_LINES: usize = 7;
 const MAX_PREVIEW_CHARS: usize = 280;
@@ -62,6 +67,8 @@ const CARD_CENTER: Vector2 = Vector2 { X: CARD_SIZE * 0.5, Y: CARD_SIZE * 0.5 };
 const CHAR_TRIM: DWRITE_TRIMMING = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
 
 static VISIBLE: AtomicBool = AtomicBool::new(false);
+static GHOST_HWND: AtomicU64 = AtomicU64::new(0);
+static GHOST_GEN: AtomicU64 = AtomicU64::new(0);
 
 const fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F { D2D_RECT_F { left, top, right, bottom } }
 const fn rrect(r: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT { D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius } }
@@ -81,7 +88,48 @@ struct GhostState {
 }
 struct LineStyle<'a> { family: &'a str, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, color: D2D1_COLOR_F }
 
-thread_local! { static GHOST: RefCell<Option<GhostState>> = const { RefCell::new(None) }; }
+thread_local! {
+    static GHOST: RefCell<Option<GhostState>> = const { RefCell::new(None) };
+    static IN_USE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 独占取出 `GHOST` 槽位的 RAII 守卫：在 Win32 调用期间不持有 `RefCell` 借用，退出或 unwind 时自动归还。
+struct GhostSlotGuard {
+    state: Option<GhostState>,
+}
+
+impl Drop for GhostSlotGuard {
+    fn drop(&mut self) {
+        let state = self.state.take();
+        let _ = GHOST.try_with(|slot| {
+            if let Ok(mut g) = slot.try_borrow_mut() {
+                *g = state;
+            }
+        });
+        let _ = IN_USE.try_with(|flag| flag.set(false));
+    }
+}
+
+fn take_ghost_slot() -> Option<GhostSlotGuard> {
+    if IN_USE.with(Cell::get) {
+        return None;
+    }
+    let state = GHOST.with(|slot| slot.try_borrow_mut().ok().map(|mut g| g.take()))?;
+    IN_USE.with(|flag| flag.set(true));
+    Some(GhostSlotGuard { state })
+}
+
+fn hide_state(st: &mut GhostState) -> bool {
+    let was_visible = st.surface.is_visible();
+    st.cards.clear();
+    st.total_count = 0;
+    st.anim = Anim::default();
+    st.surface.kill_timer(ANIM_TIMER_ID);
+    st.surface.set_capturable(false);
+    st.surface.hide();
+    VISIBLE.store(false, Ordering::Release);
+    was_visible
+}
 
 /// 启动原生拖拽影子：解析卡片、绘制首帧并按物理坐标 `pos` 置顶无焦点显示，返回分层 HWND 句柄。须在 UI 线程调用。
 pub fn start(items: &Value, grab: (f64, f64), pos: (i32, i32), scale: f64, dark: bool, data_dir: &Path) -> Option<u64> {
@@ -97,110 +145,129 @@ pub fn start(items: &Value, grab: (f64, f64), pos: (i32, i32), scale: f64, dark:
     let (phys_w, phys_h) = ((CANVAS_W * dpi).round().max(1.0) as u32, (CANVAS_H * dpi).round().max(1.0) as u32);
     let accent = system_accent_rgb();
 
-    GHOST.with(|slot| {
-        let Ok(mut guard) = slot.try_borrow_mut() else { return None };
-        if guard.is_none() {
-            let surface = LayeredSurface::new("clip-ghost", Some(on_timer))
-                .map_err(|e| tracing::warn!("创建原生拖拽影子表面失败：{e}"))
-                .ok()?;
-            *guard = Some(GhostState {
-                surface, cards: Vec::new(), total_count: 0, grab: (0.0, 0.0),
-                scale: dpi, dark, anim: Anim::default(), accent_rgb: accent,
-            });
-        }
-        let st = guard.as_mut()?;
-        st.surface.kill_timer(ANIM_TIMER_ID);
-        st.surface.resize_dib(phys_w, phys_h).map_err(|e| tracing::warn!("分配原生拖拽影子 DIB 失败：{e}")).ok()?;
-        (st.cards, st.total_count, st.grab, st.scale, st.dark, st.anim, st.accent_rgb) =
-            (cards, total_count, grab_f, dpi, dark, Anim::default(), accent);
-        render_state(st).map_err(|e| tracing::warn!("绘制原生拖拽影子失败：{e}")).ok()?;
-        st.surface.present(pos.0, pos.1, 255).map_err(|e| tracing::warn!("提交原生拖拽影子失败：{e}")).ok()?;
-        st.surface.set_capturable(true);
-        st.surface.show_no_activate();
-        VISIBLE.store(true, Ordering::Release);
-        Some(st.surface.hwnd_u64())
-    })
+    let mut guard = take_ghost_slot()?;
+    GHOST_GEN.fetch_add(1, Ordering::SeqCst);
+    if guard.state.is_none() {
+        let surface = LayeredSurface::new_with_proc("clip-ghost", false, Some(ghost_wnd_proc), Some(on_timer))
+            .map_err(|e| tracing::warn!("创建原生拖拽影子表面失败：{e}"))
+            .ok()?;
+        GHOST_HWND.store(surface.hwnd_u64(), Ordering::Release);
+        guard.state = Some(GhostState {
+            surface, cards: Vec::new(), total_count: 0, grab: (0.0, 0.0),
+            scale: dpi, dark, anim: Anim::default(), accent_rgb: accent,
+        });
+    }
+    let st = guard.state.as_mut()?;
+    st.surface.kill_timer(ANIM_TIMER_ID);
+    if let Err(e) = st.surface.resize_dib(phys_w, phys_h) {
+        tracing::warn!("分配原生拖拽影子 DIB 失败：{e}");
+        hide_state(st);
+        return None;
+    }
+    (st.cards, st.total_count, st.grab, st.scale, st.dark, st.anim, st.accent_rgb) =
+        (cards, total_count, grab_f, dpi, dark, Anim::default(), accent);
+    if let Err(e) = render_state(st) {
+        tracing::warn!("绘制原生拖拽影子失败：{e}");
+        hide_state(st);
+        return None;
+    }
+    if let Err(e) = st.surface.present(pos.0, pos.1, 255) {
+        tracing::warn!("提交原生拖拽影子失败：{e}");
+        hide_state(st);
+        return None;
+    }
+    st.surface.set_capturable(true);
+    st.surface.show_no_activate();
+    VISIBLE.store(true, Ordering::Release);
+    Some(st.surface.hwnd_u64())
 }
 
 /// 切换鼠标是否悬停在可输入目标上：平滑在 `1.0 ↔ 0.42` 之间缩放并切换强调色描边。须在 UI 线程调用。
 pub fn set_target(over: bool) {
-    GHOST.with(|slot| {
-        let Ok(mut guard) = slot.try_borrow_mut() else { return };
-        let Some(st) = guard.as_mut() else { return };
-        if !st.surface.is_visible() || st.anim.over == over { return; }
-        st.anim = Anim {
-            over,
-            cur: st.anim.cur,
-            from: st.anim.cur,
-            to: if over { SCALE_OVER } else { SCALE_NORMAL },
-            started: Some(Instant::now()),
-        };
-        if render_state(st).is_ok() {
-            let _ = present_in_place(&st.surface);
-        }
-        st.surface.set_timer(ANIM_TIMER_ID, ANIM_INTERVAL_MS);
-    });
+    let Some(mut guard) = take_ghost_slot() else { return };
+    let Some(st) = guard.state.as_mut() else { return };
+    if !st.surface.is_visible() || st.anim.over == over { return; }
+    st.anim = Anim {
+        over,
+        cur: st.anim.cur,
+        from: st.anim.cur,
+        to: if over { SCALE_OVER } else { SCALE_NORMAL },
+        started: Some(Instant::now()),
+    };
+    if render_state(st).is_ok() {
+        let _ = LayeredSurface::present_in_place(&st.surface, 255);
+    }
+    st.surface.set_timer(ANIM_TIMER_ID, ANIM_INTERVAL_MS);
 }
 
-/// 隐藏原生拖拽影子并释放 DIB 与解码图像缓冲。须在 UI 线程调用。
+/// 隐藏原生拖拽影子并释放 DIB 与解码图像缓冲（支持跨线程或重入时经 `WM_APP_END` 安全回退）。
 pub fn end() -> bool {
-    GHOST.with(|slot| {
-        let Ok(mut guard) = slot.try_borrow_mut() else { return false };
-        let Some(st) = guard.as_mut() else {
-            VISIBLE.store(false, Ordering::Release);
-            return false;
-        };
-        let was_visible = st.surface.is_visible();
-        st.surface.kill_timer(ANIM_TIMER_ID);
-        st.surface.set_capturable(false);
-        st.surface.hide();
-        st.cards.clear();
-        st.total_count = 0;
-        st.anim = Anim::default();
-        VISIBLE.store(false, Ordering::Release);
-        was_visible
-    })
+    if let Some(mut guard) = take_ghost_slot() {
+        if let Some(st) = guard.state.as_mut() {
+            return hide_state(st);
+        }
+        drop(guard);
+    }
+    let gen = GHOST_GEN.load(Ordering::SeqCst) as usize;
+    let was = VISIBLE.swap(false, Ordering::SeqCst);
+    let raw = GHOST_HWND.load(Ordering::Acquire);
+    if raw != 0 {
+        // SAFETY: 向本进程原生拖拽影子窗口异步投递自定义隐藏消息，携带代际防误关新会话。
+        let _ = unsafe { PostMessageW(Some(to_hwnd(raw)), WM_APP_END, WPARAM(gen), LPARAM(0)) };
+    }
+    was
 }
 
 /// 原生拖拽影子当前是否可见（跨线程安全查询）。
 pub fn is_visible() -> bool { VISIBLE.load(Ordering::Acquire) }
 
-fn on_timer(_hwnd: HWND, id: usize) {
-    if id != ANIM_TIMER_ID { return; }
-    GHOST.with(|slot| {
-        let Ok(mut guard) = slot.try_borrow_mut() else { return };
-        let Some(st) = guard.as_mut() else { return };
-        let (Some(started), true) = (st.anim.started, st.surface.is_visible()) else {
-            st.surface.kill_timer(ANIM_TIMER_ID);
-            st.anim.started = None;
-            return;
-        };
-        let t = (started.elapsed().as_secs_f32() * 1000.0 / ANIM_DURATION_MS).clamp(0.0, 1.0);
-        let ease = 1.0 - (1.0 - t).powi(3);
-        let next = st.anim.from + (st.anim.to - st.anim.from) * ease;
-        let settled = t >= 1.0 || (next - st.anim.to).abs() < 0.001;
-        st.anim.cur = if settled { st.anim.to } else { next };
-        if settled {
-            st.anim.started = None;
-            st.surface.kill_timer(ANIM_TIMER_ID);
+unsafe extern "system" fn ghost_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_APP_END => {
+            if (GHOST_GEN.load(Ordering::SeqCst) as usize) == wparam.0 {
+                if let Some(mut guard) = take_ghost_slot() {
+                    if let Some(st) = guard.state.as_mut() {
+                        hide_state(st);
+                    }
+                } else {
+                    // SAFETY: 当前 UI 线程正持有状态槽，重投 WM_APP_END 待当前调用退出后隐藏。
+                    let _ = unsafe { PostMessageW(Some(hwnd), WM_APP_END, wparam, LPARAM(0)) };
+                }
+            }
+            LRESULT(0)
         }
-        if render_state(st).is_ok() {
-            let _ = present_in_place(&st.surface);
+        WM_NCDESTROY => {
+            GHOST_HWND.store(0, Ordering::Release);
+            VISIBLE.store(false, Ordering::Release);
+            // SAFETY: 转发至默认窗口过程。
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
-    });
+        // SAFETY: 转发至默认窗口过程。
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
 }
 
-/// 仅更新分层表面像素而不改窗口位置，避免动画帧与后台 8ms `move_hwnd_async` 竞态。
-fn present_in_place(surface: &LayeredSurface) -> AppResult<()> {
-    let ((w, h), dc) = (surface.size(), surface.hdc());
-    if dc.is_invalid() || w == 0 || h == 0 { return Ok(()); }
-    let (pt_src, size) = (POINT { x: 0, y: 0 }, SIZE { cx: w as i32, cy: h as i32 });
-    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-    // SAFETY: hwnd 与 dc 归 surface 所有；pptDst 为 None 保持当前屏幕坐标不变。
-    unsafe {
-        UpdateLayeredWindow(surface.hwnd(), None, None, Some(&size), Some(dc), Some(&pt_src), COLORREF(0), Some(&blend), ULW_ALPHA)?;
+fn on_timer(_hwnd: HWND, id: usize) {
+    if id != ANIM_TIMER_ID { return; }
+    let Some(mut guard) = take_ghost_slot() else { return };
+    let Some(st) = guard.state.as_mut() else { return };
+    let (Some(started), true) = (st.anim.started, st.surface.is_visible()) else {
+        st.surface.kill_timer(ANIM_TIMER_ID);
+        st.anim.started = None;
+        return;
+    };
+    let t = (started.elapsed().as_secs_f32() * 1000.0 / ANIM_DURATION_MS).clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - t).powi(3);
+    let next = st.anim.from + (st.anim.to - st.anim.from) * ease;
+    let settled = t >= 1.0 || (next - st.anim.to).abs() < 0.001;
+    st.anim.cur = if settled { st.anim.to } else { next };
+    if settled {
+        st.anim.started = None;
+        st.surface.kill_timer(ANIM_TIMER_ID);
     }
-    Ok(())
+    if render_state(st).is_ok() {
+        let _ = LayeredSurface::present_in_place(&st.surface, 255);
+    }
 }
 
 // ───────────────────────── 数据解析与安全读图 ─────────────────────────
@@ -244,16 +311,26 @@ fn default_tint(kind: &str, is_gif: bool) -> (u8, u8, u8) {
 }
 
 fn safe_join(data_dir: &Path, rel: &str) -> Option<PathBuf> {
-    let clean: PathBuf = Path::new(rel).components().filter(|c| matches!(c, Component::Normal(_))).collect();
+    let mut clean = PathBuf::new();
+    for comp in Path::new(rel).components() {
+        match comp {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
     (!clean.as_os_str().is_empty()).then(|| data_dir.join(clean))
 }
 
 fn load_card_bitmap(data_dir: &Path, rel: &str) -> Option<CardBitmap> {
     let path = safe_join(data_dir, rel)?;
-    let meta = fs::metadata(&path).ok()?;
+    let canon_root = fs::canonicalize(data_dir).ok()?;
+    let canon_path = fs::canonicalize(&path).ok()?;
+    if !canon_path.starts_with(&canon_root) { return None; }
+    let meta = fs::metadata(&canon_path).ok()?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_IMAGE_BYTES { return None; }
-    let is_gif_file = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gif"));
-    let img = if is_gif_file { decode_gif_first_frame(&path)? } else { image::open(&path).ok()? };
+    let is_gif_file = canon_path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    let img = if is_gif_file { decode_gif_first_frame(&canon_path)? } else { image::open(&canon_path).ok()? };
     if img.width() == 0 || img.height() == 0 { return None; }
     let resized = if img.width() > MAX_IMAGE_DIM || img.height() > MAX_IMAGE_DIM {
         img.thumbnail(MAX_IMAGE_DIM, MAX_IMAGE_DIM)
@@ -271,11 +348,44 @@ fn decode_gif_first_frame(path: &Path) -> Option<image::DynamicImage> {
     let file = fs::File::open(path).ok()?;
     let mut opts = gif::DecodeOptions::new();
     opts.set_color_output(gif::ColorOutput::RGBA);
+    if let Some(limit) = NonZeroU64::new(MAX_GIF_DECODE_BYTES) {
+        opts.set_memory_limit(gif::MemoryLimit::Bytes(limit));
+    }
     let mut decoder = opts.read_info(file).ok()?;
+    let (screen_w, screen_h) = (u32::from(decoder.width()), u32::from(decoder.height()));
+    if screen_w == 0 || screen_h == 0 || screen_w > MAX_GIF_DIM || screen_h > MAX_GIF_DIM { return None; }
+    let canvas_bytes = (screen_w as usize).checked_mul(screen_h as usize)?.checked_mul(4)?;
+    if canvas_bytes as u64 > MAX_GIF_DECODE_BYTES { return None; }
     let frame = decoder.read_next_frame().ok()??;
-    let (w, h) = (u32::from(frame.width), u32::from(frame.height));
-    if w == 0 || h == 0 || w > 16384 || h > 16384 { return None; }
-    Some(image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(w, h, frame.buffer.to_vec())?))
+    let (fw, fh) = (u32::from(frame.width), u32::from(frame.height));
+    if fw == 0 || fh == 0 || fw > MAX_GIF_DIM || fh > MAX_GIF_DIM { return None; }
+    let expected_src = (fw as usize).checked_mul(fh as usize)?.checked_mul(4)?;
+    if frame.buffer.len() < expected_src { return None; }
+    let (left, top) = (u32::from(frame.left), u32::from(frame.top));
+    let rgba = if left == 0 && top == 0 && fw == screen_w && fh == screen_h {
+        frame.buffer[..expected_src].to_vec()
+    } else {
+        composite_gif_frame((screen_w, screen_h), (left, top), (fw, fh), &frame.buffer[..expected_src])?
+    };
+    Some(image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(screen_w, screen_h, rgba)?))
+}
+
+fn composite_gif_frame(screen: (u32, u32), offset: (u32, u32), frame_size: (u32, u32), src: &[u8]) -> Option<Vec<u8>> {
+    let ((screen_w, screen_h), (left, top), (fw, fh)) = (screen, offset, frame_size);
+    let canvas_bytes = (screen_w as usize).checked_mul(screen_h as usize)?.checked_mul(4)?;
+    let mut canvas = vec![0u8; canvas_bytes];
+    if left < screen_w && top < screen_h {
+        let copy_w = fw.min(screen_w - left) as usize;
+        let copy_h = fh.min(screen_h - top) as usize;
+        let (sw, fwu, lx, ty) = (screen_w as usize, fw as usize, left as usize, top as usize);
+        let row_bytes = copy_w.checked_mul(4)?;
+        for row in 0..copy_h {
+            let src_off = row * fwu * 4;
+            let dst_off = ((ty + row) * sw + lx) * 4;
+            canvas[dst_off..dst_off + row_bytes].copy_from_slice(&src[src_off..src_off + row_bytes]);
+        }
+    }
+    Some(canvas)
 }
 
 // ───────────────────────── Direct2D / DirectWrite 绘制 ─────────────────────────
@@ -375,7 +485,8 @@ fn draw_card_interior(rt: &ID2D1DCRenderTarget, dw: &IDWriteFactory, card: &Ghos
     unsafe { rt.FillRectangle(&rect(0.0, 0.0, CARD_SIZE, HEADER_H), &hdr_brush); }
 
     let type_st = LineStyle { family: "Segoe UI", size: 12.5, weight: DWRITE_FONT_WEIGHT_SEMI_BOLD, align: DWRITE_TEXT_ALIGNMENT_LEADING, color: hdr_fg };
-    draw_single_line(rt, dw, type_display_label(&card.kind, card.is_gif), &type_st, rect(12.0, 0.0, 74.0, HEADER_H))?;
+    let label = type_display_label(&card.kind, card.is_gif);
+    draw_single_line(rt, dw, &label, &type_st, rect(12.0, 0.0, 74.0, HEADER_H))?;
     if let Some(app) = card.source_app.as_deref() {
         let app_st = LineStyle { family: "Segoe UI", size: 11.0, weight: DWRITE_FONT_WEIGHT_NORMAL, align: DWRITE_TEXT_ALIGNMENT_TRAILING, color: hdr_sub };
         draw_single_line(rt, dw, app, &app_st, rect(78.0, 0.0, CARD_SIZE - 12.0, HEADER_H))?;
@@ -493,15 +604,19 @@ fn draw_single_line(rt: &ID2D1DCRenderTarget, dw: &IDWriteFactory, text: &str, s
 
 // ───────────────────────── 文本与几何纯计算工具 ─────────────────────────
 
-fn type_display_label(kind: &str, is_gif: bool) -> &'static str {
-    if is_gif { return "GIF"; }
-    match kind { "image" => "图片", "link" => "链接", "files" => "文件", "color" => "颜色", "otp" => "验证码", _ => "文本" }
+fn type_display_label(kind: &str, is_gif: bool) -> Cow<'static, str> {
+    if is_gif { return Cow::Borrowed("GIF"); }
+    let raw = match kind { "image" => "图片", "link" => "链接", "files" => "文件", "color" => "颜色", "otp" => "验证码", _ => "文本" };
+    crate::i18n::localize(raw)
 }
 
 fn format_body_text(card: &GhostCard) -> String {
     if card.kind == "files" && !card.files.is_empty() {
         let mut out = card.files.iter().take(6).map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p.as_str())).collect::<Vec<_>>().join("\n");
-        if card.files.len() > 6 { out.push_str(&format!("\n+{} 项", card.files.len() - 6)); }
+        if card.files.len() > 6 {
+            out.push('\n');
+            out.push_str(&crate::i18n::localize(&format!("+{} 项", card.files.len() - 6)));
+        }
         return out;
     }
     if (card.kind == "image" || card.is_gif) && card.preview.trim().is_empty() {
@@ -512,8 +627,8 @@ fn format_body_text(card: &GhostCard) -> String {
 
 fn footer_detail(card: &GhostCard) -> Option<String> {
     match card.kind.as_str() {
-        "files" if card.files.len() > 1 => Some(format!("{} 个文件", card.files.len())),
-        "text" => card.char_count.filter(|&n| n > 0).map(|n| format!("{n} 字符")),
+        "files" if card.files.len() > 1 => Some(crate::i18n::localize(&format!("{} 个文件", card.files.len())).into_owned()),
+        "text" => card.char_count.filter(|&n| n > 0).map(|n| crate::i18n::localize(&format!("{n} 字符")).into_owned()),
         _ => None,
     }
 }
@@ -558,8 +673,13 @@ mod tests {
     fn helpers_cover_edge_cases() {
         let root = Path::new("C:/data");
         assert_eq!(safe_join(root, "clipboard/2026/a.png"), Some(PathBuf::from("C:/data/clipboard/2026/a.png")));
-        assert_eq!(safe_join(root, "../../etc/passwd"), Some(PathBuf::from("C:/data/etc/passwd")));
+        assert_eq!(safe_join(root, "../../etc/passwd"), None);
+        assert_eq!(safe_join(root, "/etc/passwd"), None);
+        assert_eq!(safe_join(root, "C:/Windows/a.png"), None);
         assert_eq!(safe_join(root, ""), None);
+        let comp = composite_gif_frame((4, 4), (2, 1), (3, 2), &[10, 20, 30, 255].repeat(6)).expect("composite");
+        assert_eq!(&comp[(4 + 2) * 4..(4 + 2) * 4 + 4], &[10, 20, 30, 255]);
+        assert_eq!(&comp[0..4], &[0, 0, 0, 0]);
         let clamped = clamp_preview_text(&(1..=12).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
         assert!(clamped.lines().count() == MAX_PREVIEW_LINES && clamped.ends_with('…'));
         let wide = cover_src_rect(400.0, 200.0, 200.0, 200.0);
