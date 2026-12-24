@@ -20,7 +20,7 @@ import {
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { island } from '@/lib/ipc';
+import { island } from '@/lib/ipc/workspace';
 import { assetUrl } from '@/lib/platform';
 import type { AudioAppSession } from '@/lib/types';
 

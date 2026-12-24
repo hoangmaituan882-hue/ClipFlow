@@ -24,7 +24,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { island } from '@/lib/ipc';
+import { island } from '@/lib/ipc/workspace';
 import type { WeatherCity, WeatherPlace, WeatherSnapshot, WeatherUnit } from '@/lib/types';
 
 import { WeatherGlyph } from './WeatherGlyph';

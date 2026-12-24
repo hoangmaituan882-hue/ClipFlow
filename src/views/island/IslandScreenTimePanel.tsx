@@ -33,7 +33,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { screenRecord } from '@/lib/ipc';
+import { screenRecord } from '@/lib/ipc/screenRecord';
 import { assetUrl } from '@/lib/platform';
 import { useSettingsStore } from '@/lib/settings';
 import type {

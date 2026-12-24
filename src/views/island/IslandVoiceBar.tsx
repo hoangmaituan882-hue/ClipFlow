@@ -6,7 +6,7 @@ import { Check, Loader2, Mic, Pause, Play, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { notes } from '@/lib/ipc';
+import { notes } from '@/lib/ipc/workspace';
 import { formatAudioDuration, formatAudioMarkdownLine } from '@/views/notes/noteAudio';
 import { VoiceRecorderSession } from '@/views/notes/voiceRecorder';
 

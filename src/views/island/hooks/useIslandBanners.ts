@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useEvent } from '@/lib/events';
 import { clipboard } from '@/lib/ipc/clipboard';
 import { screenRecord } from '@/lib/ipc/screenRecord';
-import type { IslandScreenTimePayload } from '@/lib/types';
+import type { IslandScreenTimePayload, IslandVolumePayload } from '@/lib/types';
 
 import type { AskOverlayMode } from '../IslandAskPanel';
 import {
@@ -28,7 +28,6 @@ export interface UseIslandBannersOptions {
   dndMaxDeferMs: number;
   chimeEnabledRef: React.MutableRefObject<boolean>;
   modeRef: React.MutableRefObject<'collapsed' | 'peek' | 'expanded'>;
-  active: IslandPanelId;
   activeRef: React.MutableRefObject<IslandPanelId>;
   dropdown: ToolbarPanel | null;
   askModeRef: React.MutableRefObject<AskOverlayMode | null>;
@@ -53,7 +52,6 @@ export function useIslandBanners({
   dndMaxDeferMs,
   chimeEnabledRef,
   modeRef,
-  active,
   activeRef,
   dropdown,
   askModeRef,
@@ -119,22 +117,25 @@ export function useIslandBanners({
 
   useEffect(() => clearBannerTimer, [clearBannerTimer]);
 
-  useEvent('island-volume', (data) => {
-    if (!showHud || askModeRef.current || voiceOpenRef.current) return;
-    if (
-      Date.now() < suppressVolUntilRef.current ||
-      dropdown === 'system' ||
-      dropdown === 'controls' ||
-      (modeRef.current === 'expanded' && (active === 'system' || active === 'controls'))
-    ) {
-      return;
-    }
-    setBanner((prev) => {
-      const next: IslandBanner = { kind: 'volume', data, key: prev?.kind === 'volume' ? prev.key : Date.now() };
-      scheduleBannerDismiss(bannerDurationMs(next));
-      return next;
-    });
-  });
+  const handleVolumeBanner = useCallback(
+    (data: IslandVolumePayload) => {
+      if (!showHud || askModeRef.current || voiceOpenRef.current) return;
+      if (
+        Date.now() < suppressVolUntilRef.current ||
+        dropdown === 'system' ||
+        dropdown === 'controls' ||
+        (modeRef.current === 'expanded' && (activeRef.current === 'system' || activeRef.current === 'controls'))
+      ) {
+        return;
+      }
+      setBanner((prev) => {
+        const next: IslandBanner = { kind: 'volume', data, key: prev?.kind === 'volume' ? prev.key : Date.now() };
+        scheduleBannerDismiss(bannerDurationMs(next));
+        return next;
+      });
+    },
+    [showHud, askModeRef, voiceOpenRef, suppressVolUntilRef, dropdown, modeRef, activeRef, scheduleBannerDismiss],
+  );
 
   useEvent('island-device', (data) => {
     if (!showHud) return;
@@ -309,5 +310,6 @@ export function useIslandBanners({
     scheduleBannerDismiss,
     showBanner,
     deferBanner,
+    handleVolumeBanner,
   };
 }

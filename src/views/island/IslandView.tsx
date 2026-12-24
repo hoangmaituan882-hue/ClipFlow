@@ -532,6 +532,7 @@ export default function IslandView() {
     scheduleBannerDismiss,
     showBanner,
     deferBanner,
+    handleVolumeBanner,
   } = useIslandBanners({
     showHud,
     showCopy,
@@ -540,7 +541,6 @@ export default function IslandView() {
     dndMaxDeferMs,
     chimeEnabledRef,
     modeRef,
-    active,
     activeRef,
     dropdown,
     askModeRef,
@@ -616,6 +616,7 @@ export default function IslandView() {
     isTickerMode,
     tickerItems,
     suppressVolUntilRef,
+    onVolumeEvent: handleVolumeBanner,
   });
 
   const openAsk = useCallback(
@@ -742,6 +743,12 @@ export default function IslandView() {
   const mediaPlaying = showMedia && Boolean(media?.active && media.playing);
   // 暂停的浏览器视频/音乐不常驻显示播放器状态；若用户正停留在展开的媒体面板内手动暂停，保留当前页以便随时续播，收起或切页后自动隐藏
   const mediaActive = mediaPlaying || (mode === 'expanded' && active === 'media' && showMedia && Boolean(media?.active));
+  // 有媒体播放时后台预热展开态媒体卡片，保持无媒体冷启动轻盈的同时避免首次展开与封面英雄层形变脱节
+  useEffect(() => {
+    if (mediaActive) {
+      void import('./IslandMediaPanel');
+    }
+  }, [mediaActive]);
   const panels = useMemo<IslandPanelId[]>(
     () => (mediaActive ? ['media', ...baseWidgets] : [...baseWidgets]),
     [mediaActive, baseWidgets],

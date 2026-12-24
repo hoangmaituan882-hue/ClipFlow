@@ -710,6 +710,3 @@ export const PeekCard = memo(function PeekCard({
     </div>
   );
 });
-
-/** 兼容保留，内部透传给新的 PeekCard 或精简行 */
-export const PeekLine = PeekCard;

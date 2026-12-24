@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { useEvent } from '@/lib/events';
 import { island } from '@/lib/ipc/workspace';
-import type { IslandControlsSnapshot, IslandSystemSnapshot, IslandTickerSlotId } from '@/lib/types';
+import type { IslandControlsSnapshot, IslandSystemSnapshot, IslandTickerSlotId, IslandVolumePayload } from '@/lib/types';
 
 import { appendCpuSample, type CpuSample } from '../systemMonitor';
 
@@ -13,6 +13,7 @@ export interface UseIslandSystemTelemetryOptions {
   isTickerMode: boolean;
   tickerItems: IslandTickerSlotId[];
   suppressVolUntilRef: React.MutableRefObject<number>;
+  onVolumeEvent?: (data: IslandVolumePayload) => void;
 }
 
 export function useIslandSystemTelemetry({
@@ -20,6 +21,7 @@ export function useIslandSystemTelemetry({
   isTickerMode,
   tickerItems,
   suppressVolUntilRef,
+  onVolumeEvent,
 }: UseIslandSystemTelemetryOptions) {
   const [sysSnap, setSysSnap] = useState<IslandSystemSnapshot | null>(null);
   const [cpuHistory, setCpuHistory] = useState<CpuSample[] | null>(null);
@@ -39,6 +41,7 @@ export function useIslandSystemTelemetry({
 
   useEvent('island-volume', (data) => {
     setSysSnap((s) => (s ? { ...s, volume: data.level, muted: data.muted } : s));
+    onVolumeEvent?.(data);
   });
 
   // 循环模式勾选 system 槽时仅低频 10s 拉取快照

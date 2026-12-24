@@ -20,7 +20,10 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { ai, capture, notes, screenRecord, translate } from '@/lib/ipc';
+import { capture } from '@/lib/ipc/capture';
+import { ai, translate } from '@/lib/ipc/ocrTranslateAi';
+import { screenRecord } from '@/lib/ipc/screenRecord';
+import { notes } from '@/lib/ipc/workspace';
 import { srThumbUrl } from '@/lib/platform';
 import { useSettings } from '@/lib/settings';
 import type { AskMemoryReply, ChatEvent, ChatImage, RecallStreamEvent, SrFrameItem } from '@/lib/types';

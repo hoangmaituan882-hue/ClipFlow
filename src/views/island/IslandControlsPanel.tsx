@@ -47,7 +47,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { island } from '@/lib/ipc';
+import { island } from '@/lib/ipc/workspace';
 import type {
   BtDevice,
   IslandControlsSnapshot,

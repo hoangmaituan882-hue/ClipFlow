@@ -10,7 +10,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type React
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
-import { island } from '@/lib/ipc';
+import { island } from '@/lib/ipc/workspace';
 import { assetUrl } from '@/lib/platform';
 import type { IslandScreenTimePayload, IslandSystemSnapshot, ToolbarApp, WeatherSnapshot, WeatherUnit } from '@/lib/types';
 import { dayKeyOf, formatDuration } from '@/views/screen-time/format';
