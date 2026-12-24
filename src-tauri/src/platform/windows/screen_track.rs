@@ -264,8 +264,9 @@ pub fn list_active_audio_apps() -> Vec<ActiveAudioApp> {
             }
         })();
 
-        if result.is_err() {
-            // 音频设备拔出或 AudioSrv 重启时失效枚举器缓存，下次查询自动重建
+        if result.is_err() || !com.should_uninit {
+            // 音频设备拔出、AudioSrv 重启，或调用线程处于非本模块持有的 STA/外部 COM 公寓时，
+            // 失效枚举器缓存避免公寓卸载后持有悬空代理
             com.invalidate();
         }
     });

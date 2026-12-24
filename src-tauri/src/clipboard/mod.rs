@@ -448,12 +448,17 @@ pub(crate) fn store_remote(
                 ..Default::default()
             }
         };
+        let is_otp = item.kind == "otp";
         let dup = match existing {
             Some(id) => Some(id),
             None => st.db.with(|c| repo::find_duplicate(c, &item.hash))?,
         };
         if let Some(id) = dup {
-            return Ok((bubble(id)?, Some(payload)));
+            let id = bubble(id)?;
+            if is_otp {
+                crate::otp::notify_inserted();
+            }
+            return Ok((id, Some(payload)));
         }
         (item, payload)
     };
@@ -462,6 +467,9 @@ pub(crate) fn store_remote(
     item.device_id = Some(record.origin.clone());
     item.device_kind = record.device.clone();
     let id = st.db.with(|c| repo::insert(c, &item))?;
+    if item.kind == "otp" {
+        crate::otp::notify_inserted();
+    }
     let _ = app.emit(events::CLIPBOARD_CHANGED, ClipChanged { id, is_new: true });
     Ok((id, Some(payload)))
 }
@@ -533,6 +541,7 @@ pub(crate) fn store_otp(
     let mut item = otp_clip(code, Some(origin));
     if let Some(id) = st.db.with(|c| repo::find_duplicate(c, &item.hash))? {
         st.db.with(|c| repo::touch(c, id))?;
+        crate::otp::notify_inserted();
         let _ = app.emit(events::CLIPBOARD_CHANGED, ClipChanged { id, is_new: false });
         return Ok(id);
     }
@@ -541,6 +550,7 @@ pub(crate) fn store_otp(
     item.source_app_path = app_path.map(|p| p.to_string_lossy().into_owned());
     item.source_icon = app_path.and_then(|p| app_icon(app, p));
     let id = st.db.with(|c| repo::insert(c, &item))?;
+    crate::otp::notify_inserted();
     let _ = app.emit(events::CLIPBOARD_CHANGED, ClipChanged { id, is_new: true });
     Ok(id)
 }

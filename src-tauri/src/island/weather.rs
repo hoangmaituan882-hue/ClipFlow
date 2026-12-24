@@ -361,14 +361,12 @@ pub fn start(app: &AppHandle) {
                     && s.island.widgets.iter().any(|w| w == "weather");
                 (feat, s.general.offline_mode)
             };
-            if !feature_enabled {
+            if !feature_enabled || offline_mode {
                 WEATHER_WAKE.notified().await;
                 continue;
             }
-            if !offline_mode {
-                if let Ok(snap) = get_weather(&handle, false).await {
-                    let _ = handle.emit_to(super::WINDOW, events::ISLAND_WEATHER, &snap);
-                }
+            if let Ok(snap) = get_weather(&handle, false).await {
+                let _ = handle.emit_to(super::WINDOW, events::ISLAND_WEATHER, &snap);
             }
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(15 * 60)) => {}

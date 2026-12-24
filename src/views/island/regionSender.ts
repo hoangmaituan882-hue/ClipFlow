@@ -141,17 +141,19 @@ export function createRegionSender(
   let canvasWidth = 0;
   let toolbarKey = '';
   let timer: number | null = null;
-  const update = (wanted: RegionRect[], toolbar: RegionRect[], width: number) => {
+  const update = (wanted: RegionRect[], toolbar: RegionRect[], width: number, immediate = false) => {
     if (canvasWidth !== width) {
       state = { key: '', current: [], held: [] };
       canvasWidth = width;
+    } else if (immediate) {
+      state = { key: state.key, current: [], held: [] };
     }
     latest = wanted;
     latestToolbar = toolbar;
     const clip = (boxes: RegionRect[]) => boxes
       .map((r) => clipToWindow(r, width, window.innerHeight))
       .filter((r): r is RegionRect => r !== null);
-    const next = nextRegion(state, clip(wanted), performance.now(), holdMs);
+    const next = nextRegion(state, clip(wanted), performance.now(), immediate ? 0 : holdMs);
     state = next.state;
     const sides = clip(toolbar);
     const key = regionKey(sides);

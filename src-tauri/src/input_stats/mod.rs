@@ -228,6 +228,8 @@ struct Service {
     excluded_apps: Mutex<HashSet<String>>,
     agg: Mutex<Aggregator>,
     wake_cv: Condvar,
+    /// 串行化 Raw Input 采集守卫的启停切换（绝不被 `handle_event` 获取），防止并发重配导致双采集线程共存或误伤进程级 `RIDEV_REMOVE`
+    guard_op: Mutex<()>,
     _guard: Mutex<Option<InputTelemetryGuard>>,
 }
 
@@ -235,6 +237,35 @@ static SERVICE: OnceLock<Arc<Service>> = OnceLock::new();
 
 fn service() -> Option<&'static Arc<Service>> {
     SERVICE.get()
+}
+
+fn sync_telemetry_guard(svc: &Arc<Service>, log_if_unsupported: bool) {
+    let _op = svc.guard_op.lock();
+    let want = svc.enabled.load(Ordering::Acquire) && !svc.stopped.load(Ordering::Acquire);
+    if !want {
+        // 在不持 agg 锁的情况下 drop 守卫，避免与采集线程回调争夺 agg 锁
+        let old_guard = svc._guard.lock().take();
+        drop(old_guard);
+        return;
+    }
+    if svc._guard.lock().is_some() {
+        return;
+    }
+    let svc_cb = Arc::clone(svc);
+    let new_guard = platform::start_input_telemetry(
+        Arc::clone(&svc.enabled),
+        Arc::new(move |ev| {
+            handle_event(&svc_cb, ev);
+        }),
+    );
+    if new_guard.is_none() && log_if_unsupported {
+        tracing::info!("当前平台未启用原生 Raw Input 键鼠采集（仅保留历史报告浏览）");
+    }
+    if svc.enabled.load(Ordering::Acquire) && !svc.stopped.load(Ordering::Acquire) {
+        *svc._guard.lock() = new_guard;
+    } else {
+        drop(new_guard);
+    }
 }
 
 /// 启动后台输入统计服务（在 `lib.rs::on_ready` 中调用一次）。
@@ -253,13 +284,14 @@ pub fn start(app: &AppHandle) {
 
     let enabled_flag = Arc::new(AtomicBool::new(cfg.enabled));
     let svc = Arc::new(Service {
-        enabled: enabled_flag.clone(),
+        enabled: enabled_flag,
         stopped: AtomicBool::new(false),
         ignore_auto_repeat: AtomicBool::new(cfg.ignore_auto_repeat),
         mouse_dpi: AtomicU32::new(cfg.mouse_dpi.clamp(200, 12_000)),
         excluded_apps: Mutex::new(excluded),
         agg: Mutex::new(initial_agg),
         wake_cv: Condvar::new(),
+        guard_op: Mutex::new(()),
         _guard: Mutex::new(None),
     });
 
@@ -267,19 +299,7 @@ pub fn start(app: &AppHandle) {
         return;
     }
 
-    if cfg.enabled {
-        let svc_cb = svc.clone();
-        let guard = platform::start_input_telemetry(
-            enabled_flag,
-            Arc::new(move |ev| {
-                handle_event(&svc_cb, ev);
-            }),
-        );
-        if guard.is_none() {
-            tracing::info!("当前平台未启用原生 Raw Input 键鼠采集（仅保留历史报告浏览）");
-        }
-        *svc._guard.lock() = guard;
-    }
+    sync_telemetry_guard(&svc, true);
 
     // 后台事件驱动刷盘（12s 批量写盘 + 2s 活跃心跳）；禁用或无脏数据时在 Condvar 上零唤醒挂起
     let app_bg = app.clone();
@@ -333,6 +353,10 @@ pub fn start(app: &AppHandle) {
                         break;
                     }
                     emit_tick_if_dirty(&app_bg, &svc_bg, false);
+                } else {
+                    let mut agg = svc_bg.agg.lock();
+                    agg.dirty_tick = false;
+                    agg.recent_keys.clear();
                 }
 
                 let should_flush = !svc_bg.enabled.load(Ordering::Acquire)
@@ -375,26 +399,7 @@ pub fn reconfigure(app: &AppHandle) {
         }
         svc.wake_cv.notify_all();
     }
-    if !cfg.enabled {
-        // 在无锁状态下 drop 守卫，避免与采集线程回调争夺 agg 锁
-        let old_guard = svc._guard.lock().take();
-        drop(old_guard);
-    } else if svc._guard.lock().is_none() {
-        let svc_cb = Arc::clone(svc);
-        let new_guard = platform::start_input_telemetry(
-            Arc::clone(&svc.enabled),
-            Arc::new(move |ev| {
-                handle_event(&svc_cb, ev);
-            }),
-        );
-        let mut slot = svc._guard.lock();
-        if slot.is_none() && svc.enabled.load(Ordering::Acquire) {
-            *slot = new_guard;
-        } else {
-            drop(slot);
-            drop(new_guard);
-        }
-    }
+    sync_telemetry_guard(svc, false);
     if cfg.retention_days > 0 {
         let app_bg = app.clone();
         std::thread::spawn(move || {
@@ -481,8 +486,7 @@ pub fn shutdown(app: &AppHandle) {
     if let Some(svc) = service() {
         svc.enabled.store(false, Ordering::Release);
         svc.stopped.store(true, Ordering::Release);
-        let old_guard = svc._guard.lock().take();
-        drop(old_guard);
+        sync_telemetry_guard(svc, false);
         {
             let _agg = svc.agg.lock();
             svc.wake_cv.notify_all();

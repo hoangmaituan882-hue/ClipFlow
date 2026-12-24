@@ -171,7 +171,7 @@ pub fn restore(app: &AppHandle) {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     });
     for id in ids.unwrap_or_default() {
-        if let Err(error) = super::open_editor(app, &id, None) {
+        if let Err(error) = super::open_editor_for_restore(app, &id) {
             tracing::warn!("Could not restore desktop note: {error}");
         }
     }
@@ -183,7 +183,7 @@ fn restore_missing(app: &AppHandle) {
     let ids = state(app).db.with(|db| {
         let mut stmt = db.prepare(
             "SELECT note_id FROM note_desktop_placements JOIN notes ON notes.id=note_id
-             WHERE resident=1 AND restore_on_startup=1 AND display_mode='card' AND status='active'
+             WHERE resident=1 AND display_mode='card' AND status='active'
              AND stack_id IS NULL ORDER BY note_desktop_placements.updated_at",
         )?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
@@ -198,7 +198,7 @@ fn restore_missing(app: &AppHandle) {
     };
     for id in ids.unwrap_or_default() {
         if !bound_ids.contains(&id) && app.get_webview_window(&super::editor_label(&id)).is_none() {
-            if let Err(error) = super::open_editor(app, &id, None) {
+            if let Err(error) = super::open_editor_for_restore(app, &id) {
                 tracing::warn!("Could not restore desktop note: {error}");
             }
         }
@@ -215,7 +215,7 @@ fn restore_missing(app: &AppHandle) {
 }
 
 /// 一键切换全部常驻桌面纸卡与桌面卡组的显示/隐藏，保留原始坐标与置顶态，不清除 `resident` 记录。
-/// 隐藏超过 20 秒后由 `lifecycle` 自动销毁 WebView 进程释放内存，再次切换可见时自动按 `restore()` 重建。
+/// 隐藏超过 20 秒后由 `lifecycle` 自动销毁 WebView 进程释放内存，再次切换可见时自动按 `restore_missing()` 重建。
 pub fn toggle_all_visible(app: &AppHandle) {
     let mut resident_windows: Vec<String> = {
         let map = editor_bindings().lock();
@@ -258,7 +258,7 @@ pub fn toggle_all_visible(app: &AppHandle) {
         });
         restore_missing(app);
     } else {
-        restore(app);
+        restore_missing(app);
     }
 }
 

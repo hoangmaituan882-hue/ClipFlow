@@ -377,7 +377,7 @@ pub fn set_capture_paused(app: &AppHandle, paused: bool) -> AppResult<bool> {
                 s.screen_record.enabled = true;
                 s.screen_record.capture_enabled = true;
             })?;
-            r.enabled.store(saved.screen_record.enabled, Ordering::Relaxed);
+            r.enabled.store(saved.screen_record.enabled, Ordering::Release);
             r.capture_enabled
                 .store(saved.screen_record.capture_enabled, Ordering::Relaxed);
             r.last_cfg_capture_enabled

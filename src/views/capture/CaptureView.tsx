@@ -2216,7 +2216,10 @@ export default function CaptureView() {
         activeElsewhere = p.monitorId;
         const phase = get().phase;
         if (p.monitorId !== null && (phase === 'detect' || phase === 'pressing')) set({ phase: 'passive', hover: null });
-        if (p.monitorId === null && phase === 'passive') set({ phase: 'detect' });
+        if (p.monitorId === null && phase === 'passive') {
+          const c = lastCursor ?? get().cursor;
+          set({ phase: 'detect', cursor: c, hover: c ? hoverAt(c) : null });
+        }
       }),
       on('longshot-state', (p) => {
         if (!p.active) return;

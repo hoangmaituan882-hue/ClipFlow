@@ -128,7 +128,7 @@
 
 .mrs-reel-track {
   position: relative;
-  will-change: transform, filter;
+  will-change: transform, opacity;
 }
 
 /* 放在落位网格正上方的真实跨历史连续卷动胶片带，绝对定位绝不占布局高度 */

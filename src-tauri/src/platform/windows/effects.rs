@@ -80,9 +80,8 @@ const EFFECTS_CLEANUP_ID: usize = 0x4546_434C;
 /// 必须在窗口所属 UI 线程调用（`WM_NCDESTROY` 与 `WindowEvent::Destroyed` 均满足）。
 fn cleanup_hwnd(h: HWND) {
     let key = h.0 as isize;
-    BACKDROPS.with(|b| {
-        b.borrow_mut().remove(&key);
-    });
+    // 先把移除的 Backdrop 带出 RefMut 作用域再析构，防止 WinRT COM Release 重入时触发 RefCell 借用冲突
+    let _removed = BACKDROPS.with(|b| b.borrow_mut().remove(&key));
     PADS.with(|p| {
         p.borrow_mut().remove(&key);
     });

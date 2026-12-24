@@ -92,22 +92,40 @@ const emptyApps: ToolbarApp[] = [];
 const calendarDateFmtCache = new Map<string, Intl.DateTimeFormat>();
 const controlsDateFmtCache = new Map<string, Intl.DateTimeFormat>();
 
-function formatCalendarDate(now: number, lang: string): string {
-  let fmt = calendarDateFmtCache.get(lang);
+function getDateFormatter(
+  cache: Map<string, Intl.DateTimeFormat>,
+  now: number,
+  lang: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  const locale = lang || undefined;
+  const key = `${locale ?? 'default'}|${new Date(now).getTimezoneOffset()}`;
+  let fmt = cache.get(key);
   if (!fmt) {
-    fmt = new Intl.DateTimeFormat(lang, { month: 'long', day: 'numeric', weekday: 'short' });
-    calendarDateFmtCache.set(lang, fmt);
+    try {
+      fmt = new Intl.DateTimeFormat(locale, options);
+    } catch {
+      fmt = new Intl.DateTimeFormat(undefined, options);
+    }
+    cache.set(key, fmt);
   }
-  return fmt.format(now);
+  return fmt;
+}
+
+function formatCalendarDate(now: number, lang: string): string {
+  return getDateFormatter(calendarDateFmtCache, now, lang, {
+    month: 'long',
+    day: 'numeric',
+    weekday: 'short',
+  }).format(now);
 }
 
 function formatControlsDate(now: number, lang: string): string {
-  let fmt = controlsDateFmtCache.get(lang);
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat(lang, { month: 'short', day: 'numeric', weekday: 'short' });
-    controlsDateFmtCache.set(lang, fmt);
-  }
-  return fmt.format(now);
+  return getDateFormatter(controlsDateFmtCache, now, lang, {
+    month: 'short',
+    day: 'numeric',
+    weekday: 'short',
+  }).format(now);
 }
 
 function itemKey(entry: ToolbarItem) {

@@ -81,10 +81,10 @@ export default function ColorPinView() {
             <span className="cpin__label">{t('pin.color.title')}</span>
             <span className="cpin__swatch" style={{ background: css }} />
             <span className="cpin__spacer" />
-            <button type="button" className="cpin__icon" aria-label={t('pin.color.collapse')} title={t('pin.color.collapse')} onClick={() => toggle(false)}>
+            <button type="button" className="cpin__icon" aria-label={t('pin.color.collapse')} onClick={() => toggle(false)}>
               <ChevronUp size={13} strokeWidth={1.75} />
             </button>
-            <button type="button" className="cpin__icon" aria-label={t('common.close')} title={t('common.close')} onClick={close}>
+            <button type="button" className="cpin__icon" aria-label={t('common.close')} onClick={close}>
               <X size={13} strokeWidth={1.75} />
             </button>
           </div>
@@ -92,7 +92,7 @@ export default function ColorPinView() {
             <div key={v.key} className="cpin__row">
               <span className="cpin__key">{v.key}:</span>
               <span className="cpin__value cn-numeric">{v.text}</span>
-              <button type="button" className="cpin__icon" aria-label={t('pin.color.copy')} title={t('pin.color.copy')} onClick={() => copy(v.text)}>
+              <button type="button" className="cpin__icon" aria-label={t('pin.color.copy')} onClick={() => copy(v.text)}>
                 {copyIcon(v.text)}
               </button>
             </div>
@@ -100,12 +100,12 @@ export default function ColorPinView() {
         </div>
       ) : (
         <div key="closed" className="cpin__card cn-glass">
-          <button type="button" className="cpin__swatch cpin__swatch--btn" style={{ background: css }} aria-label={t('pin.color.expand')} title={t('pin.color.expand')} onClick={() => toggle(true)} />
+          <button type="button" className="cpin__swatch cpin__swatch--btn" style={{ background: css }} aria-label={t('pin.color.expand')} onClick={() => toggle(true)} />
           <span className="cpin__value cn-numeric">{hex}</span>
-          <button type="button" className="cpin__icon" aria-label={t('pin.color.copy')} title={t('pin.color.copy')} onClick={() => copy(hex)}>
+          <button type="button" className="cpin__icon" aria-label={t('pin.color.copy')} onClick={() => copy(hex)}>
             {copyIcon(hex)}
           </button>
-          <button type="button" className="cpin__icon cpin__close" aria-label={t('common.close')} title={t('common.close')} onClick={close}>
+          <button type="button" className="cpin__icon cpin__close" aria-label={t('common.close')} onClick={close}>
             <X size={12} strokeWidth={1.75} />
           </button>
         </div>

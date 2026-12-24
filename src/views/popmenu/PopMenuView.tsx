@@ -274,7 +274,6 @@ export default function PopMenuView() {
                   key={b.id}
                   type="button"
                   className={clsx('pm-icon', b.text && 'pm-icon--text', b.on && 'is-on')}
-                  title={b.label}
                   aria-label={b.label}
                   aria-pressed={b.on}
                   onClick={() => void popmenu.pick(b.id, seqRef.current || undefined)}

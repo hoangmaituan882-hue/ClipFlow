@@ -17,9 +17,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PeekMessageW,
     PostThreadMessageW, TranslateMessage, EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, MSG,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT,
+    PM_NOREMOVE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WM_USER,
 };
 
 use super::util::handle_of;
@@ -78,9 +78,7 @@ unsafe fn rehook_name_for_hwnd(hwnd: HWND) {
     if pid == cur.pid && (pid == 0 || !cur.hook.is_invalid()) {
         return;
     }
-    if !cur.hook.is_invalid() {
-        let _ = UnhookWinEvent(cur.hook);
-    }
+    unhook_name_current();
     let new_hook = if pid != 0 {
         SetWinEventHook(
             EVENT_OBJECT_NAMECHANGE,
@@ -94,12 +92,15 @@ unsafe fn rehook_name_for_hwnd(hwnd: HWND) {
     } else {
         HWINEVENTHOOK(std::ptr::null_mut())
     };
-    NAME_HOOK.with(|cell| {
-        cell.set(NameHookState {
+    let displaced = NAME_HOOK.with(|cell| {
+        cell.replace(NameHookState {
             pid: if new_hook.is_invalid() { 0 } else { pid },
             hook: new_hook,
-        });
+        })
     });
+    if !displaced.hook.is_invalid() && displaced.hook != new_hook {
+        let _ = UnhookWinEvent(displaced.hook);
+    }
 }
 
 #[derive(Clone)]
@@ -290,9 +291,11 @@ fn register_subscriber(
         .spawn(move || {
             // SAFETY: 本线程专用 Win32 消息循环，WINEVENT_OUTOFCONTEXT 不注入任何 DLL。
             unsafe {
+                let mut msg = MSG::default();
+                // 在发布 tid_bg 与 ready_tx 前强制创建本线程 Win32 消息队列，防止外部 PostThreadMessageW 丢失
+                let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
                 let tid = GetCurrentThreadId();
                 tid_bg.store(tid, Ordering::Release);
-                let mut msg = MSG::default();
                 let hook_fg = SetWinEventHook(
                     EVENT_SYSTEM_FOREGROUND,
                     EVENT_SYSTEM_FOREGROUND,
@@ -310,7 +313,7 @@ fn register_subscriber(
                 if !ok {
                     return;
                 }
-                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                     if msg.hwnd.is_invalid() && msg.message == WM_APP_REFRESH_NAME_HOOK {
                         rehook_name_for_hwnd(GetForegroundWindow());
                         continue;

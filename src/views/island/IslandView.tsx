@@ -1759,12 +1759,15 @@ export default function IslandView() {
     () => createRegionSender((rects, sides, width) => void island.setRegion(rects, sides, width).catch(() => undefined), 700),
     [],
   );
+  const prevResizingRef = useRef(false);
   const isLargeSurface = showingAsk || showingVoice || mode === 'expanded';
   const isMidSurface = !isLargeSurface && (showingBanner || mode === 'peek');
-  // 拖拽缩放期间一次性上报覆盖最大可拖拽边界的宽松裁剪框，暂停逐帧 SetWindowRgn IPC；松手后再提交精确最终区域
+  // 拖拽缩放期间一次性上报覆盖最大可拖拽边界的宽松裁剪框，暂停逐帧 SetWindowRgn IPC；松手后立即回缩到精确区域
   const regionW = resizing ? Math.max(maxCanvasW, shape.w) : shape.w;
   const regionH = resizing ? Math.max(440, shape.h) : shape.h;
   useEffect(() => {
+    const immediate = prevResizingRef.current && !resizing;
+    prevResizingRef.current = resizing;
     const padX = resizing ? 34 : isLargeSurface ? 30 : isMidSurface ? 22 : REGION_PAD_X;
     const padB = resizing ? 44 : isLargeSurface ? 40 : isMidSurface ? 28 : REGION_PAD_BOTTOM;
     const rects = [
@@ -1781,7 +1784,7 @@ export default function IslandView() {
         12,
       ),
     ];
-    sendRegion(rects, toolbar ? toolbarRegions : [], winW);
+    sendRegion(rects, toolbar ? toolbarRegions : [], winW, immediate);
   }, [
     sendRegion,
     toolbar,

@@ -145,6 +145,8 @@ export function PulseTimelinePage() {
   // 实时模式复用稳定缓存键（按跨日范围 + 采样点数分桶），避免每 10s 产生孤立 960 点缓存条目
   const startDayKey = dayKeyFromMs(Math.min(domainStartMs, viewStartMs));
   const endDayKey = dayKeyFromMs(Math.max(domainEndMs, viewEndMs));
+  const rangeDayKeysRef = useRef({ startDayKey, endDayKey });
+  rangeDayKeysRef.current = { startDayKey, endDayKey };
   const rangeQueryKey = liveFollow
     ? (['sr-pulse-range', 'live', startDayKey, endDayKey, maxPoints] as const)
     : (['sr-pulse-range', queryStart, queryEnd, maxPoints] as const);
@@ -178,6 +180,11 @@ export function PulseTimelinePage() {
       const nextStart = nextEnd - spanMs;
       const nextDomEnd = nextEnd > curDomEnd ? nextEnd + 60_000 : curDomEnd;
       const nextDomStart = nextStart < curDomStart ? nextStart : curDomStart;
+      const nextStartDayKey = dayKeyFromMs(Math.min(nextDomStart, nextStart));
+      const nextEndDayKey = dayKeyFromMs(Math.max(nextDomEnd, nextEnd));
+      const dayKeysChanged =
+        nextStartDayKey !== rangeDayKeysRef.current.startDayKey ||
+        nextEndDayKey !== rangeDayKeysRef.current.endDayKey;
       setViewStartMs(nextStart);
       setViewEndMs(nextEnd);
       if (nextDomEnd !== curDomEnd) setDomainEndMs(nextDomEnd);
@@ -187,7 +194,7 @@ export function PulseTimelinePage() {
         queryEnd: Math.ceil(Math.max(nextDomEnd, nextEnd) / 60_000) * 60_000,
         maxPoints: queryBoundsRef.current.maxPoints,
       };
-      if (!rangeFetchingRef.current) {
+      if (!dayKeysChanged && !rangeFetchingRef.current) {
         void rangeRefetchRef.current();
       }
     }, 4_000);

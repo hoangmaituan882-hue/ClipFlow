@@ -1274,6 +1274,20 @@ pub fn open_editor(
     note_id: &str,
     origin: Option<LaunchOrigin>,
 ) -> AppResult<()> {
+    open_editor_inner(app, note_id, origin, true)
+}
+
+/// 恢复桌面常驻纸卡时使用：保留用户当前已打开的临时未固定编辑窗，不触发收回。
+pub(super) fn open_editor_for_restore(app: &AppHandle, note_id: &str) -> AppResult<()> {
+    open_editor_inner(app, note_id, None, false)
+}
+
+fn open_editor_inner(
+    app: &AppHandle,
+    note_id: &str,
+    origin: Option<LaunchOrigin>,
+    close_others: bool,
+) -> AppResult<()> {
     let note = state(app).db.with(|c| store::get(c, note_id))?;
     record_last_worked_note(&note.id);
     let existing_label = find_live_editor_label_for_note(app, &note.id);
@@ -1313,7 +1327,9 @@ pub fn open_editor(
     }
 
     let _ = app.run_on_main_thread(move || {
-        close_other_unpinned_editors(&ui, &label);
+        if close_others {
+            close_other_unpinned_editors(&ui, &label);
+        }
         if let Some(existing) = ui.get_webview_window(&label) {
             let was_closing = clear_editor_closing(&label);
             bind_editor_window(&label, &nid);

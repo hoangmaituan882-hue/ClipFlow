@@ -87,11 +87,32 @@ pub fn start(app: &AppHandle, items: Value, grab: (f64, f64), origin: String) ->
         let _ = w.set_position(origin_for(c, grab));
     }
     // 鼠标按在卡片上的位置一起给页面：缩小（经过输入框时）以那个点为中心，卡片缩向鼠标
-    let _ = app.emit_to(LABEL, crate::events::CLIP_GHOST, serde_json::json!({ "items": items, "grab": [grab.0, grab.1] }));
-    // 藏着时排除在抓屏之外，拖动时放开：远程控制看到的是抓屏画面，排除着的话对面看不到影子卡片
-    // （和剪贴板面板一样，见 `panel.rs`）
-    platform::set_exclude_from_capture(&w, false);
-    platform::show_without_activate(&w)?;
+    let payload = serde_json::json!({ "items": items, "grab": [grab.0, grab.1] });
+    if crate::lifecycle::is_ready(LABEL) {
+        let _ = app.emit_to(LABEL, crate::events::CLIP_GHOST, payload);
+        // 藏着时排除在抓屏之外，拖动时放开：远程控制看到的是抓屏画面，排除着的话对面看不到影子卡片
+        // （和剪贴板面板一样，见 `panel.rs`）
+        platform::set_exclude_from_capture(&w, false);
+        platform::show_without_activate(&w)?;
+    } else {
+        // 首次拖动时 `clip-ghost` 刚按需建窗、前端监听尚未挂载：等页面报到后若本次拖动仍在进行，立即补发数据并显示
+        crate::lifecycle::when_ready(
+            app,
+            LABEL,
+            |_| {},
+            move |app, win| {
+                if !is_active() || GEN.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                if let Some(c) = platform::cursor_position() {
+                    let _ = win.set_position(origin_for(c, grab));
+                }
+                let _ = app.emit_to(LABEL, crate::events::CLIP_GHOST, payload);
+                platform::set_exclude_from_capture(&win, false);
+                let _ = platform::show_without_activate(&win);
+            },
+        );
+    }
     let follow_app = app.clone();
     // 开始拖的那个窗口占的地方（物理像素）。拖动期间它不动
     let origin_rect = app.get_webview_window(&origin).and_then(|o| {
@@ -140,6 +161,9 @@ pub fn start(app: &AppHandle, items: Value, grab: (f64, f64), origin: String) ->
         let mut last: Option<((i32, i32), std::time::Instant)> = None;
         while GEN.load(Ordering::SeqCst) == gen {
             std::thread::sleep(Duration::from_millis(90));
+            if !crate::lifecycle::is_ready(LABEL) {
+                continue;
+            }
             let Some(c) = platform::cursor_position() else { continue };
             // 鼠标停着不动也隔一会儿再问一次：浏览器类程序头一次被问时无障碍树还没建好，
             // 只问一次就一直当成"不是输入框"

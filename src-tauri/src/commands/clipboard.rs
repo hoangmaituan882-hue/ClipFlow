@@ -332,14 +332,18 @@ pub async fn clipboard_pin_image(app: AppHandle, id: i64) -> AppResult<()> {
 pub async fn clipboard_set_pinned(app: AppHandle, id: i64, value: bool) -> AppResult<()> {
     state(&app)
         .db
-        .with(|c| repo::set_flag(c, id, "pinned", value))
+        .with(|c| repo::set_flag(c, id, "pinned", value))?;
+    crate::otp::notify_inserted();
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn clipboard_set_favorite(app: AppHandle, id: i64, value: bool) -> AppResult<()> {
     state(&app)
         .db
-        .with(|c| repo::set_flag(c, id, "favorite", value))
+        .with(|c| repo::set_flag(c, id, "favorite", value))?;
+    crate::otp::notify_inserted();
+    Ok(())
 }
 
 #[tauri::command]

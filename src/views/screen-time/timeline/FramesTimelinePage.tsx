@@ -360,7 +360,6 @@ export function FramesTimelinePage({
   } = useInfiniteQuery({
     queryKey: ['sr-day-frames', st.dayKey, selectedAppId, filter, newestFirst],
     initialPageParam: 0,
-    maxPages: 4,
     queryFn: ({ pageParam }) =>
       screenRecord.dayFrames({
         dayKey: st.dayKey,
@@ -377,9 +376,8 @@ export function FramesTimelinePage({
     placeholderData: keepPreviousData,
     refetchInterval: (query) => {
       if (st.dayKey !== todayDayKey()) return false;
-      if (typeof document !== 'undefined' && document.hidden) return false;
-      const data = query.state.data;
-      if (data && (data.pages.length > 1 || data.pageParams[0] !== 0)) return false;
+      const pages = query.state.data?.pages;
+      if (pages && pages.length > 1) return false;
       return 12_000;
     },
     refetchIntervalInBackground: false,

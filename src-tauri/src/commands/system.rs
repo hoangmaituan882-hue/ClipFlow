@@ -109,6 +109,12 @@ pub async fn settings_set(
     if before.screen_record != next.screen_record {
         crate::screen_record::reconfigure(&app);
     }
+    if before.clipboard.otp_expire_secs != next.clipboard.otp_expire_secs {
+        crate::otp::notify_inserted();
+    }
+    if before.general.offline_mode != next.general.offline_mode {
+        crate::island::weather::notify_reconfigured();
+    }
     if before.clipboard.mail_codes != next.clipboard.mail_codes
         || before.general.offline_mode != next.general.offline_mode
     {

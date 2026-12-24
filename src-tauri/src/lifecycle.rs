@@ -68,8 +68,8 @@ static SWEEP_WAKE_CV: Condvar = Condvar::new();
 
 /// 立即唤醒 `window-release` 巡检线程并切回 5 秒快巡检（窗口隐藏或新建受管窗口时调用）。
 pub fn wake_sweep() {
-    SWEEP_FAST.store(true, Ordering::Release);
     let mut seq = SWEEP_WAKE_LOCK.lock();
+    SWEEP_FAST.store(true, Ordering::Release);
     *seq = seq.wrapping_add(1);
     SWEEP_WAKE_CV.notify_all();
 }
@@ -180,21 +180,25 @@ pub fn start(app: &AppHandle) {
     let app = app.clone();
     std::thread::Builder::new()
         .name("window-release".into())
-        .spawn(move || loop {
-            let interval = if SWEEP_FAST.load(Ordering::Acquire) {
-                SWEEP_ACTIVE_EVERY
-            } else {
-                SWEEP_IDLE_EVERY
-            };
-            {
-                let mut seq = SWEEP_WAKE_LOCK.lock();
-                let seen = *seq;
-                if *seq == seen {
-                    let _ = SWEEP_WAKE_CV.wait_for(&mut seq, interval);
-                }
+        .spawn(move || {
+            let mut seen = *SWEEP_WAKE_LOCK.lock();
+            loop {
+                let sweep_seq = {
+                    let mut seq = SWEEP_WAKE_LOCK.lock();
+                    let interval = if SWEEP_FAST.load(Ordering::Acquire) {
+                        SWEEP_ACTIVE_EVERY
+                    } else {
+                        SWEEP_IDLE_EVERY
+                    };
+                    if *seq == seen {
+                        let _ = SWEEP_WAKE_CV.wait_for(&mut seq, interval);
+                    }
+                    seen = *seq;
+                    seen
+                };
+                let ui = app.clone();
+                let _ = app.run_on_main_thread(move || sweep(&ui, sweep_seq));
             }
-            let ui = app.clone();
-            let _ = app.run_on_main_thread(move || sweep(&ui));
         })
         .ok();
 }
@@ -216,7 +220,7 @@ pub fn release_left_secs(label: &str) -> Option<u64> {
     Some(after.saturating_sub(since.elapsed()).as_secs())
 }
 
-fn sweep(app: &AppHandle) {
+fn sweep(app: &AppHandle, sweep_seq: u64) {
     reap_zombie_overlays(app);
     let now = Instant::now();
     let mut to_destroy: Vec<WebviewWindow> = Vec::new();
@@ -300,10 +304,11 @@ fn sweep(app: &AppHandle) {
     } else {
         any_managed_live
     };
-    SWEEP_FAST.store(
-        any_hidden_pending || remaining_managed || any_visible_capture,
-        Ordering::Release,
-    );
+    let next_fast = any_hidden_pending || remaining_managed || any_visible_capture;
+    let seq = SWEEP_WAKE_LOCK.lock();
+    if *seq == sweep_seq {
+        SWEEP_FAST.store(next_fast, Ordering::Release);
+    }
 }
 
 /// 顶层透明浮窗僵尸自愈：如果逻辑状态已经关闭，但 Win32 窗口仍处于可见状态（会变成隐形吞点区域，

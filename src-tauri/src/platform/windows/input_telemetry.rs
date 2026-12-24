@@ -362,7 +362,7 @@ fn telemetry_thread(
         }
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -399,19 +399,10 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_INPUT {
-        // 暂停统计时立即通过 RIDEV_REMOVE 注销 Raw Input，彻底消除 1000–8000Hz WM_INPUT 内核唤醒
         if is_enabled() {
             handle_wm_input(lparam);
         } else {
             MOUSE_ACCUM.with(|acc| acc.set(0.0));
-            RAW_REGISTERED.with(|reg| {
-                if reg.replace(false) {
-                    // SAFETY: 在所属消息循环线程上注销 Raw Input 设备。
-                    unsafe {
-                        unregister_raw_input();
-                    }
-                }
-            });
         }
         return LRESULT(0);
     }

@@ -27,12 +27,18 @@ const OVERLAY_PING_EVERY: Duration = Duration::from_secs(30);
 const HUNG_AFTER: Duration = Duration::from_secs(12);
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
+/// 全局单调代次源：防止动态标签移除后重建从 0/1 重启导致 ABA 代次碰撞
+static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
 /// 每个窗口实例代次：在隐藏、挂起、恢复、重载、销毁时推进，防止旧窗口的在途 ping 误杀新实例或刚恢复的窗口
 static WINDOW_GEN: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 /// 每个窗口：发出去还没回的那一下是什么时候发的 + 对应的实例代次
 static PENDING: Mutex<Option<HashMap<String, (Instant, u64)>>> = Mutex::new(None);
 /// 常驻透明浮层上一次发出探测的时间（用于 30 秒节流）
 static LAST_PING: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+
+fn next_gen() -> u64 {
+    NEXT_GEN.fetch_add(1, Ordering::Relaxed)
+}
 
 fn is_dynamic_label(label: &str) -> bool {
     label.starts_with(crate::pin::LABEL_PREFIX)
@@ -56,8 +62,8 @@ fn current_gen(label: &str) -> u64 {
 pub fn clear(label: &str) {
     {
         let mut g = WINDOW_GEN.lock();
-        let entry = g.get_or_insert_with(HashMap::new).entry(label.to_string()).or_insert(0);
-        *entry = entry.wrapping_add(1);
+        g.get_or_insert_with(HashMap::new)
+            .insert(label.to_string(), next_gen());
     }
     if let Some(map) = PENDING.lock().as_mut() {
         map.remove(label);
@@ -220,17 +226,15 @@ pub(crate) fn is_gen_current(label: &str, expected_gen: Option<u64>) -> bool {
 ///   把代次推离 `claimed_gen` 时，才会中止在途的 `TerminateProcess` 或 `reload()`。
 fn claim_recovery_gen(label: &str, expected_gen: Option<u64>) -> Option<u64> {
     let mut g = WINDOW_GEN.lock();
-    let entry = g
-        .get_or_insert_with(HashMap::new)
-        .entry(label.to_string())
-        .or_insert(0);
+    let map = g.get_or_insert_with(HashMap::new);
+    let current = map.get(label).copied().unwrap_or(0);
     if let Some(exp) = expected_gen {
-        if *entry != exp {
+        if current != exp {
             return None;
         }
     }
-    *entry = entry.wrapping_add(1);
-    let claimed = *entry;
+    let claimed = next_gen();
+    map.insert(label.to_string(), claimed);
     drop(g);
     if let Some(map) = PENDING.lock().as_mut() {
         map.remove(label);
@@ -482,7 +486,8 @@ mod tests {
     fn remove_prunes_dynamic_labels_and_keeps_fixed_label_monotonic() {
         for dynamic in ["pin-9991", "notes-editor-abc99", "capture-99"] {
             clear(dynamic);
-            assert!(current_gen(dynamic) > 0);
+            let g_before = current_gen(dynamic);
+            assert!(g_before > 0);
             remove(dynamic);
             assert!(
                 WINDOW_GEN
@@ -491,6 +496,12 @@ mod tests {
                     .is_none_or(|m| !m.contains_key(dynamic)),
                 "dynamic label {dynamic} should be removed from WINDOW_GEN"
             );
+            clear(dynamic);
+            assert!(
+                current_gen(dynamic) > g_before,
+                "recreated dynamic label {dynamic} must receive a strictly higher gen (no ABA)"
+            );
+            remove(dynamic);
         }
 
         let fixed = "test-web-watch-fixed-label";
