@@ -21,6 +21,7 @@ scripts/test/*.txt
 docs/*
 !docs/readme/
 !docs/PLUGIN_DEVELOPMENT_GUIDE.md
+!docs/ARCHITECTURE_AND_DEV_GUIDE.md
 
 .DS_Store
 Thumbs.db
