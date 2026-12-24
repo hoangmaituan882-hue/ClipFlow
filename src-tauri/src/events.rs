@@ -97,6 +97,8 @@ pub const NOTES_TRIGGER_FIRED: &str = "notes-trigger-fired";
 pub const INPUT_STATS_TICK: &str = "input-stats-tick";
 /// 光标进出灵动岛当前画出来的区域（Rust 侧轮询判定，绕开 WebView2 在裁剪区变化时丢失 mouseenter/leave）
 pub const ISLAND_HOVER: &str = "island-hover";
+/// 从原生静息药丸唤醒灵动岛 WebView2 后的目标意图（hover | expand | ask | drag）
+pub const ISLAND_WAKE: &str = "island-wake";
 pub const ISLAND_APPS_CHANGED: &str = "island-apps-changed";
 /// 系统里正在播放的媒体变了（歌名、播放状态、播放器推送了新进度）
 pub const ISLAND_MEDIA: &str = "island-media";

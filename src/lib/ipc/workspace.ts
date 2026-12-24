@@ -152,6 +152,9 @@ export const island = {
   setFocusable: (focusable: boolean) => call<void>('island_set_focusable', { focusable }),
   /** 收起静置时让 WebView2 切入低内存目标（保持可见），有交互或媒体活动时立刻恢复 */
   setIdleMemory: (low: boolean) => call<void>('island_set_idle_memory', { low }),
+  /** 收起态稳定静置后交接给 Windows 原生分层药丸（零 WebView2 驻留） */
+  enterNativePill: (handoff?: { tickerKey?: string | null; pendingTodoCount?: number }) =>
+    call<void>('island_enter_native_pill', { handoff: handoff ?? null }),
   /** 按曲目信息拉取同步歌词（LRCLIB，带后端缓存） */
   lyricsGet: (track: string, artist: string, album: string, durationMs: number) =>
     call<LyricsData | null>('island_lyrics_get', { track, artist, album, durationMs }),

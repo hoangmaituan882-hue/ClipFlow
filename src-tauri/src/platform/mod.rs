@@ -1591,3 +1591,142 @@ pub fn is_native_deck_pill_visible() -> bool {
         false
     }
 }
+
+// ───────────────────────── 原生灵动岛静息药丸（M3：零 WebView2 静息驻留） ─────────────────────────
+
+/// 原生灵动岛静息药丸的伴随小圆泡（经典模式左右各最多 1 个）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeIslandOrbit {
+    /// 0 = dot/status, 1 = media, 2 = weather, 3 = screentime, 4 = calendar, 5 = mic, 6 = awake
+    pub icon_kind: u8,
+    pub accent_rgb: (u8, u8, u8),
+    pub label: String,
+    /// 可选 20×20 预乘 BGRA 圆形专辑封面像素（1600 字节）
+    pub art_bgra: Option<Vec<u8>>,
+}
+
+/// 原生灵动岛循环缺口条单槽规格。
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeIslandTickerSlot {
+    pub key: String,
+    /// 0 = clock, 1 = weather, 2 = screentime, 3 = media, 4 = calendar, 5 = system, 6 = year, 7 = input
+    pub icon_kind: u8,
+    pub label: String,
+    pub accent_rgb: (u8, u8, u8),
+    pub progress: Option<f32>,
+}
+
+/// 原生灵动岛静息药丸的渲染与定位规格。
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeIslandPillSpec {
+    pub floating: bool,
+    pub glass: bool,
+    pub dark: bool,
+    pub width_dp: f32,
+    pub height_dp: f32,
+    pub top_offset_dp: f32,
+    pub is_ticker: bool,
+    pub clock_text: String,
+    pub left_orbit: Option<NativeIslandOrbit>,
+    pub right_orbit: Option<NativeIslandOrbit>,
+    pub ticker_slots: Vec<NativeIslandTickerSlot>,
+    pub active_ticker_key: Option<String>,
+    pub ticker_interval_sec: u32,
+    pub monitor_bounds: PhysicalRect,
+    pub scale: f32,
+    pub capturable: bool,
+}
+
+/// 原生灵动岛 1.2s 紧凑音量条规格（零 WebView2 唤醒）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeIslandVolumeSpec {
+    pub percent: u8,
+    pub muted: bool,
+}
+
+/// 原生灵动岛静息药丸派发的交互事件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IslandPillEvent {
+    Hover { x: i32, y: i32 },
+    Click,
+    RightClick,
+    DragOver,
+    TickerStepped { key: String },
+}
+
+/// 当前平台是否使用原生分层灵动岛静息药丸（Windows 启用，非 Windows 回退 WebView）。
+pub fn uses_native_island_pill() -> bool {
+    cfg!(windows)
+}
+
+/// 在 UI 线程显示（或原位刷新）原生灵动岛静息药丸；成功返回原生 HWND `Some(u64)`。
+pub fn show_native_island_pill(
+    spec: NativeIslandPillSpec,
+    on_event: std::sync::Arc<dyn Fn(IslandPillEvent) + Send + Sync>,
+) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        sys::native_island_pill::show(spec, on_event)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (spec, on_event);
+        None
+    }
+}
+
+/// 更新已显示的原生灵动岛药丸（任意线程可调用，零 WebView2 唤醒）。
+pub fn update_native_island_pill(spec: NativeIslandPillSpec) {
+    #[cfg(windows)]
+    {
+        sys::native_island_pill::update(spec);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = spec;
+    }
+}
+
+/// 在原生灵动岛药丸内显示 1.2s 紧凑音量条（任意线程可调用，零 WebView2 唤醒）。
+pub fn show_native_island_volume(vol: NativeIslandVolumeSpec) {
+    #[cfg(windows)]
+    {
+        sys::native_island_pill::show_volume(vol);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = vol;
+    }
+}
+
+/// 隐藏原生灵动岛药丸并释放 DIB 像素内存。
+pub fn hide_native_island_pill() {
+    #[cfg(windows)]
+    {
+        sys::native_island_pill::hide();
+    }
+}
+
+/// 抓屏瞬间同步隐藏或恢复原生灵动岛药丸（规避 Win10 HDR 黑条）。
+pub fn set_native_island_pill_hidden_for_capture(hidden: bool) {
+    #[cfg(windows)]
+    {
+        sys::native_island_pill::set_hidden_for_capture(hidden);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hidden;
+    }
+}
+
+/// 原生灵动岛静息药丸当前是否可见（任意线程可读）。
+pub fn is_native_island_pill_visible() -> bool {
+    #[cfg(windows)]
+    {
+        sys::native_island_pill::is_visible()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}

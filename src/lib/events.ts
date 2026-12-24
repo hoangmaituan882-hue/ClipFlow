@@ -160,6 +160,8 @@ export interface EventMap {
   'input-stats-tick': InputStatsTick;
   /** 光标进出灵动岛当前画出来的区域（Rust 侧轮询判定） */
   'island-hover': IslandHoverPayload;
+  /** 从原生静息药丸唤醒灵动岛 WebView2 后指示目标动作 */
+  'island-wake': { intent: 'hover' | 'expand' | 'ask' | 'drag' };
   'island-apps-changed': null;
   /** 正在播放的媒体状态变更（Windows SMTC） */
   'island-media': MediaSnapshot;

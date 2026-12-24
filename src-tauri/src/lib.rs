@@ -578,6 +578,7 @@ pub fn run() {
             commands::island::island_volume_set,
             commands::island::island_set_focusable,
             commands::island::island_set_idle_memory,
+            commands::island::island_enter_native_pill,
             commands::island::island_lyrics_get,
             commands::island::island_copy_files,
             commands::island::island_mic_mute_set,

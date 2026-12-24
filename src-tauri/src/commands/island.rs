@@ -146,6 +146,19 @@ pub async fn island_set_idle_memory(app: AppHandle, low: bool) -> AppResult<()> 
     Ok(())
 }
 
+/// 前端收起态稳定静置后请求切入原生分层灵动岛药丸（Windows 零 WebView2 驻留）。
+#[tauri::command]
+pub async fn island_enter_native_pill(
+    app: AppHandle,
+    handoff: Option<crate::island::IslandNativePillHandoff>,
+) -> AppResult<()> {
+    blocking(move || {
+        crate::island::enter_native_pill(&app, handoff);
+        Ok(())
+    })
+    .await
+}
+
 /// 按曲目信息从 LRCLIB 拉取同步歌词（带内存缓存与离线保护）。
 #[tauri::command]
 pub async fn island_lyrics_get(

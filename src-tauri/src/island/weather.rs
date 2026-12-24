@@ -198,9 +198,28 @@ static STORE: LazyLock<Mutex<RuntimeStore>> = LazyLock::new(|| {
         cache: DiskCache::default(),
     })
 });
+static LATEST_SNAPSHOT: Mutex<Option<WeatherSnapshot>> = Mutex::new(None);
 static FETCH_LOCK: std::sync::OnceLock<AsyncMutex<()>> = std::sync::OnceLock::new();
 static POLL_STARTED: AtomicBool = AtomicBool::new(false);
 static WEATHER_WAKE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
+
+/// 返回最近一次加载或拉取到的天气快照（零网络开销，供原生灵动岛静息药丸渲染）。
+pub fn latest_snapshot() -> Option<WeatherSnapshot> {
+    if let Some(snap) = LATEST_SNAPSHOT.lock().clone() {
+        return Some(snap);
+    }
+    STORE
+        .lock()
+        .cache
+        .snapshots
+        .values()
+        .max_by_key(|s| s.fetched_at_ms)
+        .cloned()
+}
+
+fn record_latest_snapshot(snap: &WeatherSnapshot) {
+    *LATEST_SNAPSHOT.lock() = Some(snap.clone());
+}
 
 /// 灵动岛或天气设置变更时唤醒休眠中的天气后台任务，使其立即重新评估启停策略。
 pub fn notify_reconfigured() {
@@ -227,7 +246,19 @@ fn ensure_loaded(path: &Path) {
     guard.loaded_from = Some(path.to_path_buf());
     if let Ok(raw) = std::fs::read_to_string(path) {
         if let Ok(parsed) = serde_json::from_str::<DiskCache>(&raw) {
+            let newest = parsed
+                .snapshots
+                .values()
+                .max_by_key(|s| s.fetched_at_ms)
+                .cloned();
             guard.cache = parsed;
+            drop(guard);
+            if let Some(snap) = newest {
+                let mut slot = LATEST_SNAPSHOT.lock();
+                if slot.is_none() {
+                    *slot = Some(snap);
+                }
+            }
         }
     }
 }
@@ -345,6 +376,8 @@ pub fn start(app: &AppHandle) {
     }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
+        // 尽早加载本地磁盘天气缓存，确保冷启动原生灵动岛即可读取上次天气
+        ensure_loaded(&cache_path(&handle));
         // 启动后稍等 3 秒再做首帧静默刷新，不抢启动冷帧
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(3)) => {}
@@ -407,6 +440,7 @@ pub async fn get_weather(app: &AppHandle, force: bool) -> AppResult<WeatherSnaps
                     if offline {
                         snap.offline_error = Some("offline".into());
                     }
+                    record_latest_snapshot(&snap);
                     return Ok(snap);
                 }
             }
@@ -420,6 +454,7 @@ pub async fn get_weather(app: &AppHandle, force: bool) -> AppResult<WeatherSnaps
                     if offline {
                         snap.offline_error = Some("offline".into());
                     }
+                    record_latest_snapshot(&snap);
                     return Ok(snap);
                 }
             }
@@ -451,6 +486,7 @@ pub async fn get_weather(app: &AppHandle, force: bool) -> AppResult<WeatherSnaps
             if offline || age < SNAPSHOT_TTL_MS {
                 snap.is_auto = is_auto;
                 snap.stale = offline && age >= SNAPSHOT_TTL_MS;
+                record_latest_snapshot(&snap);
                 return Ok(snap);
             }
         }
@@ -461,6 +497,7 @@ pub async fn get_weather(app: &AppHandle, force: bool) -> AppResult<WeatherSnaps
             old.is_auto = is_auto;
             old.stale = true;
             old.offline_error = Some("offline".into());
+            record_latest_snapshot(&old);
             return Ok(old);
         }
         return Err(AppError::msg("已开启离线模式，暂无天气缓存"));
@@ -468,6 +505,7 @@ pub async fn get_weather(app: &AppHandle, force: bool) -> AppResult<WeatherSnaps
 
     match fetch_city_weather(app, &city, is_auto).await {
         Ok(snap) => {
+            record_latest_snapshot(&snap);
             let alerts = {
                 let (want_rain, want_warn) = {
                     let st = state(app);

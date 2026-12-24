@@ -389,7 +389,9 @@ export default function IslandView() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  const [pointerInside, setPointerInside] = useState(false);
   const hoverTimerRef = useRef<number | null>(null);
+  const wakeDragTimerRef = useRef<number | null>(null);
   const lastWheelRef = useRef(0);
   const pointerInsideRef = useRef(false);
   const interactingRef = useRef(false);
@@ -649,6 +651,10 @@ export default function IslandView() {
     void getCurrentWebview()
       .onDragDropEvent((event) => {
         if (disposed) return;
+        if (wakeDragTimerRef.current !== null) {
+          window.clearTimeout(wakeDragTimerRef.current);
+          wakeDragTimerRef.current = null;
+        }
         const payload = event.payload;
         if (payload.type === 'enter' || payload.type === 'over') {
           const dpr = window.devicePixelRatio || 1;
@@ -704,6 +710,10 @@ export default function IslandView() {
       .catch(() => undefined);
     return () => {
       disposed = true;
+      if (wakeDragTimerRef.current !== null) {
+        window.clearTimeout(wakeDragTimerRef.current);
+        wakeDragTimerRef.current = null;
+      }
       unlisten?.();
     };
   }, [openAsk, clearBannerTimer, setBanner]);
@@ -973,6 +983,42 @@ export default function IslandView() {
     return () => window.clearTimeout(id);
   }, [canIdleMemory]);
 
+  // Windows 原生静息药丸：收起态无交互/无实时歌词/无运行中计时器持续 3 秒后交接给原生分层窗口并在 40s 后释放 WebView2
+  const canNativeCollapsed =
+    !isMac &&
+    !toolbar &&
+    mode === 'collapsed' &&
+    dropdown === null &&
+    !showingAsk &&
+    !showingVoice &&
+    !showingBanner &&
+    !pinned &&
+    !resizing &&
+    !fileDragOver &&
+    !(recording?.active) &&
+    taskInfo === null &&
+    !(lyricPillOn && Boolean(media?.playing)) &&
+    !hasRunningTimer;
+
+  const activeTickerKeyRef = useRef<string | null>(null);
+  activeTickerKeyRef.current = activeTickerSlot?.key ?? null;
+  const pendingTodoCountRef = useRef(0);
+  pendingTodoCountRef.current = pendingTodoCount;
+
+  useEffect(() => {
+    if (!canNativeCollapsed || pointerInside) return;
+    const id = window.setTimeout(() => {
+      if (pointerInsideRef.current || interactingRef.current || fileDragOverRef.current) return;
+      void island
+        .enterNativePill({
+          tickerKey: activeTickerKeyRef.current,
+          pendingTodoCount: pendingTodoCountRef.current,
+        })
+        .catch(() => undefined);
+    }, 3_000);
+    return () => window.clearTimeout(id);
+  }, [canNativeCollapsed, pointerInside]);
+
   const eqVisible =
     mediaActive &&
     Boolean(media?.playing) &&
@@ -1091,6 +1137,7 @@ export default function IslandView() {
 
   useEvent('island-hover', (p) => {
     pointerInsideRef.current = p.inside;
+    setPointerInside(p.inside);
     setTickerHoverPaused(p.inside);
     clearHoverTimer();
     if (p.inside) {
@@ -1252,6 +1299,25 @@ export default function IslandView() {
     setActive(target && panels.includes(target) ? target : defaultPanel());
     setMode('expanded');
   };
+
+  useEvent('island-wake', ({ intent }) => {
+    clearHoverTimer();
+    if (intent === 'expand') {
+      expandTo(undefined, 0);
+    } else if (intent === 'ask') {
+      openAsk('ask');
+    } else if (intent === 'drag') {
+      setFileDragOver(true);
+      expandTo('shelf', 0);
+      if (wakeDragTimerRef.current !== null) {
+        window.clearTimeout(wakeDragTimerRef.current);
+      }
+      wakeDragTimerRef.current = window.setTimeout(() => {
+        wakeDragTimerRef.current = null;
+        setFileDragOver(false);
+      }, 2500);
+    }
+  });
 
   const switchPanel = (target: IslandPanelId) => {
     if (target === active) return;

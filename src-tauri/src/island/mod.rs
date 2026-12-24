@@ -9,15 +9,22 @@
 //! 丢失 mouseenter / mouseleave 的问题。光标远离屏幕顶部时自动退避，后台几乎不占 CPU。
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use chrono::{Datelike, Timelike};
 use parking_lot::{Condvar, Mutex};
-use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Listener, Manager, WebviewWindow};
 
 use crate::events;
 use crate::notes::LogicalRect;
-use crate::platform::{self, FloatingKind, MonitorInfo, PhysicalRect, WindowHandle};
+use crate::platform::{
+    self, FloatingKind, ForegroundWatchGuard, IslandPillEvent, MonitorInfo, NativeIslandOrbit,
+    NativeIslandPillSpec, NativeIslandTickerSlot, NativeIslandVolumeSpec, PhysicalRect,
+    WindowHandle,
+};
 use crate::state::state;
 use crate::wm;
 
@@ -44,6 +51,42 @@ pub struct IslandHoverPayload {
     pub y: f64,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IslandWakePayload {
+    intent: &'static str,
+}
+
+/// 前端切入原生灵动岛静息药丸时交接的即时 UI 状态。
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandNativePillHandoff {
+    pub ticker_key: Option<String>,
+    #[serde(default)]
+    pub pending_todo_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WakeIntent {
+    Hover,
+    Expand,
+    Ask,
+    Drag,
+    Banner,
+}
+
+impl WakeIntent {
+    fn as_event_str(self) -> Option<&'static str> {
+        match self {
+            Self::Hover => Some("hover"),
+            Self::Expand => Some("expand"),
+            Self::Ask => Some("ask"),
+            Self::Drag => Some("drag"),
+            Self::Banner => None,
+        }
+    }
+}
+
 struct IslandState {
     monitor_bounds: PhysicalRect,
     origin: (i32, i32),
@@ -56,6 +99,11 @@ struct IslandState {
     hidden_for_capture: bool,
     memory_low: bool,
     prev_foreground: Option<WindowHandle>,
+    native_pill_active: bool,
+    destroy_gen: u64,
+    active_ticker_key: Option<String>,
+    pending_todo_count: u32,
+    pending_replays: Vec<(&'static str, serde_json::Value)>,
 }
 
 static ISLAND: Mutex<IslandState> = Mutex::new(IslandState {
@@ -70,11 +118,24 @@ static ISLAND: Mutex<IslandState> = Mutex::new(IslandState {
     hidden_for_capture: false,
     memory_low: false,
     prev_foreground: None,
+    native_pill_active: false,
+    destroy_gen: 0,
+    active_ticker_key: None,
+    pending_todo_count: 0,
+    pending_replays: Vec::new(),
 });
 
 static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+static NATIVE_LISTENERS_STARTED: AtomicBool = AtomicBool::new(false);
 static WATCHER_WAKE_LOCK: Mutex<u64> = Mutex::new(0);
 static WATCHER_WAKE_CV: Condvar = Condvar::new();
+static NATIVE_FS_SYNC_LOCK: Mutex<()> = Mutex::new(());
+static NATIVE_FS_GUARD: OnceLock<Mutex<Option<ForegroundWatchGuard>>> = OnceLock::new();
+static ART_BGRA_CACHE: Mutex<Option<(String, Option<Vec<u8>>)>> = Mutex::new(None);
+
+fn native_fs_guard() -> &'static Mutex<Option<ForegroundWatchGuard>> {
+    NATIVE_FS_GUARD.get_or_init(|| Mutex::new(None))
+}
 
 fn wake_watcher() {
     let mut seq = WATCHER_WAKE_LOCK.lock();
@@ -101,12 +162,836 @@ fn primary_monitor() -> Option<MonitorInfo> {
         .or_else(|| monitors.into_iter().next())
 }
 
-/// 应用就绪与设置变更时调用：按设置显示 / 隐藏灵动岛（关闭时直接销毁窗口释放 WebView2 渲染进程）。
-pub fn reconfigure(app: &AppHandle) {
-    let cfg = state(app).settings.read().island.clone();
+// ───────────────────────── 原生灵动岛静息药丸生命周期（Windows M3） ─────────────────────────
+
+fn decode_art_bgra_20(art_key: &str) -> Option<Vec<u8>> {
+    if art_key.is_empty() {
+        return None;
+    }
+    if let Some((cached_key, cached_val)) = ART_BGRA_CACHE.lock().as_ref() {
+        if cached_key == art_key {
+            return cached_val.clone();
+        }
+    }
+    let decoded = live::current_art().and_then(|url| {
+        let (_, b64) = url.split_once(',')?;
+        let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
+        let img = image::load_from_memory(&raw).ok()?;
+        let rgba = img
+            .resize_to_fill(20, 20, image::imageops::FilterType::Triangle)
+            .to_rgba8();
+        let mut out = vec![0u8; 20 * 20 * 4];
+        for y in 0..20u32 {
+            for x in 0..20u32 {
+                let dx = x as f32 + 0.5 - 10.0;
+                let dy = y as f32 + 0.5 - 10.0;
+                let cov = (10.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+                let px = rgba.get_pixel(x, y).0;
+                let a = (f32::from(px[3]) * cov).round() as u32;
+                let idx = ((y * 20 + x) * 4) as usize;
+                out[idx] = ((u32::from(px[2]) * a + 127) / 255) as u8;
+                out[idx + 1] = ((u32::from(px[1]) * a + 127) / 255) as u8;
+                out[idx + 2] = ((u32::from(px[0]) * a + 127) / 255) as u8;
+                out[idx + 3] = a as u8;
+            }
+        }
+        Some(out)
+    });
+    *ART_BGRA_CACHE.lock() = Some((art_key.to_string(), decoded.clone()));
+    decoded
+}
+
+fn format_temp_short(temp_c: f64, unit: &str) -> String {
+    if unit.eq_ignore_ascii_case("f") {
+        format!("{}°", (temp_c * 9.0 / 5.0 + 32.0).round() as i32)
+    } else {
+        format!("{}°", temp_c.round() as i32)
+    }
+}
+
+fn weather_accent(temp_c: f64) -> (u8, u8, u8) {
+    if temp_c <= 6.0 {
+        (0x60, 0xA5, 0xFA)
+    } else if temp_c <= 16.0 {
+        (0x38, 0xBD, 0xF8)
+    } else if temp_c <= 26.0 {
+        (0xFB, 0xBF, 0x24)
+    } else {
+        (0xFF, 0x78, 0x49)
+    }
+}
+
+fn format_duration_short(ms: i64) -> String {
+    let mins = (ms.max(0) / 60_000) as u64;
+    if mins < 60 {
+        format!("{}m", mins.max(1))
+    } else {
+        let h = mins / 60;
+        let m = mins % 60;
+        if m == 0 { format!("{h}h") } else { format!("{h}h{m:02}m") }
+    }
+}
+
+fn scene_accent(scene: &str) -> (u8, u8, u8) {
+    match scene {
+        "flow" => (0x14, 0xD4, 0xC8),
+        "create" => (0xA8, 0x55, 0xF7),
+        "distract" => (0xFF, 0x9F, 0x0A),
+        "video_learn" => (0x38, 0xBD, 0xF8),
+        "call" => (0x30, 0xD1, 0x58),
+        "rest" => (0x60, 0xA5, 0xFA),
+        _ => (0x8E, 0x8E, 0x93),
+    }
+}
+
+fn build_clock_ticker_slot() -> NativeIslandTickerSlot {
+    let now = chrono::Local::now();
+    let wd = match now.weekday() {
+        chrono::Weekday::Mon => "周一",
+        chrono::Weekday::Tue => "周二",
+        chrono::Weekday::Wed => "周三",
+        chrono::Weekday::Thu => "周四",
+        chrono::Weekday::Fri => "周五",
+        chrono::Weekday::Sat => "周六",
+        chrono::Weekday::Sun => "周日",
+    };
+    let day_secs = f32::from(now.hour() as u16) * 3600.0 + f32::from(now.minute() as u16) * 60.0;
+    let prog = (day_secs / 86_400.0).clamp(0.04, 1.0);
+    NativeIslandTickerSlot {
+        key: "clock".into(),
+        icon_kind: 0,
+        label: format!("{}月{}日 {wd}\t{:02}:{:02}", now.month(), now.day(), now.hour(), now.minute()),
+        accent_rgb: (0xE5, 0xE5, 0xEA),
+        progress: Some(prog),
+    }
+}
+
+fn next_upcoming_trigger(app: &AppHandle) -> Option<crate::storage::note_triggers::NoteTrigger> {
+    let list = state(app)
+        .db
+        .with_read(|c| crate::storage::note_triggers::list_all(c))
+        .ok()?;
+    let now = crate::storage::now_ms();
+    list.into_iter()
+        .filter(|tr| {
+            tr.kind != "app"
+                && !tr.paused
+                && matches!(tr.status.as_str(), "armed" | "snoozed")
+                && tr.fire_at_ms.is_some_and(|at| at >= now - 60_000)
+        })
+        .min_by_key(|tr| tr.fire_at_ms.unwrap_or(i64::MAX))
+}
+
+fn build_native_pill_spec(app: &AppHandle) -> Option<(NativeIslandPillSpec, MonitorInfo)> {
+    let monitor = primary_monitor()?;
+    let (cfg, sr_sync, dark) = {
+        let st = state(app);
+        let s = st.settings.read();
+        let v = *st.visuals.read();
+        let dark = match s.appearance.theme.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => v.dark_mode,
+        };
+        (
+            s.island.clone(),
+            s.screen_record.enabled && s.screen_record.island_sync,
+            dark,
+        )
+    };
+    let (active_key, pending_todos) = {
+        let st = ISLAND.lock();
+        (st.active_ticker_key.clone(), st.pending_todo_count)
+    };
+    let clock_text = chrono::Local::now().format("%H:%M").to_string();
+    let floating = cfg.style == "floating";
+    let is_ticker = cfg.collapsed_mode != "classic";
+    let has_widget = |id: &str| cfg.widgets.iter().any(|w| w == id);
+
+    let media = cfg.show_media.then(live::current_media).flatten().filter(|m| m.active);
+    let weather = has_widget("weather").then(weather::latest_snapshot).flatten();
+    let screen_time = (sr_sync && has_widget("screentime"))
+        .then(crate::screen_record::island_bridge::latest_payload)
+        .flatten();
+    let (_, _, keep_awake) = live::fast_volume_and_awake();
+    let upcoming = has_widget("calendar").then(|| next_upcoming_trigger(app)).flatten();
+
+    let mut ticker_slots = Vec::new();
+    let mut left_orbit = None;
+    let mut right_orbit = None;
+
+    if is_ticker {
+        let items: Vec<&str> = if cfg.ticker_items.is_empty() {
+            vec!["clock", "weather", "screentime", "media", "calendar"]
+        } else {
+            cfg.ticker_items.iter().map(String::as_str).collect()
+        };
+        for item in items {
+            match item {
+                "clock" => ticker_slots.push(build_clock_ticker_slot()),
+                "weather" => {
+                    if let Some(ref w) = weather {
+                        if let Some(temp) = w.temperature {
+                            let temp_s = format_temp_short(temp, &cfg.weather_unit);
+                            let name = if w.display_name.is_empty() { "天气" } else { w.display_name.as_str() };
+                            let prog = w.days.first().and_then(|d| {
+                                let (lo, hi) = (d.low_c?, d.high_c?);
+                                Some(((temp - lo) / (hi - lo).max(2.0)).clamp(0.14, 0.95) as f32)
+                            });
+                            ticker_slots.push(NativeIslandTickerSlot {
+                                key: "weather".into(),
+                                icon_kind: 1,
+                                label: format!("{name}\t{temp_s}"),
+                                accent_rgb: weather_accent(temp),
+                                progress: prog.or(Some(0.5)),
+                            });
+                        }
+                    }
+                }
+                "screentime" => {
+                    if let Some(ref st) = screen_time {
+                        let hidden = st.capture_paused || st.privacy_blur || st.privacy_shield || st.scene == "privacy";
+                        let title = if hidden || st.app_name.is_empty() { "屏幕时间" } else { st.app_name.as_str() };
+                        let val = if hidden {
+                            "隐私".into()
+                        } else if st.today_active_ms > 0 {
+                            format_duration_short(st.today_active_ms)
+                        } else {
+                            format!("{}%", st.today_focus_pct.round() as i32)
+                        };
+                        ticker_slots.push(NativeIslandTickerSlot {
+                            key: "screentime".into(),
+                            icon_kind: 2,
+                            label: format!("{title}\t{val}"),
+                            accent_rgb: scene_accent(&st.scene),
+                            progress: Some((st.focus_progress as f32).clamp(0.06, 1.0)),
+                        });
+                    }
+                }
+                "media" => {
+                    if let Some(ref m) = media {
+                        if m.playing {
+                            let prog = if m.duration_ms > 0 {
+                                (m.position_ms as f32 / m.duration_ms as f32).clamp(0.05, 1.0)
+                            } else {
+                                0.45
+                            };
+                            let title = if !m.title.is_empty() { m.title.as_str() } else { m.artist.as_str() };
+                            ticker_slots.push(NativeIslandTickerSlot {
+                                key: "media".into(),
+                                icon_kind: 3,
+                                label: format!("{title}\t♪"),
+                                accent_rgb: (0xFF, 0x45, 0x60),
+                                progress: Some(prog),
+                            });
+                        }
+                    }
+                }
+                "calendar" => {
+                    if let Some(ref tr) = upcoming {
+                        let rem = tr.fire_at_ms.unwrap_or(0) - crate::storage::now_ms();
+                        let title = if tr.line_preview.trim().is_empty() {
+                            tr.raw_token.as_str()
+                        } else {
+                            tr.line_preview.trim()
+                        };
+                        ticker_slots.push(NativeIslandTickerSlot {
+                            key: format!("calendar:{}", tr.id),
+                            icon_kind: 4,
+                            label: format!("{title}\t{}", format_duration_short(rem)),
+                            accent_rgb: (0x30, 0xD1, 0x58),
+                            progress: Some(0.5),
+                        });
+                    }
+                }
+                "year" => {
+                    let now = chrono::Local::now();
+                    let days_in_year = if chrono::NaiveDate::from_ymd_opt(now.year(), 2, 29).is_some() { 366.0 } else { 365.0 };
+                    let pct = (now.ordinal() as f32 / days_in_year * 100.0).clamp(0.0, 100.0);
+                    ticker_slots.push(NativeIslandTickerSlot {
+                        key: "year".into(),
+                        icon_kind: 6,
+                        label: format!("{} · W{}\t{pct:.1}%", now.year(), now.iso_week().week()),
+                        accent_rgb: (0xAF, 0x52, 0xDE),
+                        progress: Some((pct / 100.0).clamp(0.05, 1.0)),
+                    });
+                }
+                _ => {}
+            }
+        }
+        if ticker_slots.is_empty() {
+            ticker_slots.push(build_clock_ticker_slot());
+        }
+    } else {
+        // 经典模式：主胶囊默认显示时钟（或紧致天气温度），左右圆泡按优先级展示媒体封面 / 天气 / 屏幕时间 / 防息屏 / 待办数
+        if let Some(ref w) = weather {
+            if cfg.weather_compact {
+                if let Some(temp) = w.temperature {
+                    ticker_slots.push(NativeIslandTickerSlot {
+                        key: "weather".into(),
+                        icon_kind: 1,
+                        label: format_temp_short(temp, &cfg.weather_unit),
+                        accent_rgb: weather_accent(temp),
+                        progress: None,
+                    });
+                }
+            }
+        }
+        let mut orbits: Vec<NativeIslandOrbit> = Vec::new();
+        if let Some(ref m) = media {
+            orbits.push(NativeIslandOrbit {
+                icon_kind: 1,
+                accent_rgb: (0xFF, 0x45, 0x60),
+                label: if m.has_art { String::new() } else { "♪".into() },
+                art_bgra: m.has_art.then(|| decode_art_bgra_20(&m.art_key)).flatten(),
+            });
+        }
+        if let Some(ref st) = screen_time {
+            if !st.capture_paused && !st.privacy_blur && !st.privacy_shield && st.scene != "privacy" {
+                orbits.push(NativeIslandOrbit {
+                    icon_kind: 3,
+                    accent_rgb: scene_accent(&st.scene),
+                    label: format!("{}%", st.today_focus_pct.round() as i32),
+                    art_bgra: None,
+                });
+            }
+        }
+        if keep_awake && orbits.len() < 2 {
+            orbits.push(NativeIslandOrbit {
+                icon_kind: 6,
+                accent_rgb: (0xFF, 0x9F, 0x0A),
+                label: String::new(),
+                art_bgra: None,
+            });
+        }
+        if pending_todos > 0 && orbits.len() < 2 {
+            orbits.push(NativeIslandOrbit {
+                icon_kind: 4,
+                accent_rgb: (0x30, 0xD1, 0x58),
+                label: pending_todos.min(99).to_string(),
+                art_bgra: None,
+            });
+        }
+        let mut it = orbits.into_iter();
+        left_orbit = it.next();
+        right_orbit = it.next();
+    }
+
+    let spec = NativeIslandPillSpec {
+        floating,
+        glass: cfg.glass,
+        dark,
+        width_dp: 228.0,
+        height_dp: 34.0,
+        top_offset_dp: if floating { 10.0 } else { 0.0 },
+        is_ticker,
+        clock_text,
+        left_orbit,
+        right_orbit,
+        ticker_slots,
+        active_ticker_key: active_key,
+        ticker_interval_sec: cfg.ticker_interval_sec.min(60),
+        monitor_bounds: monitor.bounds,
+        scale: monitor.scale_factor.max(0.5) as f32,
+        capturable: true,
+    };
+    Some((spec, monitor))
+}
+
+fn sync_native_fullscreen_watch_blocking(app: &AppHandle) {
+    if !platform::uses_native_island_pill() {
+        return;
+    }
+    let _sync_guard = NATIVE_FS_SYNC_LOCK.lock();
+    let native_active = ISLAND.lock().native_pill_active;
+    let want = native_active && {
+        let st = state(app);
+        let s = st.settings.read();
+        s.island.enabled && s.island.hide_in_fullscreen
+    };
+    if !want {
+        let old = native_fs_guard().lock().take();
+        drop(old);
+        return;
+    }
+    if native_fs_guard().lock().is_some() {
+        return;
+    }
+    let app_cb = app.clone();
+    if let Some(guard) = platform::watch_foreground_changes(Arc::new(move |_| {
+        check_native_pill_fullscreen(&app_cb);
+    })) {
+        *native_fs_guard().lock() = Some(guard);
+    }
+}
+
+fn sync_native_fullscreen_watch(app: &AppHandle) {
+    if !platform::uses_native_island_pill() {
+        return;
+    }
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_native_fullscreen_watch_blocking(&app_bg);
+    });
+}
+
+fn check_native_pill_fullscreen(app: &AppHandle) {
+    let hide_in_fs = state(app).settings.read().island.hide_in_fullscreen;
+    let (active, bounds, was_hidden, hidden_cap) = {
+        let st = ISLAND.lock();
+        (
+            st.native_pill_active,
+            st.monitor_bounds,
+            st.hidden_for_fullscreen,
+            st.hidden_for_capture,
+        )
+    };
+    if !active || hidden_cap {
+        return;
+    }
+    let rect_fs = !bounds.is_empty() && platform::is_fullscreen_on_monitor(bounds);
+    crate::screen_record::reminders::set_island_fullscreen_hint(app, rect_fs);
+    if !hide_in_fs && !was_hidden {
+        return;
+    }
+    let should_hide = hide_in_fs && rect_fs;
+    if should_hide == was_hidden {
+        return;
+    }
+    ISLAND.lock().hidden_for_fullscreen = should_hide;
+    if should_hide {
+        let _ = app.run_on_main_thread(platform::hide_native_island_pill);
+    } else {
+        refresh_native_island_pill(app);
+    }
+}
+
+fn make_pill_event_handler(app: AppHandle) -> Arc<dyn Fn(IslandPillEvent) + Send + Sync> {
+    Arc::new(move |ev| match ev {
+        IslandPillEvent::Hover { x, y } => {
+            wake_island_from_native_pill(&app, WakeIntent::Hover, Some((x, y)), None);
+        }
+        IslandPillEvent::Click => {
+            wake_island_from_native_pill(&app, WakeIntent::Expand, None, None);
+        }
+        IslandPillEvent::RightClick => {
+            wake_island_from_native_pill(&app, WakeIntent::Ask, None, None);
+        }
+        IslandPillEvent::DragOver => {
+            wake_island_from_native_pill(&app, WakeIntent::Drag, None, None);
+        }
+        IslandPillEvent::TickerStepped { key } => {
+            ISLAND.lock().active_ticker_key = Some(key);
+        }
+    })
+}
+
+fn listen_wake_banner(app: &AppHandle, event_name: &'static str, require_hud: bool) {
+    let app_cb = app.clone();
+    app.listen_any(event_name, move |ev| {
+        {
+            let st = state(&app_cb);
+            let s = st.settings.read();
+            if !s.island.enabled || (require_hud && !s.island.show_hud) {
+                return;
+            }
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
+            return;
+        };
+        let wake_replay = {
+            let mut st = ISLAND.lock();
+            if st.native_pill_active {
+                let was_ready = crate::lifecycle::is_ready(WINDOW);
+                Some((!was_ready).then_some((event_name, val)))
+            } else {
+                if !crate::lifecycle::is_ready(WINDOW) && app_cb.get_webview_window(WINDOW).is_some() {
+                    if st.pending_replays.len() >= 8 {
+                        st.pending_replays.remove(0);
+                    }
+                    st.pending_replays.push((event_name, val));
+                }
+                None
+            }
+        };
+        if let Some(replay) = wake_replay {
+            wake_island_from_native_pill(&app_cb, WakeIntent::Banner, None, replay);
+        }
+    });
+}
+
+fn ensure_native_island_listeners(app: &AppHandle) {
+    if !platform::uses_native_island_pill() {
+        return;
+    }
+    if NATIVE_LISTENERS_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    // 音量变更：静息原生药丸直接绘制 1.2s 紧凑音量条（零 WebView2 唤醒）
+    let app_vol = app.clone();
+    app.listen_any(events::ISLAND_VOLUME, move |ev| {
+        let (active, hidden_fs, hidden_cap) = {
+            let st = ISLAND.lock();
+            (st.native_pill_active, st.hidden_for_fullscreen, st.hidden_for_capture)
+        };
+        if !active || hidden_fs || hidden_cap {
+            return;
+        }
+        {
+            let st = state(&app_vol);
+            let s = st.settings.read();
+            if !s.island.enabled || !s.island.show_hud {
+                return;
+            }
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
+            return;
+        };
+        let level = val.get("level").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        let muted = val.get("muted").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let percent = (level.clamp(0.0, 1.0) * 100.0).round() as u8;
+        platform::show_native_island_volume(NativeIslandVolumeSpec { percent, muted });
+    });
+
+    // 后台数据更新：原位刷新原生药丸（绝不重置 40s WebView2 销毁计时器）
+    for ev_name in [
+        events::ISLAND_MEDIA,
+        events::ISLAND_WEATHER,
+        events::NOTES_TRIGGERS_CHANGED,
+        events::NOTES_CHANGED,
+    ] {
+        let app_ref = app.clone();
+        app.listen_any(ev_name, move |_| {
+            if ISLAND.lock().native_pill_active {
+                refresh_native_island_pill(&app_ref);
+            }
+        });
+    }
+
+    // 屏幕时间联动：仅在跨过分心轻提阈值弹横幅时唤醒 WebView2，其余静默原位刷新原生药丸
+    let app_sr = app.clone();
+    app.listen_any(events::SCREEN_RECORD_ISLAND, move |ev| {
+        if !ISLAND.lock().native_pill_active {
+            return;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
+            refresh_native_island_pill(&app_sr);
+            return;
+        };
+        if val.get("triggerDriftBanner").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+            let was_ready = crate::lifecycle::is_ready(WINDOW);
+            wake_island_from_native_pill(
+                &app_sr,
+                WakeIntent::Banner,
+                None,
+                (!was_ready).then_some((events::SCREEN_RECORD_ISLAND, val)),
+            );
+        } else {
+            refresh_native_island_pill(&app_sr);
+        }
+    });
+
+    // 强提醒横幅：唤醒 WebView2 并零双发重放
+    listen_wake_banner(app, events::ISLAND_WEATHER_ALERT, false);
+    listen_wake_banner(app, events::ISLAND_HEALTH_REMINDER, false);
+    listen_wake_banner(app, events::ISLAND_DEVICE, true);
+    listen_wake_banner(app, events::ISLAND_POWER, true);
+
+    // 便签定时触发器（非 deck 路由）：按需唤醒灵动岛播报横幅
+    let app_trig = app.clone();
+    app.listen_any(events::NOTES_TRIGGER_FIRED, move |ev| {
+        {
+            let st = state(&app_trig);
+            let s = st.settings.read();
+            if !s.island.enabled || !s.island.replace_toasts {
+                return;
+            }
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(ev.payload()) else {
+            return;
+        };
+        if val.get("target").and_then(serde_json::Value::as_str) == Some("deck") {
+            return;
+        }
+        let wake_replay = {
+            let mut st = ISLAND.lock();
+            if st.native_pill_active {
+                let was_ready = crate::lifecycle::is_ready(WINDOW);
+                Some((!was_ready).then_some((events::NOTES_TRIGGER_FIRED, val)))
+            } else {
+                if !crate::lifecycle::is_ready(WINDOW) && app_trig.get_webview_window(WINDOW).is_some() {
+                    if st.pending_replays.len() >= 8 {
+                        st.pending_replays.remove(0);
+                    }
+                    st.pending_replays.push((events::NOTES_TRIGGER_FIRED, val));
+                }
+                None
+            }
+        };
+        if let Some(replay) = wake_replay {
+            wake_island_from_native_pill(&app_trig, WakeIntent::Banner, None, replay);
+        }
+    });
+}
+
+/// 刷新原生灵动岛药丸（仅在 `native_pill_active == true` 时生效；保留 `destroy_gen` 不重置 40s 销毁倒计时）。
+pub fn refresh_native_island_pill(app: &AppHandle) {
+    if !platform::uses_native_island_pill() || !ISLAND.lock().native_pill_active {
+        return;
+    }
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        refresh_native_island_pill_blocking(&app_bg, true);
+    });
+}
+
+fn refresh_native_island_pill_blocking(app: &AppHandle, allow_show: bool) {
+    let Some((spec, monitor)) = build_native_pill_spec(app) else {
+        return;
+    };
+    let hide_in_fs = state(app).settings.read().island.hide_in_fullscreen;
+    let is_fs = hide_in_fs && platform::is_fullscreen_on_monitor(monitor.bounds);
+
+    let (active, hidden_cap) = {
+        let mut st = ISLAND.lock();
+        if !st.native_pill_active {
+            return;
+        }
+        st.monitor_bounds = monitor.bounds;
+        st.scale = monitor.scale_factor.max(0.5);
+        st.hidden_for_fullscreen = is_fs;
+        (st.native_pill_active, st.hidden_for_capture)
+    };
+    if !active {
+        return;
+    }
+
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if !cfg.enabled {
+        if !ISLAND.lock().native_pill_active {
+            return;
+        }
+        if is_fs {
+            platform::hide_native_island_pill();
+            return;
+        }
+        if hidden_cap {
+            platform::update_native_island_pill(spec);
+            return;
+        }
+        if allow_show && !platform::is_native_island_pill_visible() {
+            let _ = platform::show_native_island_pill(spec, make_pill_event_handler(ui));
+        } else {
+            platform::update_native_island_pill(spec);
+        }
+    });
+}
+
+/// 前端收起态稳定静置 3 秒后调用：切入原生分层灵动岛药丸，挂起轮询线程并 40 秒后销毁 WebView2。
+pub fn enter_native_pill(app: &AppHandle, handoff: Option<IslandNativePillHandoff>) {
+    if !platform::uses_native_island_pill() {
+        return;
+    }
+    let cfg = state(app).settings.read().island.clone();
+    if !cfg.enabled || cfg.toolbar_enabled {
+        return;
+    }
+    if let Some(h) = handoff {
+        let mut st = ISLAND.lock();
+        if let Some(k) = h.ticker_key {
+            st.active_ticker_key = Some(k);
+        }
+        st.pending_todo_count = h.pending_todo_count;
+    }
+    {
+        let st = ISLAND.lock();
+        if st.pointer_inside || st.native_pill_active {
+            return;
+        }
+    }
+    let Some((spec, monitor)) = build_native_pill_spec(app) else {
+        return;
+    };
+    let is_fs = cfg.hide_in_fullscreen && platform::is_fullscreen_on_monitor(monitor.bounds);
+
+    let gen = {
+        let mut st = ISLAND.lock();
+        if st.pointer_inside || st.native_pill_active {
+            return;
+        }
+        st.monitor_bounds = monitor.bounds;
+        st.scale = monitor.scale_factor.max(0.5);
+        st.native_pill_active = true;
+        st.hidden_for_fullscreen = is_fs;
+        st.memory_low = true;
+        st.destroy_gen = st.destroy_gen.wrapping_add(1);
+        st.destroy_gen
+    };
+
+    live::set_levels_wanted(false);
+    live::set_system_wanted(false);
+    mixer::pause_watch();
+    wake_watcher();
+    sync_native_fullscreen_watch_blocking(app);
+
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        {
+            let st = ISLAND.lock();
+            if !st.native_pill_active || st.destroy_gen != gen {
+                return;
+            }
+        }
+        if !is_fs {
+            if platform::show_native_island_pill(spec, make_pill_event_handler(ui.clone())).is_none() {
+                {
+                    let mut st = ISLAND.lock();
+                    if st.destroy_gen == gen {
+                        st.native_pill_active = false;
+                        st.memory_low = false;
+                        st.destroy_gen = st.destroy_gen.wrapping_add(1);
+                    }
+                }
+                sync_native_fullscreen_watch(&ui);
+                wake_watcher();
+                return;
+            }
+        } else {
+            platform::hide_native_island_pill();
+        }
+        let has_webview = if let Some(win) = ui.get_webview_window(WINDOW) {
+            apply_focusable(&win, false);
+            platform::hide_window(&win);
+            platform::set_webview_memory_low(&win, true);
+            true
+        } else {
+            false
+        };
+        if has_webview {
+            let app_destroy = ui.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(40)).await;
+                let should_destroy = {
+                    let st = ISLAND.lock();
+                    st.native_pill_active && st.destroy_gen == gen
+                };
+                if !should_destroy {
+                    return;
+                }
+                let ui = app_destroy.clone();
+                let _ = app_destroy.run_on_main_thread(move || {
+                    let still_valid = {
+                        let st = ISLAND.lock();
+                        st.native_pill_active && st.destroy_gen == gen
+                    };
+                    if !still_valid {
+                        return;
+                    }
+                    if let Some(win) = ui.get_webview_window(WINDOW) {
+                        apply_focusable(&win, false);
+                        platform::hide_window(&win);
+                        crate::lifecycle::forget(WINDOW);
+                        crate::web_watch::clear(WINDOW);
+                        let _ = win.destroy();
+                        platform::trim_process_memory();
+                        tracing::info!("灵动岛原生药丸静息超 40s，已销毁 WebView2 进程释放内存");
+                    }
+                });
+            });
+        }
+    });
+}
+
+fn wake_island_from_native_pill(
+    app: &AppHandle,
+    intent: WakeIntent,
+    hover_xy: Option<(i32, i32)>,
+    queued_event: Option<(&'static str, serde_json::Value)>,
+) {
+    {
+        let mut st = ISLAND.lock();
+        if !st.native_pill_active {
+            return;
+        }
+        st.native_pill_active = false;
+        st.memory_low = false;
+        st.destroy_gen = st.destroy_gen.wrapping_add(1);
+        if hover_xy.is_some() || matches!(intent, WakeIntent::Hover | WakeIntent::Expand) {
+            st.pointer_inside = true;
+        }
+        if let Some(ev) = queued_event {
+            if st.pending_replays.len() >= 8 {
+                st.pending_replays.remove(0);
+            }
+            st.pending_replays.push(ev);
+        }
+    }
+
+    sync_native_fullscreen_watch(app);
+    start_watcher(app);
+    wake_watcher();
+
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let enabled = state(&ui).settings.read().island.enabled;
+        if !enabled || ISLAND.lock().native_pill_active {
+            return;
+        }
+        crate::lifecycle::when_ready(&ui, WINDOW, create_window, move |app, win| {
+            let enabled = state(app).settings.read().island.enabled;
+            if !enabled || ISLAND.lock().native_pill_active {
+                return;
+            }
+            place_on_primary(&win);
+            apply_region(&win);
+            platform::set_webview_memory_low(&win, false);
+            let (origin, scale, hidden_fs, hidden_cap, replays) = {
+                let mut st = ISLAND.lock();
+                let replays = std::mem::take(&mut st.pending_replays);
+                (
+                    st.origin,
+                    st.scale.max(0.5),
+                    st.hidden_for_fullscreen,
+                    st.hidden_for_capture,
+                    replays,
+                )
+            };
+            if !hidden_fs && !hidden_cap {
+                let _ = platform::show_without_activate(&win);
+            }
+            if let Some((sx, sy)) = hover_xy {
+                emit_hover(app, true, sx, sy, origin, scale);
+            }
+            if let Some(intent_str) = intent.as_event_str() {
+                let _ = app.emit_to(WINDOW, events::ISLAND_WAKE, IslandWakePayload { intent: intent_str });
+            }
+            for (ev_name, payload) in replays {
+                let _ = app.emit_to(WINDOW, ev_name, payload);
+            }
+            platform::hide_native_island_pill();
+        });
+    });
+}
+
+/// 应用就绪与设置变更时调用：按设置显示 / 隐藏灵动岛（关闭时直接销毁窗口释放 WebView2 渲染进程）。
+pub fn reconfigure(app: &AppHandle) {
+    ensure_native_island_listeners(app);
+    let cfg = state(app).settings.read().island.clone();
+    if !cfg.enabled {
+        {
+            let mut st = ISLAND.lock();
+            st.pointer_inside = false;
+            st.memory_low = false;
+            st.native_pill_active = false;
+            st.hidden_for_fullscreen = false;
+            st.pending_replays.clear();
+            st.destroy_gen = st.destroy_gen.wrapping_add(1);
+        }
+        sync_native_fullscreen_watch(app);
+        let ui = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            platform::hide_native_island_pill();
             if let Some(win) = ui.get_webview_window(WINDOW) {
                 apply_focusable(&win, false);
                 platform::hide_window(&win);
@@ -115,27 +1000,68 @@ pub fn reconfigure(app: &AppHandle) {
                 let _ = win.destroy();
                 platform::trim_process_memory();
             }
-            {
-                let mut st = ISLAND.lock();
-                st.pointer_inside = false;
-                st.memory_low = false;
-            }
-            return;
-        }
-        ensure_window(&ui);
-    });
-    if cfg.enabled {
-        start_watcher(app);
-        live::start(app);
-        weather::start(app);
-        controls::start(app);
-    } else {
+        });
         live::set_levels_wanted(false);
         live::set_system_wanted(false);
         mixer::pause_watch();
         clear_caches();
-        set_idle_memory(app, true);
+        wake_watcher();
+        live::notify_reconfigured();
+        osd_suppress::sync(app);
+        return;
     }
+
+    let allow_native = platform::uses_native_island_pill() && !cfg.toolbar_enabled;
+    if allow_native {
+        let keep_webview = {
+            let st = ISLAND.lock();
+            !st.native_pill_active && app.get_webview_window(WINDOW).is_some()
+        };
+        if !keep_webview {
+            // 冷启动或已处于原生药丸态：零 WebView2 直接渲染原生分层静息药丸
+            {
+                let mut st = ISLAND.lock();
+                let was_active = st.native_pill_active;
+                st.native_pill_active = true;
+                st.pointer_inside = false;
+                st.memory_low = true;
+                if !was_active {
+                    st.destroy_gen = st.destroy_gen.wrapping_add(1);
+                }
+            }
+            let app_bg = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                sync_native_fullscreen_watch_blocking(&app_bg);
+                refresh_native_island_pill_blocking(&app_bg, true);
+            });
+            start_watcher(app);
+            live::start(app);
+            weather::start(app);
+            controls::start(app);
+            wake_watcher();
+            live::notify_reconfigured();
+            osd_suppress::sync(app);
+            return;
+        }
+    } else if ISLAND.lock().native_pill_active {
+        {
+            let mut st = ISLAND.lock();
+            st.native_pill_active = false;
+            st.memory_low = false;
+            st.destroy_gen = st.destroy_gen.wrapping_add(1);
+        }
+        sync_native_fullscreen_watch(app);
+        let _ = app.run_on_main_thread(platform::hide_native_island_pill);
+    }
+
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        ensure_window(&ui);
+    });
+    start_watcher(app);
+    live::start(app);
+    weather::start(app);
+    controls::start(app);
     wake_watcher();
     live::notify_reconfigured();
     osd_suppress::sync(app);
@@ -145,6 +1071,7 @@ pub fn reconfigure(app: &AppHandle) {
 pub fn clear_caches() {
     artwork::clear_cache();
     lyrics::clear_cache();
+    *ART_BGRA_CACHE.lock() = None;
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -154,7 +1081,7 @@ pub struct NoticePayload {
     pub message: String,
 }
 
-/// 把 ClipFlow 的通知交给灵动岛弹出。岛没开、没就绪、被全屏或截图藏起来时返回 false，由调用方走原来的右下角通知。
+/// 把 ClipFlow 的通知交给灵动岛弹出。岛没开、处于原生静息药丸态、没就绪、被全屏或截图藏起来时返回 false，由调用方走原生右下角轻提示。
 pub fn try_notice(app: &AppHandle, kind: &'static str, message: &str) -> bool {
     {
         let st = state(app);
@@ -163,14 +1090,14 @@ pub fn try_notice(app: &AppHandle, kind: &'static str, message: &str) -> bool {
             return false;
         }
     }
-    if !crate::lifecycle::is_ready(WINDOW) || app.get_webview_window(WINDOW).is_none() {
-        return false;
-    }
     {
         let st = ISLAND.lock();
-        if st.hidden_for_fullscreen || st.hidden_for_capture {
+        if st.native_pill_active || st.hidden_for_fullscreen || st.hidden_for_capture {
             return false;
         }
+    }
+    if !crate::lifecycle::is_ready(WINDOW) || app.get_webview_window(WINDOW).is_none() {
+        return false;
     }
     set_idle_memory(app, false);
     app.emit_to(
@@ -186,6 +1113,10 @@ pub fn reposition(app: &AppHandle) {
     if !state(app).settings.read().island.enabled {
         return;
     }
+    if ISLAND.lock().native_pill_active {
+        refresh_native_island_pill(app);
+        return;
+    }
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = ui.get_webview_window(WINDOW) {
@@ -196,7 +1127,7 @@ pub fn reposition(app: &AppHandle) {
 }
 
 fn create_window(app: &AppHandle) {
-    if app.get_webview_window(WINDOW).is_some() {
+    if !state(app).settings.read().island.enabled || app.get_webview_window(WINDOW).is_some() {
         return;
     }
     let builder = wm::builder(app, WINDOW)
@@ -235,7 +1166,7 @@ fn ensure_window(app: &AppHandle) {
         apply_region(&win);
         let enabled = state(app).settings.read().island.enabled;
         let st = ISLAND.lock();
-        if enabled && !st.hidden_for_fullscreen && !st.hidden_for_capture {
+        if enabled && !st.native_pill_active && !st.hidden_for_fullscreen && !st.hidden_for_capture {
             let _ = platform::show_without_activate(&win);
         }
     });
@@ -376,16 +1307,28 @@ pub fn toggle_ask(app: &AppHandle) {
     if !state(app).settings.read().island.enabled {
         return;
     }
+    if ISLAND.lock().native_pill_active {
+        wake_island_from_native_pill(app, WakeIntent::Ask, None, None);
+        return;
+    }
     set_idle_memory(app, false);
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
-        ensure_window(&ui);
         if let Some(win) = ui.get_webview_window(WINDOW) {
             if crate::lifecycle::is_ready(WINDOW) {
                 let _ = platform::show_without_activate(&win);
                 let _ = ui.emit_to(WINDOW, events::ISLAND_ASK_TOGGLE, ());
+                return;
             }
         }
+        crate::lifecycle::when_ready(&ui, WINDOW, create_window, |app, win| {
+            place_on_primary(&win);
+            apply_region(&win);
+            if state(app).settings.read().island.enabled && !ISLAND.lock().native_pill_active {
+                let _ = platform::show_without_activate(&win);
+                let _ = app.emit_to(WINDOW, events::ISLAND_ASK_TOGGLE, ());
+            }
+        });
     });
 }
 
@@ -399,7 +1342,11 @@ impl CaptureHideGuard {
         if !state(app).settings.read().island.enabled {
             return None;
         }
-        app.get_webview_window(WINDOW)?;
+        let has_native = platform::is_native_island_pill_visible();
+        let has_webview = app.get_webview_window(WINDOW).is_some();
+        if !has_native && !has_webview {
+            return None;
+        }
         {
             let mut st = ISLAND.lock();
             if st.hidden_for_fullscreen || st.hidden_for_capture {
@@ -410,30 +1357,44 @@ impl CaptureHideGuard {
         let (tx, rx) = std::sync::mpsc::channel();
         let ui = app.clone();
         let _ = app.run_on_main_thread(move || {
+            platform::set_native_island_pill_hidden_for_capture(true);
             if let Some(win) = ui.get_webview_window(WINDOW) {
                 platform::hide_window(&win);
             }
             let _ = tx.send(());
         });
         let _ = rx.recv_timeout(Duration::from_millis(80));
+        if has_native {
+            std::thread::sleep(Duration::from_millis(24));
+        }
         Some(Self { app: app.clone() })
     }
 }
 
 impl Drop for CaptureHideGuard {
     fn drop(&mut self) {
-        let should_show = {
+        let (should_show, native_active) = {
             let mut st = ISLAND.lock();
             st.hidden_for_capture = false;
-            !st.hidden_for_fullscreen && state(&self.app).settings.read().island.enabled
+            (
+                !st.hidden_for_fullscreen && state(&self.app).settings.read().island.enabled,
+                st.native_pill_active,
+            )
         };
-        if should_show {
-            let ui = self.app.clone();
-            let _ = self.app.run_on_main_thread(move || {
+        let ui = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            platform::set_native_island_pill_hidden_for_capture(false);
+            if should_show && native_active && !platform::is_native_island_pill_visible() {
+                refresh_native_island_pill(&ui);
+            } else if should_show && !native_active {
                 if let Some(win) = ui.get_webview_window(WINDOW) {
-                    let _ = platform::show_without_activate(&win);
+                    if crate::lifecycle::is_ready(WINDOW) {
+                        let _ = platform::show_without_activate(&win);
+                    }
                 }
-            });
+            }
+        });
+        if should_show && !native_active {
             wake_watcher();
         }
     }
@@ -486,6 +1447,29 @@ fn watcher_loop(app: AppHandle) {
             if *seq == seen_wake {
                 WATCHER_WAKE_CV.wait(&mut seq);
             }
+            continue;
+        }
+
+        // Windows 原生静息药丸接管期间彻底挂起轮询线程（0Hz）；全屏监听由事件驱动 ForegroundWatchGuard 接管
+        if ISLAND.lock().native_pill_active {
+            outside_since = None;
+            resting_since = None;
+            last_cursor = None;
+            idle_ticks = 0;
+            let mut seq = WATCHER_WAKE_LOCK.lock();
+            if *seq == seen_wake {
+                WATCHER_WAKE_CV.wait(&mut seq);
+            }
+            continue;
+        }
+
+        // 从原生药丸冷启动 WebView2 的过渡窗口内等待页面报到，避免提前误判离场
+        if platform::uses_native_island_pill()
+            && !toolbar
+            && (app.get_webview_window(WINDOW).is_none() || !crate::lifecycle::is_ready(WINDOW))
+        {
+            outside_since = None;
+            std::thread::sleep(Duration::from_millis(40));
             continue;
         }
 
