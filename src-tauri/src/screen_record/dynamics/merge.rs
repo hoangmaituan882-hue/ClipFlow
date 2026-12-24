@@ -36,7 +36,7 @@ pub async fn try_merge_with_previous(
 }
 
 /// 同日合并资格与完整样本合并辅助（供 `try_merge_with_previous_locked_in` 与单测直接复用，P1-12 / D5）。
-pub(crate) fn can_merge_same_day(prev_day_key: &str, curr_day_key: &str) -> bool {
+pub(super) fn can_merge_same_day(prev_day_key: &str, curr_day_key: &str) -> bool {
     !prev_day_key.is_empty() && prev_day_key == curr_day_key
 }
 

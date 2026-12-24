@@ -8,6 +8,7 @@ use crate::platform::PhysicalRect;
 use crate::storage::screen_record::SrFrameItem;
 
 use super::*;
+
 /// 帧内单行 OCR 归一化坐标块（`[x, y, w, h]` 位于 `0.0..=1.0`，已过滤敏感凭证文本）。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct FrameOcrBox {

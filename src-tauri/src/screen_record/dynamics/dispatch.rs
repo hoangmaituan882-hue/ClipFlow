@@ -1,6 +1,7 @@
 //! 批处理状态更新、模型选择与抓帧脱敏安全门禁校验。
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -16,7 +17,7 @@ use crate::storage::screen_record::{self as repo, SrFrameItem};
 use super::*;
 
 /// 自动归纳候选队列查询：严格仅选 `pending` 或未超重试上限且已过退避期的 `failed`，自动忽略 `skipped` 隐私/空段（B5 / P1-10）。
-pub(crate) fn select_auto_batch_queue(
+pub(super) fn select_auto_batch_queue(
     conn: &Connection,
     day_key: &str,
     now: i64,
@@ -44,7 +45,7 @@ pub(crate) fn select_auto_batch_queue(
 }
 
 /// 严格过滤实际成功加载并编码的图片与对应帧，确保 prompt 序号 `#1..#k` 与证据帧数组 1:1 对齐（P1-11）。
-pub(crate) fn filter_attached_frames_with_images<T>(
+pub(super) fn filter_attached_frames_with_images<T>(
     frames: Vec<SrFrameItem>,
     encoded: Vec<Option<T>>,
 ) -> (Vec<SrFrameItem>, Vec<T>) {
@@ -60,7 +61,7 @@ pub(crate) fn filter_attached_frames_with_images<T>(
 }
 
 /// 从有序候选列表中按精确校验挑选首个可用模型，绝不因前一个失效配置静默回退默认模型而跳过后续视觉候选（P1-11）。
-pub(crate) fn pick_first_valid_model_spec(
+pub(super) fn pick_first_valid_model_spec(
     providers: &[crate::settings::AiProvider],
     candidates: &[&str],
 ) -> Option<String> {
@@ -72,6 +73,14 @@ pub(crate) fn pick_first_valid_model_spec(
     }
     None
 }
+
+pub(super) struct BatchRuntime {
+    pub(super) running: AtomicBool,
+    pub(super) cancel: AtomicBool,
+    pub(super) status: Mutex<DynamicsBatchStatus>,
+}
+
+static BATCH_RT: OnceLock<BatchRuntime> = OnceLock::new();
 
 pub(super) fn batch_rt() -> &'static BatchRuntime {
     BATCH_RT.get_or_init(|| BatchRuntime {

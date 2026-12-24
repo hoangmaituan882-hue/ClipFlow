@@ -70,21 +70,47 @@ function execCapture(cmd, cmdArgs, cwd = repoRoot) {
   return { ok: res.status === 0, stdout: res.stdout || '', stderr: res.stderr || '' };
 }
 
-function getChangedFiles() {
+function getChangedFiles({ includeBranchDiff = false } = {}) {
   const tracked = execCapture('git', ['diff', '--name-only', 'HEAD'], repoRoot);
+  const stagedAdded = execCapture(
+    'git',
+    ['diff', '--cached', '--diff-filter=A', '--name-only'],
+    repoRoot,
+  );
   const untracked = execCapture('git', ['ls-files', '--others', '--exclude-standard'], repoRoot);
   const all = new Set();
-  for (const line of `${tracked.stdout}\n${untracked.stdout}`.split(/\r?\n/)) {
-    const p = line.trim().replace(/\\/g, '/');
-    if (p && existsSync(join(repoRoot, p))) all.add(p);
+  const added = new Set();
+
+  const collect = (stdout, targetSet) => {
+    for (const line of stdout.split(/\r?\n/)) {
+      const p = line.trim().replace(/\\/g, '/');
+      if (p && existsSync(join(repoRoot, p))) {
+        all.add(p);
+        if (targetSet) targetSet.add(p);
+      }
+    }
+  };
+
+  collect(tracked.stdout, null);
+  collect(stagedAdded.stdout, added);
+  collect(untracked.stdout, added);
+
+  // L2 或工作区干净的分支上，回退检查相对 main 的分支增量，避免 git commit 后绕过文件规模门禁
+  if (includeBranchDiff || all.size === 0) {
+    const branch = execCapture('git', ['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
+    if (branch.ok && branch.stdout.trim() && branch.stdout.trim() !== 'main') {
+      const branchChanged = execCapture('git', ['diff', '--name-only', 'main...HEAD'], repoRoot);
+      const branchAdded = execCapture(
+        'git',
+        ['diff', '--diff-filter=A', '--name-only', 'main...HEAD'],
+        repoRoot,
+      );
+      if (branchChanged.ok) collect(branchChanged.stdout, null);
+      if (branchAdded.ok) collect(branchAdded.stdout, added);
+    }
   }
-  const untrackedSet = new Set(
-    untracked.stdout
-      .split(/\r?\n/)
-      .map((s) => s.trim().replace(/\\/g, '/'))
-      .filter(Boolean),
-  );
-  return { all: [...all], untracked: untrackedSet };
+
+  return { all: [...all], added };
 }
 
 // 仅允许极少数进程入口/错误转换与待迁出的历史硬件后端文件豁免（绝不新增，持续清零）
@@ -117,7 +143,7 @@ function checkPlatformBoundary() {
   const rsRoot = join(tauriDir, 'src');
   const violations = [];
   const allowlistHits = new Set();
-  const pattern = /(#\[cfg\([^)]*windows|\buse\s+windows::)/;
+  const pattern = /(#\[cfg(?:_attr)?\([^)]*windows|\b(?:use\s+)?windows(?:_core|_sys)?::)/;
 
   for (const full of walkRustFiles(rsRoot)) {
     const rel = full.slice(repoRoot.length + 1).replace(/\\/g, '/');
@@ -126,7 +152,8 @@ function checkPlatformBoundary() {
     const lines = text.split(/\r?\n/);
     let matched = false;
     for (let i = 0; i < lines.length; i += 1) {
-      if (pattern.test(lines[i])) {
+      const codeOnly = lines[i].replace(/\/\/.*$/, '');
+      if (pattern.test(codeOnly)) {
         matched = true;
         if (!LEGACY_PLATFORM_ALLOWLIST.has(rel)) {
           violations.push(`${rel}:${i + 1}: ${lines[i].trim()}`);
@@ -139,7 +166,7 @@ function checkPlatformBoundary() {
   }
 
   if (violations.length > 0) {
-    console.error('跨平台边界违规（platform/ 外禁止出现 #[cfg(*windows*)] 或 use windows::）：');
+    console.error('跨平台边界违规（platform/ 外禁止出现 #[cfg(*windows*)] 或 windows:: 调用）：');
     for (const v of violations) console.error(`  - ${v}`);
     return false;
   }
@@ -151,14 +178,14 @@ function checkPlatformBoundary() {
   return true;
 }
 
-function checkFileSizeGuardrail() {
-  const { all, untracked } = getChangedFiles();
+function checkFileSizeGuardrail(includeBranchDiff = false) {
+  const { all, added } = getChangedFiles({ includeBranchDiff });
   const hardErrors = [];
   const softWarnings = [];
   for (const f of all) {
     if (!/\.(rs|ts|tsx)$/.test(f) || f.startsWith('src/i18n/')) continue;
     const lines = readFileSync(join(repoRoot, f), 'utf8').split(/\r?\n/).length;
-    if (untracked.has(f)) {
+    if (added.has(f)) {
       if (lines > 1000) hardErrors.push(`${f} (${lines} 行 > 新增上限 1000 行)`);
       else if (lines > 800) softWarnings.push(`${f} (${lines} 行，建议控制在 800 行内)`);
     } else if (lines > 1500) {
@@ -190,7 +217,7 @@ function mapRustFileToFilter(relPath) {
 
 function runL0(fullLint = false) {
   runStep('跨平台边界检查 (platform/ 铁律)', checkPlatformBoundary);
-  runStep('文件规模门禁 (防单文件膨胀)', checkFileSizeGuardrail);
+  runStep('文件规模门禁 (防单文件膨胀)', () => checkFileSizeGuardrail(fullLint));
   runStep('三语 i18n 完整性 (check-i18n)', () => execBin(process.execPath, ['scripts/check-i18n.mjs']));
 
   if (fullLint) {

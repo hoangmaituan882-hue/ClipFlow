@@ -7,6 +7,7 @@ use crate::screen_record::rules;
 use crate::storage::screen_record::{self as repo, SrFrameItem, SrSessionItem};
 
 use super::*;
+
 /// 缺帧兜底回退时确保候选帧与当前主题同域/同工作区，杜绝同一浏览器不同站点或同一 IDE 不同项目串图。
 pub(super) fn frame_matches_thread_scope(
     thread_key: &str,
@@ -277,8 +278,8 @@ pub(super) fn query_day_frames_all(conn: &Connection, day_key: &str) -> AppResul
 
 /// 基于排序帧列表 + `session_id` 倒排索引的 $O(\log F + k)$ 匹配助手，彻底消除旧版 $O(M \times F)$ 全扫瓶颈。
 pub(super) struct FrameIndex<'a> {
-    pub(super) sorted: Vec<&'a SrFrameItem>,
-    pub(super) by_session: HashMap<i64, Vec<usize>>,
+    sorted: Vec<&'a SrFrameItem>,
+    by_session: HashMap<i64, Vec<usize>>,
 }
 
 impl<'a> FrameIndex<'a> {

@@ -1,10 +1,9 @@
 //! 批处理运行态、每日失败预算、暂存表原子重建与旧备份恢复。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
-use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -15,27 +14,20 @@ use super::*;
 
 // ───────────────────────── 运行态（全局唯一批处理槽） ─────────────────────────
 
-pub(super) struct BatchRuntime {
-    pub(super) running: AtomicBool,
-    pub(super) cancel: AtomicBool,
-    pub(super) status: Mutex<DynamicsBatchStatus>,
-}
-
-pub(super) static BATCH_RT: OnceLock<BatchRuntime> = OnceLock::new();
 /// 串行化全部动态写路径（批处理 / 重建 / 合并 / 删除 / 规划 / 重置），避免并发修改同一组 `sr_segments` 行（B4 / P1-12）。
 static DYNAMICS_MUTATION_LOCK: OnceLock<Arc<tokio::sync::Mutex<()>>> = OnceLock::new();
 
-pub(crate) fn dynamics_mutation_lock() -> &'static Arc<tokio::sync::Mutex<()>> {
+pub(super) fn dynamics_mutation_lock() -> &'static Arc<tokio::sync::Mutex<()>> {
     DYNAMICS_MUTATION_LOCK.get_or_init(|| Arc::new(tokio::sync::Mutex::new(())))
 }
 
 /// RAII 批处理运行标志守卫：无论准备期提前报错、取消还是异步任务 panic，均保证释放 `running` 标志（P1-10）。
-pub(crate) struct BatchRunningGuard {
+pub(super) struct BatchRunningGuard {
     active: bool,
 }
 
 impl BatchRunningGuard {
-    pub(crate) fn try_acquire() -> Option<Self> {
+    pub(super) fn try_acquire() -> Option<Self> {
         let rt = batch_rt();
         rt.running
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -43,7 +35,7 @@ impl BatchRunningGuard {
             .map(|_| Self { active: true })
     }
 
-    pub(crate) fn release(mut self) {
+    pub(super) fn release(mut self) {
         if self.active {
             batch_rt().running.store(false, Ordering::SeqCst);
             self.active = false;
@@ -61,7 +53,7 @@ impl Drop for BatchRunningGuard {
 }
 
 /// 指数退避时长（毫秒）：第 1 次失败等 2 分钟，第 2 次 6 分钟，第 3 次及以上 18 分钟（P1-10 / D5）。
-pub(crate) fn compute_retry_backoff_ms(retry_count: i64) -> i64 {
+pub(super) fn compute_retry_backoff_ms(retry_count: i64) -> i64 {
     match retry_count {
         ..=1 => 2 * 60_000,
         2 => 6 * 60_000,
@@ -73,7 +65,7 @@ fn auto_fail_kv_key(day_key: &str) -> String {
     format!("{AUTO_FAIL_BUDGET_KV_PREFIX}{day_key}")
 }
 
-pub(crate) fn get_auto_daily_failures(conn: &Connection, day_key: &str) -> i64 {
+pub(super) fn get_auto_daily_failures(conn: &Connection, day_key: &str) -> i64 {
     crate::storage::kv_get(conn, &auto_fail_kv_key(day_key))
         .ok()
         .flatten()
@@ -82,14 +74,14 @@ pub(crate) fn get_auto_daily_failures(conn: &Connection, day_key: &str) -> i64 {
         .max(0)
 }
 
-pub(crate) fn increment_auto_daily_failures(conn: &Connection, day_key: &str) -> AppResult<i64> {
+pub(super) fn increment_auto_daily_failures(conn: &Connection, day_key: &str) -> AppResult<i64> {
     let next = get_auto_daily_failures(conn, day_key).saturating_add(1);
     crate::storage::kv_set(conn, &auto_fail_kv_key(day_key), &next.to_string())?;
     Ok(next)
 }
 
 #[cfg(test)]
-pub(crate) fn record_segment_failure_in_db(
+pub(super) fn record_segment_failure_in_db(
     conn: &Connection,
     segment_id: i64,
     err_msg: &str,
@@ -154,7 +146,7 @@ pub(super) fn record_segment_failure_in_table(
 
 /// 将因隐私排除或无可归纳活动而被跳过的分段标记为 `status = 'skipped'`，不计入失败重试与每日自动预算（B5 / P1-10）。
 #[cfg(test)]
-pub(crate) fn mark_segment_skipped_in_db(
+pub(super) fn mark_segment_skipped_in_db(
     conn: &Connection,
     segment_id: i64,
     reason: &str,
@@ -187,7 +179,7 @@ pub(super) fn mark_segment_skipped_in_table(
 }
 
 /// 清理新版崩溃/中断残留的暂存重建行；严禁触碰旧版 v19 `sr:dynamics_rebuild_backup:*` 恢复快照（B3 / P1-10）。
-pub(crate) fn cleanup_orphaned_staging(conn: &Connection) -> AppResult<usize> {
+pub(super) fn cleanup_orphaned_staging(conn: &Connection) -> AppResult<usize> {
     let n = conn.execute("DELETE FROM sr_segments_staging", [])?;
     Ok(n)
 }
@@ -224,12 +216,12 @@ pub(super) struct LegacySegmentBackupRow {
     pub(super) next_retry_at: i64,
 }
 
-pub(crate) fn legacy_rebuild_backup_kv_key(day_key: &str) -> String {
+pub(super) fn legacy_rebuild_backup_kv_key(day_key: &str) -> String {
     format!("{LEGACY_REBUILD_BACKUP_KV_PREFIX}{day_key}")
 }
 
 /// 检查指定日期是否存在尚未成功恢复的旧版 v19 重建快照（若存在则禁止自动规划/消费半成品，B3）。
-pub(crate) fn has_unrecovered_legacy_backup_for_day(conn: &Connection, day_key: &str) -> bool {
+pub(super) fn has_unrecovered_legacy_backup_for_day(conn: &Connection, day_key: &str) -> bool {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM kv WHERE key = ?1)",
         [legacy_rebuild_backup_kv_key(day_key)],
@@ -242,7 +234,7 @@ pub(crate) fn has_unrecovered_legacy_backup_for_day(conn: &Connection, day_key: 
 /// 安全恢复旧版 v19 重建中断遗留在 `kv` 中的完整动态快照（B3 / P1-10 / P1-12）：
 /// - 对每个 `sr:dynamics_rebuild_backup:<day_key>` 在单事务内校验快照、还原原始 ID/摘要/样本/合并关系后，再精确删除该键；
 /// - 若任意快照损坏或恢复失败，完整保留原始 `kv` 键不删除，并返回可诊断错误以暂停该日期的自动调度与重建。
-pub(crate) fn recover_legacy_rebuild_backups(conn: &Connection) -> AppResult<usize> {
+pub(super) fn recover_legacy_rebuild_backups(conn: &Connection) -> AppResult<usize> {
     let pattern = format!("{LEGACY_REBUILD_BACKUP_KV_PREFIX}%");
     let entries: Vec<(String, String)> = {
         let mut stmt = conn.prepare("SELECT key, value FROM kv WHERE key LIKE ?1 ORDER BY key ASC")?;
@@ -337,7 +329,7 @@ pub(crate) fn recover_legacy_rebuild_backups(conn: &Connection) -> AppResult<usi
 }
 
 /// 放弃指定批次的暂存重建数据，主表 `sr_segments` 毫发无损（B3 / P1-10）。
-pub(crate) fn abort_staged_rebuild(conn: &Connection, batch_id: &str) -> AppResult<usize> {
+pub(super) fn abort_staged_rebuild(conn: &Connection, batch_id: &str) -> AppResult<usize> {
     let n = conn.execute(
         "DELETE FROM sr_segments_staging WHERE batch_id = ?1",
         [batch_id],
@@ -346,7 +338,7 @@ pub(crate) fn abort_staged_rebuild(conn: &Connection, batch_id: &str) -> AppResu
 }
 
 /// 在独立暂存表 `sr_segments_staging` 中规划新版本分段；整个重建期间不修改主表 `sr_segments`（B3 / P1-10）。
-pub(crate) fn prepare_staged_rebuild(
+pub(super) fn prepare_staged_rebuild(
     conn: &Connection,
     day_key: &str,
     batch_id: &str,
@@ -414,7 +406,7 @@ struct StagedSegmentRow {
 }
 
 /// 版本化重建原子提交：事务内复核取消标志与暂存根段完整性，通过后在单事务内替换主表 `sr_segments` 并清理暂存表（B3 / P1-10）。
-pub(crate) fn commit_staged_rebuild(
+pub(super) fn commit_staged_rebuild(
     conn: &Connection,
     day_key: &str,
     batch_id: &str,

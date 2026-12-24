@@ -23,13 +23,33 @@ mod tests_gate;
 #[cfg(test)]
 mod tests_security;
 
-pub use backfill_atomic::*;
-pub use backfill_scheduler::*;
-pub(crate) use cloud_target::*;
-pub use local_capture::*;
-pub use reocr::*;
-pub use upgrade_queue::*;
-pub(crate) use upgrade_worker::*;
+pub use backfill_atomic::LocalOcrBackfillStatus;
+pub use backfill_scheduler::{
+    cancel_auto_idle_backfill_and_release, cancel_local_ocr_backfill,
+    is_local_ocr_backfill_running, local_ocr_status, start_idle_auto_ocr_backfill,
+    start_local_ocr_backfill,
+};
+pub use local_capture::{
+    background_cloud_ocr_allowed_for_cfg, compute_ocr_confidence, effective_chain,
+    effective_siliconflow_model, engine_group_label, friendly_engine_label, is_cloud_ocr_allowed,
+    is_cloud_or_vlm_engine, resolved_primary_engine, run_local_capture_ocr, tier_for_engine_id,
+    LocalCaptureOcr, OcrEngineTier, OcrQueueStats, RedactionCheckState, ReocrFrameResult,
+};
+#[cfg(test)]
+pub(crate) use local_capture::cloud_ocr_allowed_for_cfg;
+pub use reocr::reocr_frame;
+pub use upgrade_queue::{
+    enqueue_day_low_conf_frames, maybe_enqueue_after_capture, notify_upgrade_worker, queue_stats,
+    signal_stop, start_upgrade_worker, wait_upgrade_worker,
+};
+pub(crate) use backfill_scheduler::{should_abort_idle_ocr, should_trigger_idle_ocr};
+#[cfg(test)]
+pub(crate) use reocr::commit_background_ocr_result_if_running;
+pub(crate) use upgrade_queue::frame_eligible_for_cloud_upload;
+#[cfg(test)]
+pub(crate) use upgrade_queue::{WorkerLifecycle, WorkerLifecycleController};
+#[cfg(test)]
+pub(crate) use upgrade_worker::verify_and_dispatch_background_ocr;
 
 const MAX_QUEUE_LEN: usize = 120;
 const CLOUD_OCR_TIMEOUT: Duration = Duration::from_secs(45);
@@ -41,15 +61,28 @@ use backfill_atomic::{
     ManualOcrWaiterGuard, PersistedBackfillState,
 };
 #[cfg(test)]
-use backfill_atomic::{snapshot_matches_precondition, LocalOcrSchedulerRuntime};
+use backfill_atomic::{
+    evaluate_local_ocr_failure, snapshot_matches_precondition, LocalOcrSchedulerRuntime,
+};
 use backfill_scheduler::{maybe_resume_persisted_backfill, run_manual_local_ocr_redaction};
-use cloud_target::{dispatch_prepared_cloud_ocr_manual, prepare_cloud_or_vlm_ocr_target};
+use cloud_target::{
+    dispatch_prepared_cloud_ocr_manual, evaluate_live_ocr_gate_in_memory,
+    prepare_cloud_or_vlm_ocr_target, PreparedCloudOcrTarget,
+};
 use local_capture::{
     avg_block_score, effective_siliconflow_model_from_settings, filter_sensitive_text, local_chain,
-    run_cloud_or_vlm_ocr,
+    run_cloud_or_vlm_ocr, run_local_capture_ocr_with_override,
 };
-use reocr::process_background_upgrade;
-use upgrade_queue::{upgrade_rt, UpgradeJob, UpgradeQueueState};
-use upgrade_worker::upgrade_loop;
 #[cfg(test)]
-use upgrade_worker::apply_background_ocr_outcome_to_queue;
+use local_capture::evaluate_local_redaction_and_mask;
+use reocr::process_background_upgrade;
+use upgrade_queue::{
+    decide_upgrade_worker_action, get_daily_cloud_ocr_requests, release_daily_cloud_ocr_budget,
+    try_consume_daily_cloud_ocr_budget, upgrade_rt, AttemptGateDecision, BackgroundOcrDispatch,
+    BackgroundOcrOutcome, LiveOcrGate, UpgradeJob, UpgradeQueueState, UpgradeWorkerAction,
+};
+use upgrade_worker::{execute_prepared_background_ocr_gated, upgrade_loop};
+#[cfg(test)]
+use upgrade_worker::{
+    apply_background_ocr_outcome_to_queue, verify_reserve_and_dispatch_background_ocr,
+};

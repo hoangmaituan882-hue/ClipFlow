@@ -199,7 +199,7 @@ fn gate_matches_target(
 /// 1) 前置实时门禁检查（区分临时离线 `PausedRequeue` 与撤权/切引擎/目标指纹变化 `Skipped`）；
 /// 2) 单次 SQLite 锁内同时完成帧隐私/脱敏复核 + 当次 HTTP 请求日额度预留；
 /// 3) 释放 DB 锁后立即做最终实时门禁复核（之间零 DB/密钥/图片编码阻塞）：若撤权/离线/指纹失配则退回本次预留并零外发。
-pub(crate) fn gate_and_reserve_single_http_attempt<FGate>(
+fn gate_and_reserve_single_http_attempt<FGate>(
     db: &crate::storage::Db,
     frame_id: i64,
     expected_primary: &str,
@@ -272,7 +272,7 @@ where
 
 /// 基于已完成密钥读取与图片编码的 `PreparedCloudOcrTarget`，在**每一次真实 HTTP 尝试前**（含 Anthropic 400/422 参数降级重试）
 /// 执行实时授权/目标指纹复核与按次预算预扣，彻底消除锁后二次读库、图片延迟编码与隐式重试绕过（B1）。
-pub(crate) async fn execute_prepared_background_ocr_gated<FGate>(
+pub(super) async fn execute_prepared_background_ocr_gated<FGate>(
     db: &crate::storage::Db,
     frame_id: i64,
     expected_primary: &str,
@@ -425,7 +425,7 @@ where
 
 /// 后台云端 OCR 单次尝试门禁辅助（保留给单测及单次派发调用，直接复用 `gate_and_reserve_single_http_attempt`）。
 #[cfg(test)]
-pub(crate) async fn verify_reserve_and_dispatch_background_ocr<FGate, FCall, Fut, T>(
+pub(super) async fn verify_reserve_and_dispatch_background_ocr<FGate, FCall, Fut, T>(
     db: &crate::storage::Db,
     frame_id: i64,
     expected_primary: &str,

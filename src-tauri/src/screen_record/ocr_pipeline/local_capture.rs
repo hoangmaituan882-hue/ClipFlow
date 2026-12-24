@@ -476,7 +476,7 @@ fn extract_safe_ocr_blocks(
 /// 本地脱敏与像素涂黑统一评估（供 `run_local_capture_ocr` 与专项安全测试共用，Stage 6 专项复核 2）：
 /// - 若存在零面积/越界敏感框，或单个 block 未命中但合并后的 `raw_text`/`plain_text` 检出敏感凭证（跨块拆分），
 ///   一律保守判为 `CheckFailed`，防止未涂黑原图落盘或进入云端队列。
-pub(crate) fn evaluate_local_redaction_and_mask(
+pub(super) fn evaluate_local_redaction_and_mask(
     image: &mut RgbaImage,
     res: &OcrResult,
     auto_redact: bool,
@@ -528,7 +528,7 @@ pub fn run_local_capture_ocr(
     run_local_capture_ocr_with_override(app, image, auto_redact, None)
 }
 
-pub(crate) fn run_local_capture_ocr_with_override(
+pub(super) fn run_local_capture_ocr_with_override(
     app: &AppHandle,
     image: &mut RgbaImage,
     auto_redact: bool,

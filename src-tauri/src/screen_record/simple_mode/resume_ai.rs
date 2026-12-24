@@ -8,6 +8,7 @@ use crate::platform;
 use crate::storage::screen_record::{self as repo, SrFrameItem, SrSessionItem};
 
 use super::*;
+
 // ───────────────────────── Resume 主题现场唤回面板（1:1 Screencap ResumePalette） ─────────────────────────
 
 struct ResumeCoverSeed {

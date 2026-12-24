@@ -7,6 +7,7 @@ use crate::error::AppResult;
 use crate::storage::screen_record::{self as repo, SrFrameItem, SrSessionItem};
 
 use super::*;
+
 // ───────────────────────── 对外查询接口 ─────────────────────────
 
 pub(super) fn apply_deduped_cover_fallback(all_moments: &mut [SimpleMoment], frames: &[SrFrameItem]) {

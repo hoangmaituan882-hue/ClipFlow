@@ -11,7 +11,7 @@ use super::*;
 
 /// 动态表操作目标：主表 `sr_segments` 或版本化重建暂存表 `sr_segments_staging`（B3 / P1-10）。
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum SegmentTable<'a> {
+pub(super) enum SegmentTable<'a> {
     Main,
     Staging(&'a str),
 }
@@ -27,7 +27,7 @@ impl SegmentTable<'_> {
 
 /// 发起动态 AI 请求前的阻断分类，确保隐私排除 / 离线撤权 / 目标缺失与真实远程失败严格区分（B5 / P1-10）。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum DispatchBlockReason {
+pub(super) enum DispatchBlockReason {
     OfflineOrRevoked(String),
     ModelUnavailable(String),
     TargetMissing(String),
@@ -47,7 +47,7 @@ impl DispatchBlockReason {
 
 /// 单段动态归纳的结构化执行结果（B4 / B5 / P1-10）。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SegmentRunOutcome {
+pub(super) enum SegmentRunOutcome {
     Completed(i64),
     SkippedNoActivityOrPrivacy(String),
     PausedOfflineOrRevoked(String),
@@ -65,7 +65,7 @@ pub(crate) enum SegmentRunOutcome {
 
 /// 批次调度器对单段结果的统一状态转移决策（生产调度循环与 B5 回归测试共用同一纯逻辑）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct BatchStepEffects {
+pub(super) struct BatchStepEffects {
     pub done_delta: usize,
     pub failed_delta: usize,
     pub pause_batch: bool,
@@ -75,13 +75,13 @@ pub(crate) struct BatchStepEffects {
 /// 自动归纳每日预算写库结果分类（B5-A）：
 /// 预算持久化失败时绝不伪造达到上限并关闭 `auto_summarize`，而是暂停批次等待恢复。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AutoBudgetUpdate {
+pub(super) enum AutoBudgetUpdate {
     Continue,
     BudgetExhaustedDisableAuto,
     PauseLocalDbError,
 }
 
-pub(crate) fn evaluate_auto_daily_budget_update(res: AppResult<i64>) -> AutoBudgetUpdate {
+pub(super) fn evaluate_auto_daily_budget_update(res: AppResult<i64>) -> AutoBudgetUpdate {
     match res {
         Ok(daily_fails) if daily_fails >= AUTO_DAILY_FAILURE_BUDGET => {
             AutoBudgetUpdate::BudgetExhaustedDisableAuto
@@ -93,7 +93,7 @@ pub(crate) fn evaluate_auto_daily_budget_update(res: AppResult<i64>) -> AutoBudg
 
 /// 将 `ai::execute_prepared_stream_gated_typed` 的错误精确映射为 `SegmentRunOutcome`（B5-A）：
 /// 本地构造失败（无效 URL/协议/请求头）与门禁拦截绝不计为远程失败、不扣每日预算。
-pub(crate) fn classify_stream_dispatch_error(
+pub(super) fn classify_stream_dispatch_error(
     err: ai::AttemptDispatchError,
     attempts_allowed: usize,
     pre_block: Option<DispatchBlockReason>,
@@ -142,7 +142,7 @@ pub(crate) fn classify_stream_dispatch_error(
     }
 }
 
-pub(crate) fn classify_batch_step_outcome(
+pub(super) fn classify_batch_step_outcome(
     outcome: &SegmentRunOutcome,
     auto_triggered: bool,
 ) -> BatchStepEffects {

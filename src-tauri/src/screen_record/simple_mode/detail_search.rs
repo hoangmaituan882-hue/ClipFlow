@@ -8,6 +8,7 @@ use crate::screen_record::rules;
 use crate::storage::screen_record::{self as repo, SrFrameItem, SrSessionItem};
 
 use super::*;
+
 /// 查询单个主题的跨日动态流（从最新到最早）：
 /// - `days <= 0` 表示查「全部历史」（对齐 Screencap `ThreadDetailView`），`> 0` 表示查对应天数范围；
 /// - 单次读取全范围会话计算出精确的 `total_ms` / `active_day_count` / `total_moment_count`，

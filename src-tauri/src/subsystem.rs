@@ -172,7 +172,7 @@ impl<C> LifecycleRegistry<C> {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn snapshot(&self) -> Vec<SubsystemRecord> {
         self.inner.lock().records.clone()
     }

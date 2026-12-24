@@ -12,7 +12,7 @@ use super::*;
 
 /// 已在本地完成服务商精确解析、密钥读取、HTTP 客户端构造与图片编码的云端 OCR 目标（B1 / B2）。
 /// 后续通过最终门禁后直接发出 HTTP 请求，不再获取 DB 锁或重新编码图片。
-pub(crate) enum PreparedCloudOcrTarget {
+pub(super) enum PreparedCloudOcrTarget {
     SiliconFlow {
         canonical: String,
         target_fingerprint: String,
@@ -52,7 +52,7 @@ impl PreparedCloudOcrTarget {
 /// 纯内存实时评估后台云端 OCR 最终门禁（B1-A）：
 /// 基于单次 `Settings` 快照与取消标志完成全部判断，绝不调用 `ocr::status`、`availability` 或任何密钥读库，
 /// 彻底消除默认 `auto` 引擎在最终门禁内重新获取 DB 锁导致的撤权/离线/取消竞态窗口。
-pub(crate) fn evaluate_live_ocr_gate_in_memory(
+pub(super) fn evaluate_live_ocr_gate_in_memory(
     st: &crate::settings::Settings,
     stopped: bool,
     prepared_primary: &str,

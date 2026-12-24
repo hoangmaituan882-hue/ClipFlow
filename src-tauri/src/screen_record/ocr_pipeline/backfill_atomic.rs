@@ -428,7 +428,7 @@ pub(super) fn snapshot_matches_precondition(
 /// 本地 OCR 失败统一判定（P0-2）：
 /// 无论 `auto_redact_sensitive` 开关状态如何，全部本地引擎均失败时绝不可提交为 `done`；
 /// 开启自动涂黑且脱敏检查失败时亦必须标为 `failed`。
-pub(crate) fn evaluate_local_ocr_failure(
+pub(super) fn evaluate_local_ocr_failure(
     used_auto_redact: bool,
     ocr_succeeded: bool,
     redaction_state: RedactionCheckState,

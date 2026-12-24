@@ -6,6 +6,7 @@ use rusqlite::{params, Connection};
 use crate::storage::screen_record::SrSessionItem;
 
 use super::*;
+
 // 仿照 Screencap（UnderstandingConfig.hardGap = 10m、DayTimeline.detourMinutes = 4.5m、DayChapters.shortMinutes = 6m）
 // 将同一意图的连续工作自然收敛为 5～25 分钟一条完整动态，消除高频切窗导致的数十秒碎卡刷屏。
 const DIRECT_MERGE_GAP_MS: i64 = 10 * 60_000;

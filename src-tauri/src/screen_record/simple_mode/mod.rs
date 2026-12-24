@@ -6,9 +6,6 @@
 //! - 用户的主题重命名 / 合并 / 分类 / 时刻改派保存在 `kv` 表的 `sr_simple_threads_v1` 中，
 //!   而拆分时段、删除时刻直接作用于共享的 `sr_sessions` / `sr_frames`，与完整模式实时一致。
 
-const KV_KEY: &str = "sr_simple_threads_v1";
-const HEADLINE_KV_KEY: &str = "sr_simple_headlines_v1";
-
 mod day_queries;
 mod detail_search;
 mod episodes;

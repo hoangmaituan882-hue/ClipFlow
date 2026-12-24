@@ -218,7 +218,7 @@ fn cloud_ocr_requests_kv_key(day_key: &str) -> String {
 }
 
 /// 读取持久化在 SQLite `kv` 中的当日云端 OCR 请求次数（按请求尝试计数，重启不重置，P2-04 / D5）。
-pub(crate) fn get_daily_cloud_ocr_requests(conn: &rusqlite::Connection, day_key: &str) -> u32 {
+pub(super) fn get_daily_cloud_ocr_requests(conn: &rusqlite::Connection, day_key: &str) -> u32 {
     crate::storage::kv_get(conn, &cloud_ocr_requests_kv_key(day_key))
         .ok()
         .flatten()
@@ -227,7 +227,7 @@ pub(crate) fn get_daily_cloud_ocr_requests(conn: &rusqlite::Connection, day_key:
 }
 
 /// 在发起远程云端 OCR 请求前原子校验并预扣当日请求预算（无论成功或失败均计入，重启持久化，P2-04 / D5）。
-pub(crate) fn try_consume_daily_cloud_ocr_budget(
+pub(super) fn try_consume_daily_cloud_ocr_budget(
     conn: &rusqlite::Connection,
     day_key: &str,
     daily_cap: u32,
@@ -242,7 +242,7 @@ pub(crate) fn try_consume_daily_cloud_ocr_budget(
 }
 
 /// 若预算预留后在最终发送前被撤权/切换离线拦截，释放已预留的名额（B1）。
-pub(crate) fn release_daily_cloud_ocr_budget(
+pub(super) fn release_daily_cloud_ocr_budget(
     conn: &rusqlite::Connection,
     day_key: &str,
 ) -> AppResult<u32> {
@@ -253,7 +253,7 @@ pub(crate) fn release_daily_cloud_ocr_budget(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LiveOcrGate {
+pub(super) struct LiveOcrGate {
     pub allowed: bool,
     pub offline: bool,
     pub primary: String,
@@ -262,21 +262,21 @@ pub(crate) struct LiveOcrGate {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AttemptGateDecision {
+pub(super) enum AttemptGateDecision {
     Allow,
     PausedRequeue,
     Skipped,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum BackgroundOcrDispatch<T> {
+pub(super) enum BackgroundOcrDispatch<T> {
     Dispatched(T),
     PausedRequeue,
     Skipped,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum BackgroundOcrOutcome {
+pub(super) enum BackgroundOcrOutcome {
     Upgraded(String),
     PausedRequeue,
     Skipped,
@@ -284,7 +284,7 @@ pub(crate) enum BackgroundOcrOutcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UpgradeWorkerAction {
+pub(super) enum UpgradeWorkerAction {
     ClearAndPause,
     PauseKeepQueue,
     Run,
@@ -292,7 +292,7 @@ pub(crate) enum UpgradeWorkerAction {
 
 /// 统一判定后台云端 OCR 队列在当前授权/模式/离线/首选引擎下的动作（P2-04）：
 /// 离线态暂停全部云端/自定义 VLM 引擎且保留队列不误耗、不触发熔断。
-pub(crate) fn decide_upgrade_worker_action(
+pub(super) fn decide_upgrade_worker_action(
     allow_cloud_ocr: bool,
     mode: &str,
     offline: bool,

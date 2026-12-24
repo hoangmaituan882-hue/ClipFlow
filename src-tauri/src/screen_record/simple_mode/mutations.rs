@@ -7,6 +7,7 @@ use crate::platform;
 use crate::storage::screen_record::{self as repo, SrSessionItem};
 
 use super::*;
+
 // ───────────────────────── 主题与时刻纠偏（写共享数据库） ─────────────────────────
 
 pub fn rename_thread(conn: &Connection, thread_key: &str, new_name: &str) -> AppResult<()> {

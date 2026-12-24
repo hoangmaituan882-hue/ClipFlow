@@ -130,7 +130,7 @@ pub(crate) fn strip_reasoning_text(raw: &str) -> String {
 }
 
 /// 判断一段摘要文本是否明显属于泄露的模型思考/审题草稿而非面向用户的人话摘要。
-pub(crate) fn is_malformed_summary_text(text: &str) -> bool {
+pub(super) fn is_malformed_summary_text(text: &str) -> bool {
     let t = text.trim();
     if t.is_empty() {
         return true;

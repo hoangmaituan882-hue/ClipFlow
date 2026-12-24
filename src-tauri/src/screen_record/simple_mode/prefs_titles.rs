@@ -8,6 +8,10 @@ use crate::screen_record::rules;
 use crate::storage::screen_record::SrSessionItem;
 
 use super::*;
+
+const KV_KEY: &str = "sr_simple_threads_v1";
+const HEADLINE_KV_KEY: &str = "sr_simple_headlines_v1";
+
 // ───────────────────────── Prefs 读写 ─────────────────────────
 
 pub(super) fn load_prefs(conn: &Connection) -> SimplePrefs {

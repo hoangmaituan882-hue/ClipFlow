@@ -20,7 +20,7 @@ use super::*;
 // ───────────────────────── 单段归纳 + 向后语义合并 ─────────────────────────
 
 /// 单段归纳前置加载与隐私校验结果（供生产 `summarize_segment_once_in` 与 B5 回归测试共用，杜绝测试绕过生产判定）。
-pub(crate) enum SegmentPrecheckResult {
+pub(super) enum SegmentPrecheckResult {
     Ready {
         seg: DynamicsSegmentRow,
         prev_summary: Option<(i64, String, String)>,
@@ -29,7 +29,7 @@ pub(crate) enum SegmentPrecheckResult {
     Missing,
 }
 
-pub(crate) fn precheck_segment_in_db(
+pub(super) fn precheck_segment_in_db(
     conn: &Connection,
     table: SegmentTable<'_>,
     segment_id: i64,
