@@ -38,9 +38,19 @@ export function formatDateTime(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** 与 dayGroup 1:1 对应的语言无关分组键：'today' | 'yesterday' | 'thisWeek' | 'YYYY-MM'。 */
+export function dayGroupKey(ms: number, now = Date.now()): string {
+  const d = new Date(ms);
+  const today = new Date(now);
+  if (d.toDateString() === today.toDateString()) return 'today';
+  if (d.toDateString() === new Date(now - 86400000).toDateString()) return 'yesterday';
+  if (now - ms < 7 * 86400000) return 'thisWeek';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
 /** 日期分组标题：今天 / 昨天 / 本周 / 更早的按月。 */
-export function dayGroup(ms: number, now = Date.now()): string {
-  const t = i18n.t.bind(i18n);
+export function dayGroup(ms: number, now = Date.now(), lang?: string): string {
+  const t = lang ? i18n.getFixedT(lang) : i18n.t.bind(i18n);
   const d = new Date(ms);
   const today = new Date(now);
   if (d.toDateString() === today.toDateString()) return t('time.today');

@@ -119,6 +119,7 @@ function findTruncatedTipTrigger(node: EventTarget | null): HTMLElement | null {
 }
 
 function isTriggerDisabled(el: HTMLElement): boolean {
+  if (el.dataset.tipAllowDisabled === 'true') return false;
   return (
     el.getAttribute('aria-disabled') === 'true' ||
     el.classList.contains('is-disabled') ||

@@ -450,6 +450,8 @@ export interface CaptureSettings {
   toolbarStyle: 'glass' | 'frosted' | 'flat';
   finishAction: 'copy' | 'copyAndSave';
   saveToLibrary: boolean;
+  /** 截图库待机自动识字（复用 screenRecord.idleOcrAfterSecs 空闲时长） */
+  libraryAutoOcr: boolean;
   saveDirectory: string | null;
   fileNameTemplate: string;
   imageFormat: 'png' | 'jpg';
@@ -770,6 +772,15 @@ export interface ShotPage {
   items: Shot[];
   nextCursor: string | null;
   total: number;
+}
+
+export interface LibraryOcrStatus {
+  running: boolean;
+  autoIdle: boolean;
+  activeGroup: string | null;
+  processed: number;
+  total: number;
+  pendingCount: number;
 }
 
 // ───────────────────────── 识字 / 翻译 ─────────────────────────

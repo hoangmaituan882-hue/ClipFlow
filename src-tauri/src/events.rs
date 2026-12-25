@@ -51,6 +51,8 @@ pub const SYNC_CHANGED: &str = "sync-changed";
 pub const UPDATE_STATUS: &str = "update-status";
 
 pub const LIBRARY_CHANGED: &str = "library-changed";
+/// 截图库批量/空闲本地识字进度
+pub const LIBRARY_OCR_PROGRESS: &str = "library-ocr-progress";
 pub const OCR_JOB: &str = "ocr-job";
 pub const OCR_HISTORY_CHANGED: &str = "ocr-history-changed";
 /// PaddleOCR 引擎下载进度

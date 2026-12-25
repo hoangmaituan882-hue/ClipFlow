@@ -214,6 +214,21 @@ pub fn set_ocr_text(conn: &Connection, id: i64, text: &str) -> AppResult<()> {
     reindex(conn, id)
 }
 
+/// 仅当截图仍处于待识字状态（`ocr_text IS NULL`）时写入识字结果并重建 FTS 索引；
+/// 若记录已被删除或已包含手动/云端识字文本，则安全跳过并返回 `Ok(false)`。
+pub fn set_ocr_text_if_pending(conn: &Connection, id: i64, text: &str) -> AppResult<bool> {
+    let changed = conn.execute(
+        "UPDATE screenshots SET ocr_text = ?1 WHERE id = ?2 AND ocr_text IS NULL",
+        params![text, id],
+    )?;
+    if changed > 0 {
+        reindex(conn, id)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 fn reindex(conn: &Connection, id: i64) -> AppResult<()> {
     let (ocr, note, app): (Option<String>, Option<String>, Option<String>) = conn.query_row(
         "SELECT ocr_text, note, source_app FROM screenshots WHERE id = ?1",
@@ -255,4 +270,158 @@ pub fn referenced_files(conn: &Connection) -> AppResult<Vec<String>> {
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     Ok(files)
+}
+
+/// 统计待识字的非 GIF 截图数量（`ocr_text IS NULL` 表示尚未识字；空串 `""` 表示已识字且无文字）。
+pub fn pending_ocr_count(conn: &Connection) -> AppResult<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM screenshots WHERE ocr_text IS NULL AND kind != 'gif'",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// 列出待识字的非 GIF 截图 ID（按 `created_at DESC, id DESC` 排序）。
+/// 传入 `filter_ids` 时仅筛选该集合中尚未识字的记录，超过 400 条自动分块以规避 SQLite 参数上限。
+pub fn list_pending_ocr_ids(
+    conn: &Connection,
+    filter_ids: Option<&[i64]>,
+    limit: usize,
+) -> AppResult<Vec<i64>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let Some(ids) = filter_ids else {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM screenshots
+             WHERE ocr_text IS NULL AND kind != 'gif'
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map([limit as i64], |r| r.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        return Ok(rows);
+    };
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut pairs: Vec<(i64, i64)> = Vec::new();
+    for chunk in ids.chunks(400) {
+        let placeholders = (1..=chunk.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, created_at FROM screenshots
+             WHERE id IN ({placeholders}) AND ocr_text IS NULL AND kind != 'gif'
+             ORDER BY created_at DESC, id DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        pairs.extend(rows);
+    }
+    pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    pairs.dedup_by_key(|p| p.0);
+    pairs.truncate(limit);
+    Ok(pairs.into_iter().map(|(id, _)| id).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Db;
+
+    fn sample_shot(file: &str, kind: &str) -> NewShot {
+        NewShot {
+            file_path: file.into(),
+            thumb_path: None,
+            width: 800,
+            height: 600,
+            size_bytes: 1024,
+            kind: kind.into(),
+            source_app: Some("TestApp".into()),
+            has_annotations: false,
+        }
+    }
+
+    #[test]
+    fn pending_ocr_queries_and_empty_ocr_completion() {
+        let db = Db::open_in_memory().unwrap();
+        db.with(|c| {
+            let id1 = insert(c, &sample_shot("screenshots/a.png", "normal"))?;
+            let id2 = insert(c, &sample_shot("screenshots/b.png", "longshot"))?;
+            let gif_id = insert(c, &sample_shot("screenshots/c.gif", "gif"))?;
+
+            assert_eq!(pending_ocr_count(c)?, 2);
+            assert_eq!(list_pending_ocr_ids(c, None, 10)?, vec![id2, id1]);
+            assert!(list_pending_ocr_ids(c, Some(&[]), 10)?.is_empty());
+            assert_eq!(
+                list_pending_ocr_ids(c, Some(&[id1, gif_id]), 10)?,
+                vec![id1]
+            );
+
+            // 写入空串表示已识字但画面无文字，应标记为 ocr_text IS NOT NULL，不再重复识字
+            set_ocr_text(c, id1, "")?;
+            assert_eq!(pending_ocr_count(c)?, 1);
+            assert_eq!(list_pending_ocr_ids(c, None, 10)?, vec![id2]);
+            assert!(list_pending_ocr_ids(c, Some(&[id1]), 10)?.is_empty());
+
+            // 超过 400 个过滤 ID 时分块查询正常
+            let mut large_filter: Vec<i64> = (10_000..10_450).collect();
+            large_filter.push(id2);
+            large_filter.push(id1);
+            assert_eq!(list_pending_ocr_ids(c, Some(&large_filter), 10)?, vec![id2]);
+
+            set_ocr_text(c, id2, "recognized text")?;
+            assert_eq!(pending_ocr_count(c)?, 0);
+            assert!(list_pending_ocr_ids(c, None, 10)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn set_ocr_text_if_pending_preserves_existing_and_handles_deleted() {
+        let db = Db::open_in_memory().unwrap();
+        db.with(|c| {
+            let id1 = insert(c, &sample_shot("screenshots/p1.png", "normal"))?;
+            let id2 = insert(c, &sample_shot("screenshots/p2.png", "normal"))?;
+
+            // 待识字记录可正常写入并建立 FTS 索引
+            assert!(set_ocr_text_if_pending(c, id1, "local ocr text")?);
+            assert_eq!(get(c, id1)?.ocr_text.as_deref(), Some("local ocr text"));
+            let hits = query(
+                c,
+                &ShotQuery {
+                    keyword: Some("local".into()),
+                    limit: 10,
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(hits.items.len(), 1);
+            assert_eq!(hits.items[0].id, id1);
+
+            // 已有手动/云端识字文本（含空串）绝不被覆盖
+            set_ocr_text(c, id2, "cloud high accuracy")?;
+            assert!(!set_ocr_text_if_pending(c, id2, "stale local")?);
+            assert_eq!(get(c, id2)?.ocr_text.as_deref(), Some("cloud high accuracy"));
+
+            let id3 = insert(c, &sample_shot("screenshots/p3.png", "normal"))?;
+            assert!(set_ocr_text_if_pending(c, id3, "")?);
+            assert!(!set_ocr_text_if_pending(c, id3, "later text")?);
+            assert_eq!(get(c, id3)?.ocr_text.as_deref(), Some(""));
+
+            // 已删除或不存在的行返回 Ok(false)，不报 NotFound/QueryReturnedNoRows
+            delete(c, id1)?;
+            assert!(!set_ocr_text_if_pending(c, id1, "ghost")?);
+            assert!(!set_ocr_text_if_pending(c, 999_999, "missing")?);
+            Ok(())
+        })
+        .unwrap();
+    }
 }

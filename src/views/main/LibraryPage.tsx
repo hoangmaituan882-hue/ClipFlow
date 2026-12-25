@@ -1,22 +1,32 @@
 // 截图库：每次截图都会存一份，按日期分组浏览；双击用编辑器打开。
 
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Copy, Download, FolderOpen, Images, PenLine, Pin, ScanText, Star, Trash2 } from 'lucide-react';
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Copy, Download, FolderOpen, Images, Pause, PenLine, Pin, ScanText, Star, Trash2 } from 'lucide-react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { dayGroup, formatBytes, formatDateTime } from '@/lib/format';
+import { useEvent } from '@/lib/events';
+import { dayGroup, dayGroupKey, formatBytes, formatDateTime } from '@/lib/format';
 import { editor, library } from '@/lib/ipc';
 import { captureFlipRects, playFlipRects, useMotionStore } from '@/lib/motion';
 import { assetUrl, modKey } from '@/lib/platform';
 import { useShots } from '@/lib/queries';
-import type { Shot } from '@/lib/types';
+import { useSettings, useSettingsStore } from '@/lib/settings';
+import type { LibraryOcrStatus, Settings, Shot } from '@/lib/types';
 import { Button, EmptyState, SearchField, Spinner } from '@/ui/controls';
 import { FloatingContextMenu, confirmDialog, notify, type MenuItemSpec } from '@/ui/overlays';
 import { useCardDrag, useKeyHeld, useMultiPick } from '@/views/clipboard-panel/cardGestures';
 import { ghostItem, PickBar, PickCheck, usePickKeys } from '@/views/clipboard-panel/PickBar';
 
+import { LibraryGroupOcrPill } from './LibraryGroupOcrPill';
+
 type Filter = 'all' | 'favorite' | 'longshot' | 'gif';
+const IDLE_OCR_DELAYS = [60, 120, 180, 300] as const;
+
+type LibraryCtxMenu =
+  | { kind: 'shot'; shot: Shot; x: number; y: number }
+  | { kind: 'ocr'; groupKey: string; x: number; y: number };
 
 /** 与 main.css `.lib-grid` (`minmax(196px, 1fr)`, `gap: var(--cn-space-4)` = 16px) 对齐 */
 const LIB_MIN_COL = 196;
@@ -26,11 +36,13 @@ const LIB_HEADER_H = 32;
 const LIB_META_H = 32;
 
 type LibRow =
-  | { kind: 'header'; key: string; title: string }
+  | { kind: 'header'; key: string; groupKey: string; title: string; pendingIds: number[] }
   | { kind: 'row'; key: string; items: Shot[]; startIdx: number; isLastInGroup: boolean };
 
 export function LibraryPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const qc = useQueryClient();
+  const settings = useSettings();
   const [keyword, setKeyword] = useState('');
   const [debounced, setDebounced] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
@@ -41,7 +53,87 @@ export function LibraryPage() {
   /** 鼠标停在上面、正在播放的那张 GIF */
   const [playing, setPlaying] = useState<number | null>(null);
   /** 页面共享单一右键菜单状态 */
-  const [ctxMenu, setCtxMenu] = useState<{ shot: Shot; x: number; y: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<LibraryCtxMenu | null>(null);
+  const [liveOcr, setLiveOcr] = useState<LibraryOcrStatus | null>(null);
+  const [ocrActionBusy, setOcrActionBusy] = useState(false);
+  const ocrEventSeqRef = useRef(0);
+  const prevOcrRunningRef = useRef(false);
+
+  const ocrStatusQuery = useQuery({
+    queryKey: ['library-ocr-status'],
+    queryFn: library.ocrStatus,
+    staleTime: 10_000,
+  });
+  const ocrStatus = liveOcr ?? ocrStatusQuery.data ?? null;
+
+  useEvent('library-ocr-progress', (st) => {
+    ocrEventSeqRef.current += 1;
+    qc.setQueryData<LibraryOcrStatus>(['library-ocr-status'], st);
+    setLiveOcr(st.running ? st : null);
+    if (prevOcrRunningRef.current && !st.running) {
+      void qc.invalidateQueries({ queryKey: ['library-ocr-status'] });
+    }
+    prevOcrRunningRef.current = st.running;
+  });
+
+  useEvent('library-changed', () => {
+    void qc.invalidateQueries({
+      queryKey: ['library-ocr-status'],
+      refetchType: !document.hidden ? 'active' : 'none',
+    });
+  });
+
+  const startOcr = useCallback(
+    async (groupKey: string | null, shotIds: number[] | null) => {
+      if (ocrActionBusy) return;
+      setOcrActionBusy(true);
+      const seqAtCall = ocrEventSeqRef.current;
+      try {
+        const st = await library.ocrBackfillStart({ shotIds, groupKey });
+        if (ocrEventSeqRef.current === seqAtCall) {
+          qc.setQueryData<LibraryOcrStatus>(['library-ocr-status'], st);
+          setLiveOcr(st.running ? st : null);
+          prevOcrRunningRef.current = st.running;
+        }
+      } catch (err) {
+        notify.error(err);
+      } finally {
+        setOcrActionBusy(false);
+      }
+    },
+    [ocrActionBusy, qc],
+  );
+
+  const startGroupOcr = useCallback(
+    (groupKey: string, shotIds: number[]) => {
+      void startOcr(groupKey, shotIds);
+    },
+    [startOcr],
+  );
+
+  const cancelOcr = useCallback(() => {
+    if (ocrActionBusy) return;
+    setOcrActionBusy(true);
+    const seqAtCall = ocrEventSeqRef.current;
+    void library
+      .ocrBackfillCancel()
+      .then((st) => {
+        if (ocrEventSeqRef.current === seqAtCall) {
+          qc.setQueryData<LibraryOcrStatus>(['library-ocr-status'], st);
+          setLiveOcr(st.running ? st : null);
+          prevOcrRunningRef.current = st.running;
+        }
+      })
+      .catch(notify.error)
+      .finally(() => setOcrActionBusy(false));
+  }, [ocrActionBusy, qc]);
+
+  const openOcrMenu = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>, groupKey: string) => {
+      setCtxMenu({ kind: 'ocr', groupKey, x: e.clientX, y: e.clientY });
+    },
+    [],
+  );
 
   useEffect(() => {
     return () => {
@@ -74,15 +166,16 @@ export function LibraryPage() {
   const total = query.data?.pages[0]?.total ?? 0;
 
   const groups = useMemo(() => {
-    const out: { title: string; items: Shot[] }[] = [];
+    const now = Date.now();
+    const out: { groupKey: string; title: string; items: Shot[] }[] = [];
     for (const s of shots) {
-      const title = dayGroup(s.createdAt);
+      const groupKey = dayGroupKey(s.createdAt, now);
       const last = out[out.length - 1];
-      if (last?.title === title) last.items.push(s);
-      else out.push({ title, items: [s] });
+      if (last?.groupKey === groupKey) last.items.push(s);
+      else out.push({ groupKey, title: dayGroup(s.createdAt, now, i18n.language), items: [s] });
     }
     return out;
-  }, [shots]);
+  }, [shots, i18n.language]);
 
   const run = (p: Promise<unknown>) => void p.catch(notify.error);
 
@@ -115,15 +208,24 @@ export function LibraryPage() {
   const cardWidth = (effectiveWidth - (cols - 1) * LIB_GAP) / cols;
   const cardHeight = Math.round(cardWidth * (10 / 16) + LIB_META_H);
 
+  const loadedPendingCount = useMemo(
+    () => shots.reduce((n, s) => (s.kind !== 'gif' && s.ocrText == null ? n + 1 : n), 0),
+    [shots],
+  );
+  const totalPending = Math.max(ocrStatus?.pendingCount ?? 0, loadedPendingCount);
+
   const rows = useMemo<LibRow[]>(() => {
     const out: LibRow[] = [];
     for (const g of groups) {
-      out.push({ kind: 'header', key: `h:${g.title}`, title: g.title });
+      const pendingIds = g.items
+        .filter((s) => s.kind !== 'gif' && s.ocrText == null)
+        .map((s) => s.id);
+      out.push({ kind: 'header', key: `h:${g.groupKey}`, groupKey: g.groupKey, title: g.title, pendingIds });
       for (let i = 0; i < g.items.length; i += cols) {
         const slice = g.items.slice(i, i + cols);
         out.push({
           kind: 'row',
-          key: `r:${g.title}:${i}`,
+          key: `r:${g.groupKey}:${i}`,
           items: slice,
           startIdx: i,
           isLastInGroup: i + cols >= g.items.length,
@@ -132,6 +234,15 @@ export function LibraryPage() {
     }
     return out;
   }, [groups, cols]);
+
+  const firstPendingGroupKey = useMemo(() => {
+    for (const row of rows) {
+      if (row.kind === 'header' && row.pendingIds.length > 0) {
+        return row.groupKey;
+      }
+    }
+    return null;
+  }, [rows]);
 
   const virt = useVirtualizer({
     count: rows.length,
@@ -257,7 +368,7 @@ export function LibraryPage() {
   const openContextMenu = (e: React.MouseEvent, shot: Shot) => {
     e.preventDefault();
     e.stopPropagation();
-    setCtxMenu({ shot, x: e.clientX, y: e.clientY });
+    setCtxMenu({ kind: 'shot', shot, x: e.clientX, y: e.clientY });
   };
 
   // 卡片的回调都走这个不变的对象（里面转给每次渲染的最新版本），卡片才能 memo：
@@ -281,6 +392,87 @@ export function LibraryPage() {
   // GIF 是动图：不能进编辑器、不能另存成图片；复制是按文件复制，贴图、识字用第一帧
   const ctxMenuItems = useMemo<MenuItemSpec[]>(() => {
     if (!ctxMenu) return [];
+    if (ctxMenu.kind === 'ocr') {
+      const autoFlag = settings?.capture.libraryAutoOcr ?? true;
+      const idleSecs = settings?.screenRecord.idleOcrAfterSecs ?? 120;
+      const autoEnabled = Boolean(autoFlag) && idleSecs > 0;
+      const hasCustomDelay =
+        autoEnabled && idleSecs > 0 && !(IDLE_OCR_DELAYS as readonly number[]).includes(idleSecs);
+      const groupRow = rows.find((r) => r.kind === 'header' && r.groupKey === ctxMenu.groupKey);
+      const livePendingCount = groupRow && groupRow.kind === 'header' ? groupRow.pendingIds.length : 0;
+      const patchSettings = (mutate: (d: Settings) => void) => {
+        if (!settings) return;
+        actions.run(useSettingsStore.getState().update(mutate));
+      };
+      const items: MenuItemSpec[] = [];
+      if (ocrStatus?.running) {
+        items.push(
+          {
+            label: t('library.ocrMenu.pause'),
+            icon: Pause,
+            disabled: ocrActionBusy,
+            onSelect: cancelOcr,
+          },
+          { separator: true },
+        );
+      }
+      items.push(
+        {
+          label: t('library.ocrMenu.autoOnIdle'),
+          selected: autoEnabled,
+          disabled: !settings,
+          onSelect: () => {
+            patchSettings((d) => {
+              if (autoEnabled) {
+                d.capture.libraryAutoOcr = false;
+              } else {
+                d.capture.libraryAutoOcr = true;
+                if ((d.screenRecord.idleOcrAfterSecs ?? 120) <= 0) {
+                  d.screenRecord.idleOcrAfterSecs = 120;
+                }
+              }
+            });
+          },
+        },
+        { separator: true },
+        ...IDLE_OCR_DELAYS.map((secs) => ({
+          label: t(`library.ocrMenu.delay${secs}`),
+          selected: autoEnabled && idleSecs === secs,
+          disabled: !settings,
+          onSelect: () => {
+            patchSettings((d) => {
+              d.screenRecord.idleOcrAfterSecs = secs;
+              d.capture.libraryAutoOcr = true;
+            });
+          },
+        })),
+      );
+      if (hasCustomDelay) {
+        items.push({
+          label: t('library.ocrMenu.delayCustom', { secs: idleSecs }),
+          selected: true,
+          disabled: !settings,
+          onSelect: () => {
+            patchSettings((d) => {
+              d.screenRecord.idleOcrAfterSecs = idleSecs;
+              d.capture.libraryAutoOcr = true;
+            });
+          },
+        });
+      }
+      if (totalPending > livePendingCount && !ocrStatus?.running) {
+        items.push(
+          { separator: true },
+          {
+            label: t('library.ocrMenu.runAll', { count: totalPending }),
+            icon: ScanText,
+            disabled: ocrActionBusy,
+            onSelect: () => void startOcr(null, null),
+          },
+        );
+      }
+      return items;
+    }
     const s = shots.find((x) => x.id === ctxMenu.shot.id) ?? ctxMenu.shot;
     return [
       ...(s.kind === 'gif' ? [] : [{ label: t('library.edit'), icon: PenLine, onSelect: () => actions.openEditor(s) }]),
@@ -294,7 +486,7 @@ export function LibraryPage() {
       { separator: true },
       { label: t('common.delete'), icon: Trash2, danger: true, onSelect: () => actions.remove(s) },
     ];
-  }, [ctxMenu, shots, t, actions]);
+  }, [ctxMenu, shots, rows, t, actions, settings, totalPending, ocrStatus?.running, ocrActionBusy, startOcr, cancelOcr]);
 
   return (
     <section className="page">
@@ -345,8 +537,23 @@ export function LibraryPage() {
                       paddingBottom: 8,
                     }}
                   >
-                    <div className="lib-group__title" style={{ position: 'static', marginBottom: 0 }}>
-                      {row.title}
+                    <div className="lib-group__bar">
+                      <div className="lib-group__title" style={{ position: 'static', marginBottom: 0 }}>
+                        {row.title}
+                      </div>
+                      {filter !== 'gif' && (
+                        <LibraryGroupOcrPill
+                          groupKey={row.groupKey}
+                          groupTitle={row.title}
+                          pendingIds={row.pendingIds}
+                          isGlobalProgressTarget={row.groupKey === firstPendingGroupKey}
+                          status={ocrStatus}
+                          busy={ocrActionBusy}
+                          onStartGroup={startGroupOcr}
+                          onCancel={cancelOcr}
+                          onContextMenu={openOcrMenu}
+                        />
+                      )}
                     </div>
                   </div>
                 );

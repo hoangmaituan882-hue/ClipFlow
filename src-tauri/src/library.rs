@@ -46,6 +46,9 @@ pub fn add(
     };
     let id = st.db.with(|c| screenshots::insert(c, &shot))?;
     let _ = app.emit(events::LIBRARY_CHANGED, ());
+    if kind != KIND_GIF {
+        crate::library_ocr::notify_idle_watcher();
+    }
     Ok(id)
 }
 

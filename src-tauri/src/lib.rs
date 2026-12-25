@@ -31,6 +31,7 @@ mod imaging;
 mod input_stats;
 mod island;
 mod library;
+mod library_ocr;
 mod lifecycle;
 mod logging;
 mod longshot;
@@ -414,6 +415,9 @@ pub fn run() {
             commands::library::library_save_as,
             commands::library::library_reveal,
             commands::library::library_ocr,
+            commands::library::library_ocr_status,
+            commands::library::library_ocr_backfill_start,
+            commands::library::library_ocr_backfill_cancel,
             commands::library::ocr_current_job,
             commands::library::ocr_rerun,
             commands::library::ocr_save_text,
@@ -990,6 +994,12 @@ const SUBSYSTEMS: &[subsystem::SubsystemSpec] = &[
         phase: subsystem::SubsystemPhase::Feature,
         start: plugins::start,
         stop: Some(plugins::shutdown),
+    },
+    subsystem::SubsystemSpec {
+        name: "library_ocr_idle_watcher",
+        phase: subsystem::SubsystemPhase::Background,
+        start: library_ocr::spawn_idle_watcher,
+        stop: Some(library_ocr::shutdown),
     },
     subsystem::SubsystemSpec {
         name: "update",

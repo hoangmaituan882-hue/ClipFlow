@@ -1,6 +1,6 @@
 // 剪贴板、邮箱验证码、多端同步、自动更新与截图库 IPC。
 
-import type { ClipDetail, ClipGroup, ClipItem, ClipPage, ClipQuery, ClipSourceApp, ClipStats, DavDevice, MailCodeSettings, MailCodesStatus, ShotPage, ShotQuery, SmartSuggestion, SyncStatus, UpdateStatus } from '../types';
+import type { ClipDetail, ClipGroup, ClipItem, ClipPage, ClipQuery, ClipSourceApp, ClipStats, DavDevice, LibraryOcrStatus, MailCodeSettings, MailCodesStatus, ShotPage, ShotQuery, SmartSuggestion, SyncStatus, UpdateStatus } from '../types';
 import { call } from './transport';
 
 // ───────────────────────── 剪贴板 ─────────────────────────
@@ -137,5 +137,12 @@ export const library = {
   saveAs: (id: number) => call<void>('library_save_as', { id }),
   reveal: (id: number) => call<void>('library_reveal', { id }),
   ocr: (id: number, translate = false) => call<void>('library_ocr', { id, translate }),
+  ocrStatus: () => call<LibraryOcrStatus>('library_ocr_status'),
+  ocrBackfillStart: (opts?: { shotIds?: number[] | null; groupKey?: string | null }) =>
+    call<LibraryOcrStatus>('library_ocr_backfill_start', {
+      shotIds: opts?.shotIds ?? null,
+      groupKey: opts?.groupKey ?? null,
+    }),
+  ocrBackfillCancel: () => call<LibraryOcrStatus>('library_ocr_backfill_cancel'),
 };
 

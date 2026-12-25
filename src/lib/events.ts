@@ -23,6 +23,7 @@ import type {
   IslandPowerPayload,
   IslandSystemSnapshot,
   IslandVolumePayload,
+  LibraryOcrStatus,
   LongshotLive,
   LongshotProgress,
   LongshotStateEvent,
@@ -120,6 +121,7 @@ export interface EventMap {
   'sync-changed': null;
   'update-status': UpdateStatus;
   'library-changed': null;
+  'library-ocr-progress': LibraryOcrStatus;
   'ocr-job': OcrJob;
   'ocr-engine-download': PaddleDownload;
   /** 本地公式识别模型的下载进度 */

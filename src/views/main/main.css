@@ -309,6 +309,11 @@ html[data-view='main'][data-glass='off'] #root {
 }
 /* 日期标题：一颗小胶囊，滚动时吸在左上角。以前是整行宽的一条模糊带、没有底色，图片滚到它后面时
    被齐齐糊掉一条，标题自己又看不清（用户说看着奇怪） */
+.lib-group__bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .lib-group__title {
   position: sticky;
   top: 6px;
@@ -325,6 +330,106 @@ html[data-view='main'][data-glass='off'] #root {
   box-shadow:
     0 1px 4px rgba(0, 0, 0, 0.12),
     0 0 0 0.5px var(--cn-separator);
+}
+.lib-ocr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--cn-radius-full);
+  font: 500 12px/1 var(--cn-font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--cn-label-secondary);
+  background: var(--cn-glass-bg-thin);
+  -webkit-backdrop-filter: blur(16px) saturate(var(--cn-glass-saturate));
+  backdrop-filter: blur(16px) saturate(var(--cn-glass-saturate));
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.1),
+    0 0 0 0.5px var(--cn-separator);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition:
+    background-color 140ms var(--cn-m-ease-out),
+    color 140ms ease,
+    box-shadow 140ms ease,
+    transform 120ms var(--cn-m-ease-out),
+    opacity 140ms ease;
+}
+.lib-ocr-pill:hover {
+  background: var(--cn-glass-bg);
+  color: var(--cn-label);
+}
+.lib-ocr-pill:active:not([aria-disabled='true']) {
+  transform: scale(0.96);
+}
+.lib-ocr-pill:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 0.5px var(--cn-accent),
+    0 0 0 2px var(--cn-accent-ring);
+}
+.lib-ocr-pill[data-running='true'] {
+  background: var(--cn-accent-subtle);
+  color: var(--cn-accent);
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.08),
+    0 0 0 0.5px var(--cn-accent-ring);
+}
+.lib-ocr-pill[data-running='true']:hover {
+  background: var(--cn-accent-subtle);
+  color: var(--cn-accent-hover);
+}
+.lib-ocr-pill[data-busy='true'] {
+  opacity: 0.52;
+  cursor: default;
+}
+.lib-ocr-pill[data-busy='true']:hover {
+  background: var(--cn-glass-bg-thin);
+  color: var(--cn-label-secondary);
+}
+.lib-ocr-pill__spin {
+  animation: lib-ocr-spin 900ms linear infinite;
+}
+@keyframes lib-ocr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lib-ocr-pill:active:not([aria-disabled='true']) {
+    transform: none;
+  }
+  .lib-ocr-pill__spin {
+    animation: none;
+  }
+}
+[data-reduced-motion='true'] .lib-ocr-pill:active:not([aria-disabled='true']) {
+  transform: none;
+}
+[data-reduced-motion='true'] .lib-ocr-pill__spin {
+  animation: none;
+}
+[data-glass='off'] .lib-group__title {
+  background: var(--cn-bg-elevated);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+[data-glass='off'] .lib-ocr-pill {
+  background: var(--cn-bg-elevated);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+[data-glass='off'] .lib-ocr-pill:hover {
+  background: var(--cn-fill-tertiary);
+}
+[data-glass='off'] .lib-ocr-pill[data-running='true'] {
+  background: var(--cn-accent-subtle);
+}
+[data-glass='off'] .lib-ocr-pill[data-busy='true']:hover {
+  background: var(--cn-bg-elevated);
 }
 .lib-grid {
   display: grid;

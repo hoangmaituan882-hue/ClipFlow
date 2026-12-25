@@ -260,8 +260,10 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
         // 一旦检测到键鼠活动立刻中断空闲补识并释放引擎内存；达到用户设定的空闲秒数后自动后台补识待处理帧。
         if ocr_pipeline::should_abort_idle_ocr(real_idle_ms) {
             ocr_pipeline::cancel_auto_idle_backfill_and_release();
+            crate::library_ocr::cancel_auto_idle();
         } else if ocr_pipeline::should_trigger_idle_ocr(real_idle_ms, cfg.idle_ocr_after_secs)
             && !ocr_pipeline::is_local_ocr_backfill_running()
+            && !crate::library_ocr::is_running()
             && last_idle_ocr_probe_mono
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(15))
         {
@@ -274,6 +276,12 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
             if pending_frames > 0 {
                 if let Err(err) = ocr_pipeline::start_idle_auto_ocr_backfill(&app) {
                     tracing::debug!("空闲自动本地 OCR 启动跳过：{err}");
+                }
+            } else if st.settings.read().capture.library_auto_ocr
+                && crate::library_ocr::has_actionable_idle_pending(&app)
+            {
+                if let Err(err) = crate::library_ocr::start_idle_auto(&app) {
+                    tracing::debug!("空闲自动截图库 OCR 启动跳过：{err}");
                 }
             }
         }

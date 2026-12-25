@@ -169,6 +169,27 @@ pub async fn library_ocr(app: AppHandle, id: i64, translate: bool) -> AppResult<
     .await
 }
 
+#[tauri::command]
+pub async fn library_ocr_status(app: AppHandle) -> AppResult<crate::library_ocr::LibraryOcrStatus> {
+    blocking(move || Ok(crate::library_ocr::status(&app))).await
+}
+
+#[tauri::command]
+pub async fn library_ocr_backfill_start(
+    app: AppHandle,
+    shot_ids: Option<Vec<i64>>,
+    group_key: Option<String>,
+) -> AppResult<crate::library_ocr::LibraryOcrStatus> {
+    blocking(move || crate::library_ocr::start_manual(&app, shot_ids, group_key)).await
+}
+
+#[tauri::command]
+pub async fn library_ocr_backfill_cancel(
+    app: AppHandle,
+) -> AppResult<crate::library_ocr::LibraryOcrStatus> {
+    blocking(move || Ok(crate::library_ocr::cancel(&app))).await
+}
+
 // ───────────────────────── 识字 ─────────────────────────
 
 #[tauri::command]

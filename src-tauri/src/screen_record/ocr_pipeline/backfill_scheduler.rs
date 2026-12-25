@@ -274,11 +274,23 @@ pub fn start_local_ocr_backfill(
     }
 
     // 若用户点击手动补识时恰好有空闲自动补识在退场，先触发其取消并短暂让路，避免误报「已有任务正在进行」
-    if !is_auto_idle && cancel_auto_idle_backfill_and_release() {
-        let wait_started = Instant::now();
-        while is_local_ocr_backfill_running() && wait_started.elapsed() < Duration::from_millis(1500) {
-            std::thread::sleep(Duration::from_millis(40));
+    if !is_auto_idle {
+        if cancel_auto_idle_backfill_and_release() {
+            let wait_started = Instant::now();
+            while is_local_ocr_backfill_running()
+                && wait_started.elapsed() < Duration::from_millis(1500)
+            {
+                std::thread::sleep(Duration::from_millis(40));
+            }
         }
+        if crate::library_ocr::cancel_auto_idle() {
+            let _ = crate::library_ocr::wait_until_idle(Duration::from_secs(5));
+        }
+        if crate::library_ocr::is_running() {
+            return Err(AppError::msg("截图库正在执行识字任务，请稍后再试"));
+        }
+    } else if crate::library_ocr::is_running() {
+        return snapshot_local_ocr_status(app, day_filter.as_deref());
     }
 
     let persist_resume = !is_auto_idle && limit.is_none();
@@ -524,7 +536,9 @@ pub fn start_local_ocr_backfill(
                     }
                     // 补识结束或取消后：先释放空闲 OCR 子进程（470MB -> 0MB），再由 worker 独占广播终态事件；
                     // 即使最终 DB 计数查询失败，亦回退使用内存中已跟踪的 `(est_pending, est_failed)` 确保必发 running=false 终态（P1-B）。
-                    if local_ocr_rt().manual_waiters.load(Ordering::Acquire) == 0 {
+                    if local_ocr_rt().manual_waiters.load(Ordering::Acquire) == 0
+                        && !crate::library_ocr::is_running()
+                    {
                         let _ = ocr::release_idle_engines(&app_bg);
                     }
                     let final_counts = state(&app_bg)

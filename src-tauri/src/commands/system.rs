@@ -113,6 +113,15 @@ pub async fn settings_set(
     if before.screen_record != next.screen_record {
         crate::screen_record::reconfigure(&app);
     }
+    if before.capture.library_auto_ocr != next.capture.library_auto_ocr
+        || before.screen_record.enabled != next.screen_record.enabled
+        || before.screen_record.idle_ocr_after_secs != next.screen_record.idle_ocr_after_secs
+    {
+        if !next.capture.library_auto_ocr || next.screen_record.idle_ocr_after_secs == 0 {
+            crate::library_ocr::cancel_auto_idle();
+        }
+        crate::library_ocr::notify_idle_watcher();
+    }
     if before.clipboard.otp_expire_secs != next.clipboard.otp_expire_secs {
         crate::otp::notify_inserted();
     }

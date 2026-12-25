@@ -210,6 +210,10 @@ fn default_overlay_memory_mode() -> String {
     "idle_release".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CaptureSettings {
@@ -274,6 +278,9 @@ pub struct CaptureSettings {
     /// | release_on_close = 截图结束即释放 | keep_alive = 始终预热常驻主屏遮罩
     #[serde(default = "default_overlay_memory_mode")]
     pub overlay_memory_mode: String,
+    /// 截图库空闲自动本地识字（默认开启，复用系统空闲检测与本地 OCR 引擎）
+    #[serde(default = "default_true")]
+    pub library_auto_ocr: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -319,6 +326,7 @@ impl Default for CaptureSettings {
             image_format: "png".into(),
             jpg_quality: 92,
             overlay_memory_mode: default_overlay_memory_mode(),
+            library_auto_ocr: true,
             extra: Map::new(),
         }
     }
@@ -653,5 +661,14 @@ mod tests {
 
         let back = serde_json::to_value(&parsed).unwrap();
         assert_eq!(back["overlayMemoryMode"], "release_on_close");
+        assert_eq!(back["libraryAutoOcr"], true);
+
+        let disabled: CaptureSettings =
+            serde_json::from_str(r#"{"libraryAutoOcr":false}"#).unwrap();
+        assert!(!disabled.library_auto_ocr);
+        assert_eq!(
+            serde_json::to_value(&disabled).unwrap()["libraryAutoOcr"],
+            false
+        );
     }
 }

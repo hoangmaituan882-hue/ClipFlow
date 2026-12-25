@@ -316,6 +316,7 @@ pub fn reconfigure(app: &AppHandle) {
     );
     reminders::refresh_dnd_status(app);
     ocr_pipeline::notify_upgrade_worker();
+    crate::library_ocr::notify_idle_watcher();
     let _ = app.emit(events::SCREEN_RECORD_CHANGED, Some("settings"));
     let tick = live_tick(app);
     let _ = app.emit(events::SCREEN_RECORD_TICK, &tick);
