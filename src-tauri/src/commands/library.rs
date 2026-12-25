@@ -194,8 +194,10 @@ pub async fn ocr_export_xlsx(
 ) -> AppResult<Option<String>> {
     blocking(move || {
         use tauri_plugin_dialog::DialogExt;
-        let settings = crate::state::state(&app).settings.read().capture.clone();
-        let dir = crate::capture::save_directory(&settings);
+        let st = crate::state::state(&app);
+        let settings = st.settings.read().capture.clone();
+        let dir = crate::capture::save_directory(&settings, &st.paths);
+        let _ = std::fs::create_dir_all(&dir);
         let tr = crate::i18n::localize;
         let picked = app
             .dialog()

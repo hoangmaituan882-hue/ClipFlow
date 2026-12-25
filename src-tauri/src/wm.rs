@@ -41,13 +41,13 @@ const WEBVIEW2_BROWSER_ARGS: &str = concat!(
 );
 
 /// 统一配置 WebView2 便携缓存目录与轻量启动参数：
-/// 绿色版将 EBWebView 放进程序旁边的 data 里，不污染 %LOCALAPPDATA% 且不与安装版冲突。
+/// 绿色版将 EBWebView 放进程序旁边的 `webview` 里（独立于 `data/`，避免浏览器锁阻碍数据迁移，也不污染存储统计）。
 fn configure_webview<'a>(
     b: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let b = crate::webview_env::attach(b);
     let b = match crate::paths::portable_dir() {
-        Some(dir) => b.data_directory(dir.join(crate::paths::PORTABLE_DATA).join("webview")),
+        Some(dir) => b.data_directory(dir.join("webview")),
         None => b,
     };
     #[cfg(target_os = "windows")]

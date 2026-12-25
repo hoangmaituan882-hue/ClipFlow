@@ -7,6 +7,7 @@ import { useEffect, useRef } from 'react';
 import type {
   AiContext,
   ClipChanged,
+  DataMigrationProgress,
   DeckDockHoverPayload,
   DeckHoverPayload,
   DeckPulsePayload,
@@ -214,6 +215,8 @@ export interface EventMap {
   'screen-record-local-ocr-progress': import('./types').LocalOcrBackfillStatus;
   /** 屏幕时间历史原图一键转省空间（有损 WebP）进度 */
   'screen-record-recompress-progress': import('./types').LegacyRecompressStatus;
+  /** 数据目录迁移实时进度 */
+  'data-migration-progress': DataMigrationProgress;
 }
 
 export type EventName = keyof EventMap;

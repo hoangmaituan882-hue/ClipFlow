@@ -439,6 +439,12 @@ const ShotCard = memo(function ShotCard({
   actions: ShotActions;
 }) {
   const { t } = useTranslation();
+  const src = assetUrl(playing ? s.filePath : (s.thumbPath ?? s.filePath));
+  const [imgBroken, setImgBroken] = useState(false);
+
+  useEffect(() => {
+    setImgBroken(false);
+  }, [src]);
 
   return (
     <div
@@ -462,9 +468,22 @@ const ShotCard = memo(function ShotCard({
       title={formatDateTime(s.createdAt)}
     >
       {pickMode && <PickCheck checked={picked} onToggle={() => actions.togglePick(s.id)} />}
-      <div className="shot__thumb">
+      <div className="shot__thumb" data-broken={!src || imgBroken || undefined}>
         {/* GIF 平时是第一帧的缩略图，鼠标移上去才播（一页动图一起播太吵，也费电） */}
-        <img src={assetUrl(playing ? s.filePath : (s.thumbPath ?? s.filePath))} alt="" loading="lazy" decoding="async" draggable={false} />
+        {!src || imgBroken ? (
+          <div className="shot__thumb-fallback" aria-hidden>
+            <Images size={22} strokeWidth={1.5} />
+          </div>
+        ) : (
+          <img
+            src={src}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            onError={() => setImgBroken(true)}
+          />
+        )}
       </div>
       <div className="shot__meta">
         <span>{s.sourceApp ?? formatDateTime(s.createdAt).slice(11)}</span>

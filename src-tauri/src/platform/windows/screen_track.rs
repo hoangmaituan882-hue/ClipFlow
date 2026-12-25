@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use windows::core::Interface;
-use windows::Win32::Foundation::{HWND, RECT, S_FALSE, S_OK};
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT, S_FALSE, S_OK};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL,
@@ -18,7 +18,12 @@ use windows::Win32::Media::Audio::{
     eMultimedia, eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
     IMMDeviceEnumerator, MMDeviceEnumerator,
 };
-use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, GetDiskFreeSpaceExW, GetFileInformationByHandle,
+    GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, BY_HANDLE_FILE_INFORMATION,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    OPEN_EXISTING,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
@@ -412,6 +417,49 @@ pub fn disk_space_bytes(path: &Path) -> Option<(u64, u64)> {
         .is_ok()
     };
     ok.then_some((total_bytes, free_for_caller))
+}
+
+/// 查询路径所在磁盘卷的底层唯一标识（优先 `GetVolumePathNameW` + `GetVolumeNameForVolumeMountPointW` 卷 GUID，
+/// 覆盖 NTFS 文件夹挂载点与驱动器映射；失败时回退 `CreateFileW(FILE_FLAG_BACKUP_SEMANTICS)` + `GetFileInformationByHandle` 卷序列号）。
+pub fn volume_id(path: &Path) -> Option<String> {
+    let probe = path.ancestors().find(|a| a.exists())?;
+    let w_path = wide(&probe.to_string_lossy());
+    let mut mount_buf = [0u16; 1024];
+    // SAFETY: 只读查询路径所属卷挂载点与卷 GUID。
+    let guid = unsafe {
+        if GetVolumePathNameW(pcwstr(&w_path), &mut mount_buf).is_ok() {
+            let mut guid_buf = [0u16; 128];
+            if GetVolumeNameForVolumeMountPointW(pcwstr(&mount_buf), &mut guid_buf).is_ok() {
+                let len = guid_buf.iter().position(|&c| c == 0).unwrap_or(guid_buf.len());
+                let s = from_wide(&guid_buf[..len]);
+                (!s.is_empty()).then(|| s.to_ascii_lowercase())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if guid.is_some() {
+        return guid;
+    }
+    // SAFETY: 以零权限与 FILE_FLAG_BACKUP_SEMANTICS 打开句柄只读查询卷序列号，立即关闭句柄。
+    unsafe {
+        let handle = CreateFileW(
+            pcwstr(&w_path),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+        .ok()?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        let ok = GetFileInformationByHandle(handle, &mut info).is_ok();
+        let _ = CloseHandle(handle);
+        ok.then(|| format!("win-vol-serial:{:08x}", info.dwVolumeSerialNumber))
+    }
 }
 
 pub fn query_idle_ms() -> u32 {

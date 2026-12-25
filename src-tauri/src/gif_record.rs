@@ -1351,8 +1351,9 @@ pub fn rework_animation(
 
 /// 存到截图保存目录、放进剪贴板、提示一句。`tmp` 会被挪走
 pub fn save(app: &AppHandle, tmp: &Path, stats: &Stats, format: RecordFormat) -> AppResult<()> {
-    let settings = state(app).settings.read().capture.clone();
-    let dir = capture::save_directory(&settings);
+    let st = state(app);
+    let settings = st.settings.read().capture.clone();
+    let dir = capture::save_directory(&settings, &st.paths);
     std::fs::create_dir_all(&dir)?;
     let stem = Path::new(&capture::file_name(&settings))
         .file_stem()

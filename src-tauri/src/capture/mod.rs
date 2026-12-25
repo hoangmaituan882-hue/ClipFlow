@@ -1303,7 +1303,7 @@ pub(crate) fn perform(
                 png,
             })?;
             if settings.finish_action == "copyAndSave" {
-                let path = auto_save_path(&settings)?;
+                let path = auto_save_path(&settings, &st.paths)?;
                 write_image_file(&image, &path, &settings)?;
                 wm::toast(app, "success", "已复制并保存");
             } else {
@@ -1349,40 +1349,61 @@ pub(crate) fn perform(
     Ok(())
 }
 
-pub fn save_directory(settings: &CaptureSettings) -> std::path::PathBuf {
-    settings
+pub fn save_directory(
+    settings: &CaptureSettings,
+    paths: &crate::paths::AppPaths,
+) -> std::path::PathBuf {
+    if let Some(custom) = settings
         .save_directory
         .as_ref()
-        .filter(|d| !d.trim().is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| platform::pictures_dir().map(|p| p.join(SAVE_DIR_NAME)))
+        .map(|d| d.trim())
+        .filter(|d| !d.is_empty())
+    {
+        return std::path::PathBuf::from(custom);
+    }
+    if crate::paths::portable_dir().is_some() {
+        return paths.root().join("exports");
+    }
+    platform::pictures_dir()
+        .map(|p| p.join(SAVE_DIR_NAME))
         .unwrap_or_else(|| std::env::temp_dir().join(SAVE_DIR_NAME))
 }
 
-/// 默认保存位置：图片\DATO OCR
-const SAVE_DIR_NAME: &str = "DATO OCR";
+/// 默认保存位置：图片\ClipFlow
+const SAVE_DIR_NAME: &str = "ClipFlow";
+/// 旧品牌名保存文件夹，新的在前
+const LEGACY_SAVE_DIR_NAMES: &[&str] = &["DATO OCR", "DATO COR"];
 
-/// 品牌改名后，用默认保存位置的用户：把旧的"图片\DATO COR"文件夹改名过去，截图还在原来那些文件旁边。
-/// 改不了名（文件被占用之类）就算了，新截图存到新文件夹，旧的不动。启动时调一次。
+/// 品牌改名后，安装版且使用默认保存位置的用户：把旧的"图片\DATO OCR"或"图片\DATO COR"文件夹改名成"图片\ClipFlow"。
+/// 便携版绝不触碰系统图片目录。改不了名（文件被占用之类）就算了，新截图存到新文件夹，旧的不动。启动时调一次。
 pub fn migrate_save_directory(settings: &CaptureSettings) {
     if settings
         .save_directory
         .as_ref()
         .is_some_and(|d| !d.trim().is_empty())
+        || crate::paths::portable_dir().is_some()
     {
         return;
     }
     let Some(pictures) = platform::pictures_dir() else {
         return;
     };
-    let (old, new) = (pictures.join("DATO COR"), pictures.join(SAVE_DIR_NAME));
-    if old.is_dir() && !new.exists() {
-        match std::fs::rename(&old, &new) {
-            Ok(()) => {
-                tracing::info!(from = %old.display(), to = %new.display(), "默认保存文件夹跟着品牌改名")
-            }
-            Err(err) => tracing::warn!("默认保存文件夹改名失败，旧截图留在原处：{err}"),
+    let new = pictures.join(SAVE_DIR_NAME);
+    if new.exists() {
+        return;
+    }
+    let Some(old) = LEGACY_SAVE_DIR_NAMES
+        .iter()
+        .map(|name| pictures.join(name))
+        .find(|p| p.is_dir())
+    else {
+        return;
+    };
+    match std::fs::rename(&old, &new) {
+        Ok(()) => {
+            tracing::info!(from = %old.display(), to = %new.display(), "默认保存文件夹跟着品牌改名")
         }
+        Err(err) => tracing::warn!("默认保存文件夹改名失败，旧截图留在原处：{err}"),
     }
 }
 
@@ -1408,8 +1429,11 @@ pub fn file_name(settings: &CaptureSettings) -> String {
     format!("{clean}.{ext}")
 }
 
-fn auto_save_path(settings: &CaptureSettings) -> AppResult<std::path::PathBuf> {
-    let dir = save_directory(settings);
+fn auto_save_path(
+    settings: &CaptureSettings,
+    paths: &crate::paths::AppPaths,
+) -> AppResult<std::path::PathBuf> {
+    let dir = save_directory(settings, paths);
     std::fs::create_dir_all(&dir)?;
     let mut path = dir.join(file_name(settings));
     let mut n = 1;
@@ -1435,7 +1459,7 @@ pub fn ask_save_path(
     app: &AppHandle,
     settings: &CaptureSettings,
 ) -> AppResult<Option<std::path::PathBuf>> {
-    let dir = save_directory(settings);
+    let dir = save_directory(settings, &state(app).paths);
     let _ = std::fs::create_dir_all(&dir);
     let picked = app
         .dialog()

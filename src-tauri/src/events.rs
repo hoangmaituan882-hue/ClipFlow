@@ -144,3 +144,5 @@ pub const SCREEN_RECORD_RECOMPRESS_PROGRESS: &str = "screen-record-recompress-pr
 pub const PLUGINS_CHANGED: &str = "plugins-changed";
 /// 伴侣功能插件从 GitHub 下载、校验与解压安装的实时进度
 pub const PLUGINS_DOWNLOAD_PROGRESS: &str = "plugins-download-progress";
+/// 数据目录迁移进度（preparing | database | files | verifying | restarting | error）
+pub const DATA_MIGRATION_PROGRESS: &str = "data-migration-progress";

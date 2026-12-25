@@ -1,21 +1,20 @@
 // 设置页：外观、存储、更新与关于分组（按需懒加载）。
 
-import { ExternalLink, FolderOpen } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
+import { useContext } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { formatBytes, relativeTime } from '@/lib/format';
+import { relativeTime } from '@/lib/format';
 import { update as updater } from '@/lib/ipc/clipboard';
 import { system } from '@/lib/ipc/system';
-import { isMac } from '@/lib/platform';
-import { useSettingsStore } from '@/lib/settings';
 import { currentVisuals } from '@/lib/theme';
 import type { AppInfo, Settings, UpdateStatus } from '@/lib/types';
 import { BrandMark } from '@/ui/BrandMark';
 import { Button, Segmented, Select, Switch } from '@/ui/controls';
-import { confirmDialog, notify } from '@/ui/host';
+import { notify } from '@/ui/host';
 
-import { Group, Row } from '../settingsParts';
-import { StorageCleanRows } from '../StorageClean';
+import { Group, Row, SettingsSectionContext } from '../settingsParts';
+import { StorageOverviewPanel } from '../StorageOverviewPanel';
 import { WHATS_NEW_RELEASE } from '../whatsNewData';
 
 export default function SystemSettingsSection({
@@ -36,22 +35,8 @@ export default function SystemSettingsSection({
   const { t } = useTranslation();
   const info = { data: infoData };
   const visuals = currentVisuals();
-
-  /** 换数据位置：选文件夹 → 确认 → 应用重启，启动时把数据搬过去 */
-  const changeDataDir = async (toDefault: boolean) => {
-    const dir = toDefault ? null : await system.pickDirectory().catch(() => null);
-    if (!toDefault && !dir) return;
-    const shown = toDefault
-      ? (info.data?.defaultDataDir ?? '')
-      : `${dir!.replace(/[\\/]+$/, '')}${isMac ? '/' : '\\'}ClipFlow`;
-    const ok = await confirmDialog({
-      title: t('settings.storage.moveTitle', { path: /[\\/]ClipFlow$/.test(dir ?? '') ? dir : shown }),
-      body: t('settings.storage.moveBody'),
-      confirmLabel: t('settings.storage.moveConfirm'),
-    });
-    if (!ok) return;
-    system.changeDataDir(dir).catch(notify.error);
-  };
+  const currentSection = useContext(SettingsSectionContext);
+  const showStorage = !currentSection || currentSection === 'storage';
 
   return (
     <>
@@ -94,54 +79,7 @@ export default function SystemSettingsSection({
       </Row>
     </Group>
 
-    <Group id="storage" title={t('settings.section.storage')}>
-      <Row
-        title={t('settings.storage.dataDir')}
-        desc={
-          <>
-            <span className="cn-selectable">{info.data?.dataDir}</span>
-            {info.data?.relocateError && <span className="set-row__error"> · {t('settings.storage.moveFailed', { reason: info.data.relocateError })}</span>}
-          </>
-        }
-      >
-        <Button size="sm" icon={FolderOpen} onClick={() => void system.openFolder('data')}>
-          {t('common.open')}
-        </Button>
-        <Button size="sm" onClick={() => void changeDataDir(false)}>
-          {t('settings.storage.move')}
-        </Button>
-        {info.data && info.data.dataDir !== info.data.defaultDataDir && (
-          <Button size="sm" variant="ghost" onClick={() => void changeDataDir(true)}>
-            {t('settings.storage.moveBack')}
-          </Button>
-        )}
-      </Row>
-      <Row title={t('settings.storage.used')}>
-        <span className="set-row__value">{info.data ? formatBytes(info.data.dataBytes) : '…'}</span>
-      </Row>
-      <StorageCleanRows settings={settings} set={set} />
-      <Row title={t('settings.storage.logs')} desc={t('settings.storage.logsDesc')}>
-        <Button size="sm" icon={FolderOpen} onClick={() => void system.openFolder('logs')}>
-          {t('common.open')}
-        </Button>
-      </Row>
-      <Row title={t('settings.storage.reset')} desc={t('settings.storage.resetDesc')}>
-        <Button
-          size="sm"
-          onClick={() =>
-            void confirmDialog({ title: t('settings.storage.resetTitle'), confirmLabel: t('settings.storage.reset'), danger: true }).then((ok) => {
-              if (!ok) return;
-              system
-                .resetSettings()
-                .then((next) => useSettingsStore.setState({ settings: next }))
-                .catch(notify.error);
-            })
-          }
-        >
-          {t('settings.storage.reset')}
-        </Button>
-      </Row>
-    </Group>
+    {showStorage && <StorageOverviewPanel settings={settings} set={set} infoData={infoData} />}
     <Group id="update" title={t('settings.section.update')}>
       <Row
         title={t('update.current', { version: upd?.current ?? info.data?.version ?? '' })}

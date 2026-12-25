@@ -31,6 +31,8 @@ const LEGACY_DIR_NAMES: &[&str] = &["DATO OCR", "DATO COR", "CHENOCR"];
 pub const PORTABLE_MARKER: &str = "portable";
 /// 绿色版的数据目录（在程序目录下）
 pub const PORTABLE_DATA: &str = "data";
+/// 数据目录顶层运行时项：不计为用户数据、迁移时跳过、不阻碍空目录判定
+pub const IGNORED_RUNTIME_ENTRIES: &[&str] = &["data-location.json", "temp", "webview", "mcp.json"];
 
 /// 绿色版的程序目录；装出来的版本是 None。只在 Windows 上有绿色版
 pub fn portable_dir() -> Option<PathBuf> {
@@ -52,6 +54,8 @@ pub struct AppPaths {
     pub default_root: PathBuf,
     /// 这次启动按用户的要求搬了数据目录：Ok(从哪儿搬来) / Err(搬失败的原因，继续用原来的)
     pub relocated: Option<Result<PathBuf, String>>,
+    /// 上一次数据目录迁移后待清理的旧目录（仅在新目录数据库成功打开后由后台安全清理）
+    pub pending_cleanup: Option<PathBuf>,
 }
 
 /// 默认数据目录里记着"数据实际放在哪"的文件（用户在设置 → 存储里改过位置才有）
@@ -64,46 +68,129 @@ struct Location {
     root: Option<PathBuf>,
     /// 下次启动（打开数据库之前）要先从这里把数据搬到 `root`
     move_from: Option<PathBuf>,
+    /// 迁移完成并切至新目录后，待新进程确认 DB 可用后清理的旧目录
+    cleanup_old: Option<PathBuf>,
 }
 
-fn read_location(default_root: &Path) -> Location {
+static LOCATION_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+fn read_location_unlocked(default_root: &Path) -> Location {
     std::fs::read_to_string(default_root.join(LOCATION_FILE))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-fn write_location(default_root: &Path, loc: &Location) -> std::io::Result<()> {
+fn read_location(default_root: &Path) -> Location {
+    let _lock = LOCATION_LOCK.lock();
+    read_location_unlocked(default_root)
+}
+
+fn write_location_unlocked(default_root: &Path, loc: &Location) -> std::io::Result<()> {
     std::fs::create_dir_all(default_root)?;
     let file = default_root.join(LOCATION_FILE);
-    if loc.root.is_none() && loc.move_from.is_none() {
+    if loc.root.is_none() && loc.move_from.is_none() && loc.cleanup_old.is_none() {
         return match std::fs::remove_file(&file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         };
     }
-    std::fs::write(file, serde_json::to_vec_pretty(loc).unwrap_or_default())
+    let bytes = serde_json::to_vec_pretty(loc)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let tmp = default_root.join(format!(".{LOCATION_FILE}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&tmp, &bytes)?;
+    if std::fs::rename(&tmp, &file).is_err() {
+        let _ = std::fs::remove_file(&file);
+        if std::fs::rename(&tmp, &file).is_err() {
+            let res = std::fs::write(&file, &bytes);
+            let _ = std::fs::remove_file(&tmp);
+            return res;
+        }
+    }
+    Ok(())
 }
 
-/// 目录里有没有东西（默认目录里那个位置文件不算）
+fn write_location(default_root: &Path, loc: &Location) -> std::io::Result<()> {
+    let _lock = LOCATION_LOCK.lock();
+    write_location_unlocked(default_root, loc)
+}
+
+/// 规范化路径段：去除 `\\?\` 前缀、折叠 `.`/`..`（不弹出盘符/根目录）、忽略尾斜杠；带 Windows 前缀时按 ASCII 小写。
+pub(crate) fn normalize_path_parts(p: &Path) -> Vec<String> {
+    let stripped = strip_verbatim(p.to_path_buf());
+    let mut has_prefix = false;
+    let mut root_len = 0usize;
+    let mut parts = Vec::new();
+    for c in stripped.components() {
+        match c {
+            std::path::Component::Prefix(pre) => {
+                has_prefix = true;
+                parts.push(pre.as_os_str().to_string_lossy().to_ascii_lowercase());
+                root_len = parts.len();
+            }
+            std::path::Component::RootDir => {
+                parts.push("/".into());
+                root_len = parts.len();
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if parts.len() > root_len && parts.last().is_some_and(|s| s != "..") {
+                    parts.pop();
+                } else if root_len == 0 {
+                    parts.push("..".into());
+                }
+            }
+            std::path::Component::Normal(n) => {
+                let s = n.to_string_lossy();
+                parts.push(if has_prefix {
+                    s.to_ascii_lowercase()
+                } else {
+                    s.into_owned()
+                });
+            }
+        }
+    }
+    parts
+}
+
+/// 规范化比较两个路径是否指向同一位置（处理 `\\?\`、`.`/`..`、尾斜杠与 Windows 盘符大小写差异）。
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    normalize_path_parts(a) == normalize_path_parts(b)
+}
+
+fn is_ignored_runtime_entry(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|s| {
+        IGNORED_RUNTIME_ENTRIES
+            .iter()
+            .any(|ignored| s.eq_ignore_ascii_case(ignored))
+    })
+}
+
+/// 目录里有没有非运行时项（`IGNORED_RUNTIME_ENTRIES` 里的文件/目录不算）
 fn has_data(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|d| d.flatten().any(|e| e.file_name() != LOCATION_FILE))
+    std::fs::read_dir(dir)
+        .is_ok_and(|d| d.flatten().any(|e| !is_ignored_runtime_entry(&e.file_name())))
 }
 
-/// 把 `from` 里的东西（temp、位置文件除外）复制到 `to`。上一个进程刚退出时文件可能还占着，重试几次
+/// 把 `from` 里的东西（`IGNORED_RUNTIME_ENTRIES` 除外）复制到 `to`。上一个进程刚退出时文件可能还占着，重试几次
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == LOCATION_FILE || name == "temp" {
+        if is_ignored_runtime_entry(&name) {
             continue;
         }
         let src = entry.path();
         let dst = to.join(&name);
-        if entry.file_type()?.is_dir() {
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            tracing::warn!(path = %src.display(), "复制数据目录跳过符号链接/联接点");
+            continue;
+        }
+        if ft.is_dir() {
             copy_tree(&src, &dst)?;
-        } else {
+        } else if ft.is_file() {
             let mut tries = 0;
             loop {
                 match std::fs::copy(&src, &dst) {
@@ -120,34 +207,152 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 搬完删掉原来的：默认目录要留着（里面放位置文件），只清空；别的地方整个删掉
-fn remove_old(from: &Path, default_root: &Path) {
-    if from == default_root {
-        if let Ok(entries) = std::fs::read_dir(from) {
-            for e in entries.flatten() {
-                if e.file_name() == LOCATION_FILE {
-                    continue;
-                }
-                let p = e.path();
-                let _ = if p.is_dir() {
-                    std::fs::remove_dir_all(&p)
-                } else {
-                    std::fs::remove_file(&p)
-                };
+fn retry_fs_remove<F: FnMut() -> std::io::Result<()>>(path: &Path, mut op: F) -> bool {
+    for tries in 0..=20 {
+        match op() {
+            Ok(()) => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) if tries < 20 => std::thread::sleep(std::time::Duration::from_millis(250)),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), "清理旧数据路径失败（已重试 20 次）：{e}");
+                return false;
             }
         }
+    }
+    false
+}
+
+/// 搬完删掉原来的：默认目录要留着（里面放位置文件），只清空；别的地方整个删掉。
+/// 瞬时占用最多重试 20 × 250ms；全部删净或已不存在时返回 `true`。
+fn remove_old(from: &Path, default_root: &Path) -> bool {
+    if same_path(from, default_root) {
+        let entries = match std::fs::read_dir(from) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(e) => {
+                tracing::warn!(path = %from.display(), "读取待清理默认数据目录失败：{e}");
+                return false;
+            }
+        };
+        let mut all_ok = true;
+        for e in entries.flatten() {
+            if e.file_name()
+                .to_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(LOCATION_FILE))
+            {
+                continue;
+            }
+            let p = e.path();
+            let ft = match e.file_type() {
+                Ok(ft) => ft,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    all_ok = false;
+                    continue;
+                }
+            };
+            let ok = if ft.is_symlink() {
+                retry_fs_remove(&p, || {
+                    std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir(&p))
+                })
+            } else if ft.is_dir() {
+                retry_fs_remove(&p, || std::fs::remove_dir_all(&p))
+            } else {
+                retry_fs_remove(&p, || std::fs::remove_file(&p))
+            };
+            all_ok &= ok;
+        }
+        all_ok
     } else {
-        let _ = std::fs::remove_dir_all(from);
+        retry_fs_remove(from, || std::fs::remove_dir_all(from))
+    }
+}
+
+pub fn remove_old_data_dir(old: &Path, default_root: &Path) -> bool {
+    remove_old(old, default_root)
+}
+
+/// 计算搬迁目标目录：`None` = 回到默认位置；已有 `chenocr.db` 或目录名已是 `ClipFlow` 则直接使用，否则落到 `<dir>/ClipFlow`。
+pub fn resolve_move_target(paths: &AppPaths, dir: Option<&Path>) -> PathBuf {
+    match dir {
+        None => paths.default_root.clone(),
+        Some(d) => {
+            let d = strip_verbatim(d.to_path_buf());
+            if d.join("chenocr.db").is_file()
+                || d.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(DIR_NAME))
+            {
+                d
+            } else {
+                d.join(DIR_NAME)
+            }
+        }
+    }
+}
+
+pub fn has_existing_clipflow_data(dir: &Path) -> bool {
+    dir.join("chenocr.db").is_file()
+}
+
+pub fn has_non_runtime_entries(dir: &Path) -> bool {
+    has_data(dir)
+}
+
+/// 写入切换到 `target` 的位置文件（以及可选的待清理旧目录）。切回 `default_root` 时 `loc.root = None`。
+pub fn write_switch_location(
+    paths: &AppPaths,
+    target: &Path,
+    cleanup_old: Option<PathBuf>,
+) -> AppResult<()> {
+    let target = strip_verbatim(target.to_path_buf());
+    let root = (!same_path(&target, &paths.default_root)).then_some(target.clone());
+    let cleanup_old = cleanup_old
+        .map(strip_verbatim)
+        .filter(|old| !same_path(old, &target));
+    let _lock = LOCATION_LOCK.lock();
+    write_location_unlocked(
+        &paths.default_root,
+        &Location {
+            root,
+            move_from: None,
+            cleanup_old,
+        },
+    )?;
+    Ok(())
+}
+
+/// 旧数据目录清理完成后，在锁保护下核对 `cleanupOld` 仍匹配 `expected_old` 后再清除（若已在默认位置，自动删除位置文件）。
+pub fn clear_pending_cleanup(paths: &AppPaths, expected_old: &Path) {
+    let _lock = LOCATION_LOCK.lock();
+    let mut loc = read_location_unlocked(&paths.default_root);
+    let matches = loc
+        .cleanup_old
+        .as_deref()
+        .is_some_and(|cur| same_path(cur, expected_old));
+    if matches {
+        loc.cleanup_old = None;
+        if let Err(err) = write_location_unlocked(&paths.default_root, &loc) {
+            tracing::warn!("清除待清理旧目录标记失败：{err}");
+        }
     }
 }
 
 /// 数据实际在哪：按位置文件来；有没搬完的就先搬（在打开数据库、写日志之前）
-fn located_root(default_root: &Path) -> (PathBuf, Option<Result<PathBuf, String>>) {
+fn located_root(
+    default_root: &Path,
+) -> (PathBuf, Option<Result<PathBuf, String>>, Option<PathBuf>) {
     let mut loc = read_location(default_root);
-    let target = loc.root.clone().unwrap_or_else(|| default_root.to_path_buf());
+    loc.root = loc.root.map(strip_verbatim);
+    loc.move_from = loc.move_from.map(strip_verbatim);
+    loc.cleanup_old = loc.cleanup_old.map(strip_verbatim);
+    let target = loc
+        .root
+        .clone()
+        .unwrap_or_else(|| default_root.to_path_buf());
     let mut relocated = None;
     if let Some(from) = loc.move_from.take() {
-        let result = if from == target {
+        let result = if same_path(&from, &target) {
             Ok(())
         } else if has_data(&target) {
             Err(format!("{} 里已经有东西了", target.display()))
@@ -156,21 +361,21 @@ fn located_root(default_root: &Path) -> (PathBuf, Option<Result<PathBuf, String>
         };
         match result {
             Ok(()) => {
-                if from != target {
+                if !same_path(&from, &target) {
                     remove_old(&from, default_root);
                 }
                 // 搬回默认位置：位置文件也不要了
-                if target == default_root {
+                if same_path(&target, default_root) {
                     loc.root = None;
                 }
                 relocated = Some(Ok(from));
             }
             Err(err) => {
                 // 搬失败：复制了一半的新目录不要了，继续用原来的
-                if from != target && target != default_root {
+                if !same_path(&from, &target) && !same_path(&target, default_root) {
                     let _ = std::fs::remove_dir_all(&target);
                 }
-                loc.root = (from != default_root).then(|| from.clone());
+                loc.root = (!same_path(&from, default_root)).then(|| from.clone());
                 relocated = Some(Err(err));
             }
         }
@@ -179,30 +384,26 @@ fn located_root(default_root: &Path) -> (PathBuf, Option<Result<PathBuf, String>
         }
     }
     let root = loc.root.unwrap_or_else(|| default_root.to_path_buf());
-    // 指向的目录建不出来（移动硬盘没插）：这次先用默认位置，不改位置文件
-    if root != default_root && std::fs::create_dir_all(&root).is_err() {
+    // 指向的目录建不出来（移动硬盘没插）：这次先用默认位置，不改位置文件、也不清理旧目录
+    if !same_path(&root, default_root) && std::fs::create_dir_all(&root).is_err() {
         eprintln!("数据目录 {} 用不了，这次先用默认位置", root.display());
-        return (default_root.to_path_buf(), relocated);
+        return (default_root.to_path_buf(), relocated, None);
     }
-    (root, relocated)
+    (root, relocated, loc.cleanup_old)
 }
 
-/// 用户在设置里选了新的数据位置：记下来，重启后（打开数据库之前）搬过去。
-/// `dir` 是用户选的文件夹，数据放在它下面的 `DATO OCR` 里；`None` = 搬回默认位置
+/// 旧版重启搬迁入口（供兼容与单元测试使用；当前设置页走 `data_migrate` 实时迁移）
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn request_move(paths: &AppPaths, dir: Option<&Path>) -> AppResult<PathBuf> {
-    let target = match dir {
-        None => paths.default_root.clone(),
-        Some(d) if d.file_name().is_some_and(|n| n == DIR_NAME) => d.to_path_buf(),
-        Some(d) => d.join(DIR_NAME),
-    };
+    let target = resolve_move_target(paths, dir);
     let current = paths.root();
-    if target == current {
+    if same_path(&target, current) {
         return Err(AppError::msg("数据已经在这个位置了"));
     }
-    if target.starts_with(current) {
+    if crate::cleanup::path_is_within(&target, current) {
         return Err(AppError::msg("不能放到现在的数据目录里面"));
     }
-    if current.starts_with(&target) {
+    if crate::cleanup::path_is_within(current, &target) {
         return Err(AppError::msg("不能放到现在数据目录的上一级"));
     }
     if has_data(&target) {
@@ -223,6 +424,7 @@ pub fn request_move(paths: &AppPaths, dir: Option<&Path>) -> AppResult<PathBuf> 
         &Location {
             root: Some(target.clone()),
             move_from: Some(current.to_path_buf()),
+            cleanup_old: None,
         },
     )?;
     Ok(target)
@@ -265,13 +467,15 @@ impl AppPaths {
             }
             _ => data_root(&base),
         };
-        let (root, relocated) = located_root(&default_root);
+        let default_root = strip_verbatim(default_root);
+        let (root, relocated, pending_cleanup) = located_root(&default_root);
         let paths = Self {
             root,
             resources: app.path().resource_dir().ok().map(strip_verbatim),
             migrated_from,
             default_root,
             relocated,
+            pending_cleanup,
         };
         for dir in [
             paths.root.clone(),
@@ -322,6 +526,7 @@ impl AppPaths {
             resources: None,
             migrated_from: None,
             relocated: None,
+            pending_cleanup: None,
         }
     }
 
@@ -357,7 +562,12 @@ impl AppPaths {
             _ => base.join(DIR_NAME),
         };
         // 用户改过数据位置：跟着位置文件走（MCP 桥接要找的 mcp.json 在那边）
-        Some(read_location(&default_root).root.unwrap_or(default_root))
+        Some(
+            read_location(&default_root)
+                .root
+                .map(strip_verbatim)
+                .unwrap_or(default_root),
+        )
     }
 
     pub fn settings_file(&self) -> PathBuf {
@@ -436,6 +646,10 @@ fn strip_verbatim(p: PathBuf) -> PathBuf {
     }
 }
 
+pub fn strip_verbatim_path(p: PathBuf) -> PathBuf {
+    strip_verbatim(p)
+}
+
 /// 缩略图路径：`a/b/c.png` → `a/b/c.thumb.jpg`
 pub fn thumb_rel(rel: &str) -> String {
     match rel.rfind('.') {
@@ -478,6 +692,7 @@ mod tests {
             migrated_from: None,
             default_root: PathBuf::from("/data"),
             relocated: None,
+            pending_cleanup: None,
         };
         assert_eq!(
             paths.abs("../../etc/passwd"),
@@ -524,16 +739,17 @@ mod tests {
             migrated_from: None,
             default_root: default_root.clone(),
             relocated: None,
+            pending_cleanup: None,
         };
 
-        // 选了 D:\Elsewhere → 数据放在 D:\Elsewhere\DATO OCR
+        // 选了 D:\Elsewhere → 数据放在 D:\Elsewhere\ClipFlow
         let target = request_move(&paths, Some(&base.join("Elsewhere"))).unwrap();
         assert_eq!(target, base.join("Elsewhere").join(DIR_NAME));
         // 搬到自己里面、原地不动都不行
         assert!(request_move(&paths, Some(&default_root.join("sub"))).is_err());
 
         // 重启：先搬再用
-        let (root, relocated) = located_root(&default_root);
+        let (root, relocated, _) = located_root(&default_root);
         assert_eq!(root, target);
         assert_eq!(relocated.unwrap().unwrap(), default_root);
         assert_eq!(std::fs::read_to_string(root.join("chenocr.db")).unwrap(), "db");
@@ -543,19 +759,132 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(&default_root).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left, vec![std::ffi::OsString::from(LOCATION_FILE)]);
         // 再启动一次：不再搬
-        let (again, relocated) = located_root(&default_root);
+        let (again, relocated, _) = located_root(&default_root);
         assert_eq!(again, target);
         assert!(relocated.is_none());
 
         // 搬回默认位置：位置文件也删掉
         paths.root = target.clone();
         request_move(&paths, None).unwrap();
-        let (back, relocated) = located_root(&default_root);
+        let (back, relocated, _) = located_root(&default_root);
         assert_eq!(back, default_root);
         assert!(relocated.unwrap().is_ok());
         assert!(back.join("chenocr.db").exists());
         assert!(!back.join(LOCATION_FILE).exists());
         assert!(!target.exists());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_move_target_respects_existing_db_and_dir_name() {
+        let base = std::env::temp_dir().join(format!(
+            "clipflow-resolve-target-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let default_root = base.join("default").join(DIR_NAME);
+        let existing_custom = base.join("MyOldBackup");
+        std::fs::create_dir_all(&default_root).unwrap();
+        std::fs::create_dir_all(&existing_custom).unwrap();
+        std::fs::write(existing_custom.join("chenocr.db"), b"sqlite").unwrap();
+
+        let paths = AppPaths::for_test(default_root.clone());
+        assert_eq!(resolve_move_target(&paths, None), default_root);
+        assert_eq!(
+            resolve_move_target(&paths, Some(&existing_custom)),
+            existing_custom
+        );
+        let named = base.join("D").join(DIR_NAME);
+        assert_eq!(resolve_move_target(&paths, Some(&named)), named);
+        let plain = base.join("PlainFolder");
+        assert_eq!(
+            resolve_move_target(&paths, Some(&plain)),
+            plain.join(DIR_NAME)
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn has_data_ignores_runtime_entries_including_webview() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipflow-has-data-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(dir.join("webview").join("EBWebView")).unwrap();
+        std::fs::create_dir_all(dir.join("temp")).unwrap();
+        std::fs::write(dir.join(LOCATION_FILE), "{}").unwrap();
+        std::fs::write(dir.join("mcp.json"), "{}").unwrap();
+        assert!(!has_data(&dir));
+        assert!(!has_non_runtime_entries(&dir));
+
+        std::fs::write(dir.join("notes.txt"), "user").unwrap();
+        assert!(has_data(&dir));
+        assert!(has_non_runtime_entries(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn switch_location_tracks_and_clears_pending_cleanup() {
+        let base = std::env::temp_dir().join(format!(
+            "clipflow-switch-loc-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let default_root = base.join("default").join(DIR_NAME);
+        let target = base.join("custom").join(DIR_NAME);
+        std::fs::create_dir_all(&default_root).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        let paths = AppPaths::for_test(default_root.clone());
+
+        write_switch_location(&paths, &target, Some(default_root.clone())).unwrap();
+        let (root, _, pending) = located_root(&default_root);
+        assert_eq!(root, target);
+        assert_eq!(pending, Some(default_root.clone()));
+
+        // 不匹配的 expected_old 不会误清 cleanupOld
+        clear_pending_cleanup(&paths, &base.join("unrelated"));
+        let (_, _, still_pending) = located_root(&default_root);
+        assert_eq!(still_pending, Some(default_root.clone()));
+
+        clear_pending_cleanup(&paths, &default_root);
+        let (root2, _, pending2) = located_root(&default_root);
+        assert_eq!(root2, target);
+        assert_eq!(pending2, None);
+        assert!(default_root.join(LOCATION_FILE).exists());
+
+        // 切回默认位置且携带 cleanup_old：保留位置文件直至清理完成，清理后自动移除位置文件
+        write_switch_location(&paths, &default_root, Some(target.clone())).unwrap();
+        let (root3, _, pending3) = located_root(&default_root);
+        assert_eq!(root3, default_root);
+        assert_eq!(pending3, Some(target.clone()));
+        assert!(default_root.join(LOCATION_FILE).exists());
+
+        clear_pending_cleanup(&paths, &target);
+        assert!(!default_root.join(LOCATION_FILE).exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn same_path_normalizes_casing_verbatim_slashes_and_parents() {
+        assert!(same_path(
+            Path::new(r"\\?\C:\Users\Alice\ClipFlow\"),
+            Path::new(r"c:\users\alice\clipflow")
+        ));
+        assert!(same_path(
+            Path::new(r"C:\a\.\b\..\ClipFlow"),
+            Path::new(r"c:\A\clipflow\")
+        ));
+        assert!(same_path(
+            Path::new(r"C:\..\..\ClipFlow"),
+            Path::new(r"c:\clipflow")
+        ));
+        assert!(!same_path(
+            Path::new(r"C:\Data\ClipFlow"),
+            Path::new(r"D:\Data\ClipFlow")
+        ));
+        assert!(same_path(Path::new("/a/b/../c/"), Path::new("/a/c")));
+        assert!(!same_path(Path::new("/Users/Alice"), Path::new("/Users/alice")));
+
+        let paths = AppPaths::for_test(std::env::temp_dir().join("clipflow-case-dir"));
+        let lower_named = std::env::temp_dir().join("parent").join("clipflow");
+        assert_eq!(resolve_move_target(&paths, Some(&lower_named)), lower_named);
     }
 }

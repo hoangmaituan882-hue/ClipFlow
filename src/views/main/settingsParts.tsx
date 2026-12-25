@@ -16,6 +16,8 @@ const SUB_GROUPS: Record<string, string> = {
   popup: 'selection',
   'record-video': 'record',
   speech: 'translate',
+  'storage-breakdown': 'storage',
+  'storage-maintenance': 'storage',
   'screenRecord-privacy': 'screenRecord',
   'screenRecord-focus': 'screenRecord',
   'screenRecord-ai': 'screenRecord',
@@ -25,7 +27,19 @@ export function sectionOf(id: string): string {
   return SUB_GROUPS[id] ?? id;
 }
 
-export function Group({ id, title, children, note }: { id: string; title: string; children: ReactNode; note?: ReactNode }) {
+export function Group({
+  id,
+  title,
+  children,
+  note,
+  cardClassName,
+}: {
+  id: string;
+  title: string;
+  children: ReactNode;
+  note?: ReactNode;
+  cardClassName?: string;
+}) {
   const { t } = useTranslation();
   const current = useContext(SettingsSectionContext);
   if (current && sectionOf(id) !== current) return null;
@@ -38,7 +52,7 @@ export function Group({ id, title, children, note }: { id: string; title: string
   return (
     <section className="set-group" id={`set-${id}`} data-section={section} data-search={`${sectionName} ${title}`}>
       {showTitle && <ZhHeading as="h2" className="set-group__title">{shown}</ZhHeading>}
-      <div className="set-card">{children}</div>
+      <div className={cardClassName ? `set-card ${cardClassName}` : 'set-card'}>{children}</div>
       {note && <p className="set-note">{note}</p>}
     </section>
   );

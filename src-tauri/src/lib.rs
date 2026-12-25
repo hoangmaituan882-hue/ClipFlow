@@ -16,6 +16,7 @@ mod capture;
 mod cleanup;
 mod clipboard;
 mod commands;
+mod data_migrate;
 mod diagnostics;
 mod editor;
 mod error;
@@ -450,7 +451,9 @@ pub fn run() {
             commands::system::settings_set,
             commands::system::settings_reset,
             commands::system::storage_usage,
+            commands::system::storage_breakdown,
             commands::system::storage_clean,
+            commands::system::data_dir_inspect,
             commands::system::data_dir_change,
             commands::system::visuals_get,
             commands::system::hotkeys_status,
@@ -837,6 +840,47 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // 新数据目录数据库已成功打开：如上一次迁移留下待清理旧目录，后台安全清理并清除标记
+    if let Some(old_dir) = paths.pending_cleanup.clone() {
+        if !paths::same_path(&old_dir, paths.root()) {
+            let paths_bg = paths.clone();
+            std::thread::Builder::new()
+                .name("data-migrate-cleanup".into())
+                .spawn(move || {
+                    tracing::info!(
+                        old = %old_dir.display(),
+                        current = %paths_bg.root().display(),
+                        "新数据目录数据库就绪，后台清理旧数据目录"
+                    );
+                    if paths::remove_old_data_dir(&old_dir, &paths_bg.default_root) {
+                        paths::clear_pending_cleanup(&paths_bg, &old_dir);
+                        tracing::info!(old = %old_dir.display(), "旧数据目录清理完成");
+                    } else {
+                        tracing::warn!(
+                            old = %old_dir.display(),
+                            "旧数据目录未能完全清理，保留待清理标记待下次启动重试"
+                        );
+                    }
+                })
+                .ok();
+        } else {
+            paths::clear_pending_cleanup(&paths, &old_dir);
+        }
+    }
+
+    // 绿色版 WebView2 已迁移至 <portable_dir>/webview，启动后静默清理旧版遗留的 data/webview
+    if paths::portable_dir().is_some() {
+        let legacy_wv = paths.default_root.join("webview");
+        if legacy_wv.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            std::thread::Builder::new()
+                .name("portable-webview-cleanup".into())
+                .spawn(move || {
+                    let _ = std::fs::remove_dir_all(&legacy_wv);
+                })
+                .ok();
+        }
+    }
+
     // 授权 asset: 协议访问当前数据目录、当前自定义抓帧目录以及历史未迁移自定义目录（P2-02）
     let _ = app.asset_protocol_scope().allow_directory(paths.root(), true);
     let custom_sr_dir = settings.screen_record.capture_dir.trim();
@@ -1164,17 +1208,29 @@ pub(crate) fn quit(app: &AppHandle) {
     app.exit(0);
 }
 
+/// 重启或退出前的统一静默收尾：停后台子系统、关 OCR 子进程、删 `mcp.json`、落盘当前 `settings.json`。
+/// `subsystems.stop_all` 与 `ocr.shutdown` 均幂等；不设永久门闩，确保后续 `shutdown()` 仍可安全刷盘。
+pub(crate) fn prepare_restart(app: &AppHandle) {
+    if let Some(st) = app.try_state::<AppState>() {
+        st.subsystems.stop_all(app);
+        // 退出/重启前必须杀掉识字子进程，防止残留
+        st.ocr.shutdown();
+        // 删掉 mcp.json：命令行桥接就知道 DATO OCR 没在运行，不会去连一个没人听的端口
+        let _ = std::fs::remove_file(st.paths.mcp_file());
+        if st.paths.root().is_dir() {
+            let snapshot = st.settings();
+            if let Err(err) = snapshot.save(&st.paths.settings_file()) {
+                tracing::warn!("退出/重启前刷写 settings.json 失败：{err}");
+            }
+        }
+    }
+}
+
 fn shutdown(app: &AppHandle) {
     static DONE: AtomicBool = AtomicBool::new(false);
     if DONE.swap(true, Ordering::SeqCst) {
         return;
     }
-    if let Some(st) = app.try_state::<AppState>() {
-        st.subsystems.stop_all(app);
-        // 退出时必须杀掉识字子进程，防止残留
-        st.ocr.shutdown();
-        // 删掉 mcp.json：命令行桥接就知道 DATO OCR 没在运行，不会去连一个没人听的端口
-        let _ = std::fs::remove_file(st.paths.mcp_file());
-    }
+    prepare_restart(app);
     tracing::info!("DATO OCR 退出");
 }

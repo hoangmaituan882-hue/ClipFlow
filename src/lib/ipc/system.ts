@@ -1,6 +1,21 @@
 // 系统设置、快捷键、存储清理、MCP 与伴侣插件商店 IPC。
 
-import type { AppInfo, CleanResult, HotkeyStatus, McpSelfTestResult, McpStatus, Permissions, SecretsStatus, Settings, StorageTarget, StorageUsage, VisualCapabilities } from '../types';
+import type {
+  AppInfo,
+  CleanResult,
+  DataDirInspect,
+  HotkeyStatus,
+  McpSelfTestResult,
+  McpStatus,
+  Permissions,
+  SecretsStatus,
+  Settings,
+  StorageBreakdown,
+  StorageFolderKey,
+  StorageTarget,
+  StorageUsage,
+  VisualCapabilities,
+} from '../types';
 import { call } from './transport';
 
 export const system = {
@@ -28,11 +43,14 @@ export const system = {
   dataDir: () => call<string>('data_dir'),
   appInfo: () => call<AppInfo>('app_info'),
   storageUsage: () => call<StorageUsage[]>('storage_usage'),
-  /** 换数据位置（dir 为 null = 搬回默认位置）：返回新位置，随后应用会重启、在启动时搬数据 */
-  changeDataDir: (dir: string | null) => call<string>('data_dir_change', { dir }),
+  storageBreakdown: () => call<StorageBreakdown>('storage_breakdown'),
+  inspectDataDir: (dir: string | null) => call<DataDirInspect>('data_dir_inspect', { dir }),
+  /** 换数据位置（dir 为 null = 移回默认位置）；mode 可选 migrate / use_existing */
+  changeDataDir: (dir: string | null, mode?: 'migrate' | 'use_existing') =>
+    call<string>('data_dir_change', { dir, mode }),
   /** olderThanDays 不传 = 不论新旧全清（置顶、收藏、有备注、已分组的不删） */
   storageClean: (targets: StorageTarget[], olderThanDays?: number) => call<CleanResult>('storage_clean', { targets, olderThanDays }),
-  openFolder: (which: 'data' | 'logs' | 'save') => call<void>('open_data_folder', { which }),
+  openFolder: (which: StorageFolderKey) => call<void>('open_data_folder', { which }),
   openUrl: (url: string) => call<void>('open_url', { url }),
   pickDirectory: () => call<string | null>('pick_directory'),
   showMain: (page?: string) => call<void>('show_main', { page: page ?? null }),

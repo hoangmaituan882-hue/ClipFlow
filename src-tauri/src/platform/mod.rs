@@ -1338,6 +1338,26 @@ pub fn available_disk_bytes(path: &Path) -> Option<u64> {
     disk_space_bytes(path).map(|(_, free)| free)
 }
 
+/// 查询路径所在磁盘卷的底层唯一标识（Windows 卷 GUID / 序列号，Unix `st_dev` 设备号）。
+pub fn volume_id(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        sys::screen_track::volume_id(path)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let probe = path.ancestors().find(|a| a.exists())?;
+        let meta = std::fs::metadata(probe).ok()?;
+        Some(format!("dev:{}", meta.dev()))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 // ───────────────────────── 原生分层微浮窗（M2：零 WebView2 瞬态弹层） ─────────────────────────
 
 /// 原生划词悬浮按钮的渲染规格（Windows 直读 `&RgbaImage`，零 PNG/base64 编解码）。

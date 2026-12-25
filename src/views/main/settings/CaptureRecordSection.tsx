@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { record } from '@/lib/ipc/capture';
 import { system } from '@/lib/ipc/system';
 import { accelLabel, isMac } from '@/lib/platform';
+import { useSettingsStore } from '@/lib/settings';
 import type { AppInfo, MediaKind, Settings } from '@/lib/types';
 import { Button, Segmented, Select, Slider, Switch, TextField } from '@/ui/controls';
 import { notify } from '@/ui/host';
@@ -31,6 +32,19 @@ export default function CaptureRecordSection({
   const info = { data: infoData };
   const c = settings.capture;
   const rec = settings.record;
+  const customSaveDir = c.saveDirectory?.trim() || null;
+  const displaySaveDir = customSaveDir || info.data?.defaultSaveDir || info.data?.saveDir || '';
+
+  const updateSaveDir = (dir: string | null) => {
+    useSettingsStore
+      .getState()
+      .update((d) => void (d.capture.saveDirectory = dir))
+      .then(() => {
+        void qc.invalidateQueries({ queryKey: ['app-info'] });
+        void qc.invalidateQueries({ queryKey: ['storage-breakdown'] });
+      })
+      .catch(notify.error);
+  };
 
   const mediaAccess = useQuery({
     queryKey: ['media-access'],
@@ -76,21 +90,26 @@ export default function CaptureRecordSection({
       <Row title={t('settings.capture.saveToLibrary')} desc={t('settings.capture.saveToLibraryDesc')}>
         <Switch checked={c.saveToLibrary} onChange={(v) => set((d) => void (d.capture.saveToLibrary = v))} />
       </Row>
-      <Row title={t('settings.capture.saveDir')} desc={<span className="cn-selectable">{info.data?.saveDir}</span>}>
+      <Row title={t('settings.capture.saveDir')} desc={<span className="cn-selectable">{displaySaveDir}</span>}>
         <Button
           size="sm"
           onClick={() =>
-            void system.pickDirectory().then((dir) => {
-              if (dir) {
-                set((d) => void (d.capture.saveDirectory = dir));
-                void qc.invalidateQueries({ queryKey: ['app-info'] });
-              }
-            })
+            void system
+              .pickDirectory()
+              .then((dir) => {
+                if (dir) updateSaveDir(dir);
+              })
+              .catch(notify.error)
           }
         >
           {t('common.change')}
         </Button>
-        <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => void system.openFolder('save')}>
+        {customSaveDir && (
+          <Button size="sm" variant="ghost" onClick={() => updateSaveDir(null)}>
+            {t('settings.capture.saveDirReset')}
+          </Button>
+        )}
+        <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => void system.openFolder('save').catch(notify.error)}>
           {t('common.open')}
         </Button>
       </Row>

@@ -241,6 +241,7 @@ pub struct AppInfo {
     pub version: String,
     pub data_dir: String,
     pub save_dir: String,
+    pub default_save_dir: String,
     pub ocr: ocr::EngineStatus,
     pub data_bytes: u64,
     /// 默认的数据位置（和 data_dir 不一样 = 用户改过）
@@ -249,25 +250,38 @@ pub struct AppInfo {
     pub relocate_error: Option<String>,
 }
 
-/// 换数据位置：记下来，然后重启，新进程在打开数据库之前把数据搬过去。`dir` 为空 = 搬回默认位置
+/// 预检目标数据目录：计算同卷、空间、写入权限及是否已有 ClipFlow 数据。`dir` 为空 = 迁回默认位置
 #[tauri::command]
-pub async fn data_dir_change(app: AppHandle, dir: Option<String>) -> AppResult<String> {
-    let target = blocking({
-        let app = app.clone();
-        move || crate::paths::request_move(&state(&app).paths, dir.as_deref().map(std::path::Path::new))
+pub async fn data_dir_inspect(
+    app: AppHandle,
+    dir: Option<String>,
+) -> AppResult<crate::data_migrate::DataDirInspect> {
+    blocking(move || {
+        let dir = dir.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(std::path::Path::new);
+        Ok(crate::data_migrate::inspect(&app, dir))
     })
-    .await?;
-    tracing::info!(to = %target.display(), "数据位置改了，重启后搬过去");
-    let ui = app.clone();
-    std::thread::spawn(move || {
-        // 让前端先收到返回值、关掉确认框
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        ui.restart();
-    });
-    Ok(target.display().to_string())
+    .await
 }
 
-use crate::cleanup::dir_size;
+/// 切换/迁移数据目录：支持 `"migrate"`（默认，可视化安全迁移后重启）与 `"use_existing"`（校验后直接使用目标目录已有数据）。
+#[tauri::command]
+pub async fn data_dir_change(
+    app: AppHandle,
+    dir: Option<String>,
+    mode: Option<String>,
+) -> AppResult<String> {
+    blocking(move || {
+        let dir = dir.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(std::path::Path::new);
+        crate::data_migrate::execute(&app, dir, mode.as_deref().unwrap_or("migrate"))
+    })
+    .await
+}
+
+/// 设置 → 存储：全量按 9 类真实占用拆分统计
+#[tauri::command]
+pub async fn storage_breakdown(app: AppHandle) -> AppResult<crate::cleanup::StorageBreakdown> {
+    blocking(move || Ok(crate::cleanup::breakdown(&app))).await
+}
 
 /// 设置 → 存储：每一类占了多少空间、多少条
 #[tauri::command]
@@ -299,11 +313,20 @@ pub async fn app_info(app: AppHandle) -> AppResult<AppInfo> {
         Ok(AppInfo {
             version: app.package_info().version.to_string(),
             data_dir: st.paths.root().display().to_string(),
-            save_dir: crate::capture::save_directory(&settings)
+            save_dir: crate::capture::save_directory(&settings, &st.paths)
                 .display()
                 .to_string(),
+            default_save_dir: crate::capture::save_directory(
+                &crate::settings::CaptureSettings::default(),
+                &st.paths,
+            )
+            .display()
+            .to_string(),
             ocr: ocr::status(&app),
-            data_bytes: dir_size(st.paths.root()),
+            data_bytes: crate::cleanup::dir_size_excluding(
+                st.paths.root(),
+                crate::paths::IGNORED_RUNTIME_ENTRIES,
+            ),
             default_data_dir: st.paths.default_root.display().to_string(),
             relocate_error: st.paths.relocated.as_ref().and_then(|r| r.as_ref().err().cloned()),
         })
@@ -314,17 +337,48 @@ pub async fn app_info(app: AppHandle) -> AppResult<AppInfo> {
 #[tauri::command]
 pub async fn open_data_folder(app: AppHandle, which: String) -> AppResult<()> {
     let st = state(&app);
+    let root = st.paths.root();
     let path = match which.as_str() {
-        "logs" => st.paths.logs(),
+        "screenshots" | "clipboard" | "ocr" => {
+            let dir = root.join(&which);
+            std::fs::create_dir_all(&dir)?;
+            dir
+        }
+        "logs" => {
+            let dir = st.paths.logs();
+            std::fs::create_dir_all(&dir)?;
+            dir
+        }
+        "notes" | "exports" => {
+            let dir = root.join(&which);
+            if dir.is_dir() { dir } else { root.to_path_buf() }
+        }
+        "engines" => {
+            let (eng, mdl) = (root.join("engines"), root.join("models"));
+            if eng.is_dir() { eng } else if mdl.is_dir() { mdl } else { root.to_path_buf() }
+        }
+        "screen_record" => {
+            let custom = st.settings.read().screen_record.capture_dir.trim().to_string();
+            if !custom.is_empty() {
+                let dir = std::path::PathBuf::from(&custom);
+                if !dir.is_dir() {
+                    return Err(AppError::msg(format!("自定义屏幕时间目录不存在：{}", dir.display())));
+                }
+                dir
+            } else {
+                let dir = root.join("screen_record");
+                if dir.is_dir() { dir } else { root.to_path_buf() }
+            }
+        }
         "save" => {
             let settings = st.settings.read().capture.clone();
-            let dir = crate::capture::save_directory(&settings);
+            let dir = crate::capture::save_directory(&settings, &st.paths);
             std::fs::create_dir_all(&dir)?;
             // 录制栏上点的：之后退出录制别把焦点抢回截图前的窗口，不然访达窗口被压下去像是关掉了
             st.capture.focus_moved_elsewhere();
             dir
         }
-        _ => st.paths.root().to_path_buf(),
+        _ => root.to_path_buf(),
     };
     app.opener()
         .open_path(path.to_string_lossy(), None::<&str>)

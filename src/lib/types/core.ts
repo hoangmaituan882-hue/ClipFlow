@@ -206,6 +206,82 @@ export interface CleanResult {
   freedBytes: number;
 }
 
+export interface ExistingDataSummary {
+  bytes: number;
+  screenshotsCount: number;
+  notesCount: number;
+  clipboardCount: number;
+}
+
+export interface DataDirInspect {
+  targetDir: string;
+  currentDir: string;
+  defaultDataDir: string;
+  sameVolume: boolean;
+  transferBytes: number;
+  availableBytes: number | null;
+  hasEnoughSpace: boolean;
+  existingClipflowData: boolean;
+  existingNonEmpty: boolean;
+  existingSummary: ExistingDataSummary | null;
+  error: string | null;
+}
+
+export interface DataMigrationProgress {
+  stage: 'preparing' | 'database' | 'files' | 'verifying' | 'restarting' | 'error';
+  copiedBytes: number;
+  totalBytes: number;
+  copiedFiles: number;
+  totalFiles: number;
+  currentItem: string | null;
+  message: string | null;
+}
+
+export type StorageCategoryId =
+  | 'screen_record'
+  | 'screenshots'
+  | 'clipboard'
+  | 'notes'
+  | 'ocr'
+  | 'engines'
+  | 'database'
+  | 'logs'
+  | 'other';
+
+export type StorageFolderKey =
+  | 'data'
+  | 'logs'
+  | 'save'
+  | 'screenshots'
+  | 'clipboard'
+  | 'notes'
+  | 'ocr'
+  | 'screen_record'
+  | 'engines'
+  | 'exports';
+
+export interface StorageCategoryItem {
+  id: StorageCategoryId;
+  bytes: number;
+  count: number;
+  countKind: 'items' | 'files' | 'frames' | 'none';
+  cleanable: boolean;
+  cleanTarget: StorageTarget | null;
+  openKey: string | null;
+  externalPath: string | null;
+}
+
+export interface StorageBreakdown {
+  dataDir: string;
+  defaultDataDir: string;
+  isPortable: boolean;
+  relocateError: string | null;
+  totalBytes: number;
+  diskTotalBytes: number | null;
+  diskFreeBytes: number | null;
+  categories: StorageCategoryItem[];
+}
+
 export interface UpdateChanges {
   added: string[];
   fixed: string[];
@@ -471,6 +547,7 @@ export interface AppInfo {
   version: string;
   dataDir: string;
   saveDir: string;
+  defaultSaveDir: string;
   ocr: EngineStatus;
   dataBytes: number;
   /** 默认的数据位置（和 dataDir 不一样 = 用户改过） */
