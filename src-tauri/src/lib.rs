@@ -21,6 +21,7 @@ mod diagnostics;
 mod editor;
 mod error;
 mod events;
+mod focus;
 mod gif_record;
 mod hotkeys;
 mod i18n;
@@ -757,6 +758,25 @@ pub fn run() {
             commands::plugins::plugins_stop,
             commands::plugins::plugins_open_folder,
             commands::plugins::plugins_uninstall,
+            commands::focus::focus_snapshot,
+            commands::focus::focus_categories_list,
+            commands::focus::focus_category_save,
+            commands::focus::focus_category_delete,
+            commands::focus::focus_category_rules_list,
+            commands::focus::focus_category_rule_save,
+            commands::focus::focus_category_rule_delete,
+            commands::focus::focus_start,
+            commands::focus::focus_pause,
+            commands::focus::focus_resume,
+            commands::focus::focus_extend,
+            commands::focus::focus_finish,
+            commands::focus::focus_undo_auto_pause,
+            commands::focus::focus_reclassify_span,
+            commands::focus::focus_mark_app_aligned,
+            commands::focus::focus_session_review,
+            commands::focus::focus_sessions_recent,
+            commands::focus::focus_recent_presets,
+            commands::focus::tool_launch_action,
         ]);
 
     // 这是 windows_subsystem = "windows" 的 GUI 进程，没有控制台，panic 信息进虚空。
@@ -996,6 +1016,12 @@ const SUBSYSTEMS: &[subsystem::SubsystemSpec] = &[
         stop: Some(plugins::shutdown),
     },
     subsystem::SubsystemSpec {
+        name: "focus",
+        phase: subsystem::SubsystemPhase::Background,
+        start: focus::init,
+        stop: Some(focus::shutdown),
+    },
+    subsystem::SubsystemSpec {
         name: "library_ocr_idle_watcher",
         phase: subsystem::SubsystemPhase::Background,
         start: library_ocr::spawn_idle_watcher,
@@ -1103,6 +1129,7 @@ fn on_system_event(event: SystemEvent) {
                 // 清理休眠前遗留的键盘按住态，避免唤醒后出现假修饰键组合
                 input_stats::on_system_resume();
                 screen_record::on_system_resume();
+                focus::on_system_resume(app);
             }
             if event == SystemEvent::DisplayChanged {
                 schedule_overlay_prewarm(app);

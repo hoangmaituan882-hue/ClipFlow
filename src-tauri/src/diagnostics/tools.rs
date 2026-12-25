@@ -317,16 +317,28 @@ pub(super) fn build_module_summary(
             (ctx.translate_selection_enabled, true, attributed_native, mem, tools)
         }
         "tools" => {
-            let tools = vec![ModuleToolItem {
-                id: "ai_image_cache".into(),
-                kind: "cache".into(),
-                status: if ctx.ai_stored_images_bytes > 0 { "loaded" } else { "idle" }.into(),
-                memory_bytes: Some(ctx.ai_stored_images_bytes),
-                idle_secs: None,
-                auto_release_secs: None,
-                action: (ctx.ai_stored_images_bytes > 0).then(|| "clear_cache".into()),
-                enabled: None,
-            }];
+            let tools = vec![
+                ModuleToolItem {
+                    id: "focus_timer".into(),
+                    kind: "service".into(),
+                    status: if crate::focus::is_running() { "running" } else { "idle" }.into(),
+                    memory_bytes: None,
+                    idle_secs: None,
+                    auto_release_secs: None,
+                    action: None,
+                    enabled: None,
+                },
+                ModuleToolItem {
+                    id: "ai_image_cache".into(),
+                    kind: "cache".into(),
+                    status: if ctx.ai_stored_images_bytes > 0 { "loaded" } else { "idle" }.into(),
+                    memory_bytes: Some(ctx.ai_stored_images_bytes),
+                    idle_secs: None,
+                    auto_release_secs: None,
+                    action: (ctx.ai_stored_images_bytes > 0).then(|| "clear_cache".into()),
+                    enabled: None,
+                },
+            ];
             let mem = resolve_non_core_mem(
                 m.mod_pid_bytes.get(mid).copied().unwrap_or(0),
                 attributed_native,

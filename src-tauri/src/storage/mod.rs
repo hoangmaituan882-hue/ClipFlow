@@ -4,6 +4,7 @@
 //! **禁止在持锁时做 IO 以外的慢操作**（图片编码、网络请求之类先做完再进锁）。
 
 pub mod clipboard;
+pub mod focus;
 pub mod input_stats;
 pub mod note_triggers;
 pub mod notes;
@@ -133,6 +134,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         "CREATE INDEX IF NOT EXISTS idx_sr_sessions_end_start_stage\n  ON sr_sessions(end_ms, start_ms, stage);\n",
     ),
     (25, ""),
+    (26, include_str!("../../migrations/026_focus_timer.sql")),
 ];
 
 pub struct Db {

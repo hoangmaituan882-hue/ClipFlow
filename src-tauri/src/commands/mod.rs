@@ -7,6 +7,7 @@
 pub mod ai;
 pub mod capture;
 pub mod clipboard;
+pub mod focus;
 pub mod input_stats;
 pub mod island;
 pub mod library;

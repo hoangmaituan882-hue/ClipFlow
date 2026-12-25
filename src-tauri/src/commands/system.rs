@@ -110,8 +110,14 @@ pub async fn settings_set(
     if before.island != next.island {
         crate::island::reconfigure(&app);
     }
+    if before.focus.display_mode != next.focus.display_mode {
+        crate::island::refresh_native_pill_for_focus(&app);
+    }
     if before.screen_record != next.screen_record {
         crate::screen_record::reconfigure(&app);
+    }
+    if before.screen_record.enabled != next.screen_record.enabled {
+        crate::focus::sync_tracker(&app);
     }
     if before.capture.library_auto_ocr != next.capture.library_auto_ocr
         || before.screen_record.enabled != next.screen_record.enabled

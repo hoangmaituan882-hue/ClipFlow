@@ -202,16 +202,16 @@ fn restore_main(app: &AppHandle, focus: bool) {
     if !state(app).capture.take_main_stashed() {
         return;
     }
-    // 这期间用户把主窗口收进了程序坞：别给它还原出来
-    if tauri::Manager::get_webview_window(app, wm::MAIN)
-        .is_some_and(|w| w.is_minimized().unwrap_or(false))
-    {
-        return;
-    }
     if cfg!(windows) {
         if let Some(main) = tauri::Manager::get_webview_window(app, wm::MAIN) {
             platform::set_exclude_from_capture(&main, false);
         }
+        return;
+    }
+    // 这期间用户把主窗口收进了程序坞：别给它还原出来
+    if tauri::Manager::get_webview_window(app, wm::MAIN)
+        .is_some_and(|w| w.is_minimized().unwrap_or(false))
+    {
         return;
     }
     let mut front = (!focus).then(platform::foreground_window).flatten();

@@ -148,3 +148,9 @@ pub const PLUGINS_CHANGED: &str = "plugins-changed";
 pub const PLUGINS_DOWNLOAD_PROGRESS: &str = "plugins-download-progress";
 /// 数据目录迁移进度（preparing | database | files | verifying | restarting | error）
 pub const DATA_MIGRATION_PROGRESS: &str = "data-migration-progress";
+/// 专注计时器实时状态快照变化（开始 / 暂停 / 恢复 / 自动暂停 / 分心 / 超时 / 结束）
+pub const FOCUS_TIMER_STATE: &str = "focus-timer-state";
+/// 专注会话完整落盘结算（通知历史与复盘列表刷新）
+pub const FOCUS_SESSION_SAVED: &str = "focus-session-saved";
+/// 专注分类或规则变更
+pub const FOCUS_CATEGORIES_CHANGED: &str = "focus-categories-changed";

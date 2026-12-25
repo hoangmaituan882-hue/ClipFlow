@@ -727,6 +727,67 @@ pub(super) fn sanitize_sr_notifications(n: &mut ScreenTimeNotificationSettings) 
     n.app_limits.truncate(32);
 }
 
+/// 专注计时器配置（展示形态、全屏策略、静态自动暂停与悬浮窗位置记忆）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FocusSettings {
+    /// `"auto"` | `"floating"` | `"island"` | `"none"`（默认 `"auto"`）
+    pub display_mode: String,
+    /// `"auto"` | `"always_on_top"` | `"hide"`（默认 `"auto"`）
+    pub fullscreen_policy: String,
+    pub click_through_in_fullscreen: bool,
+    /// 默认静态画面自动暂停阈值（秒，0 = 关闭，非零钳制在 60..=1800，默认 300）
+    pub default_static_pause_secs: u32,
+    pub sound_enabled: bool,
+    pub widget_x: Option<f64>,
+    pub widget_y: Option<f64>,
+    pub widget_monitor: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for FocusSettings {
+    fn default() -> Self {
+        Self {
+            display_mode: "auto".into(),
+            fullscreen_policy: "auto".into(),
+            click_through_in_fullscreen: true,
+            default_static_pause_secs: 300,
+            sound_enabled: true,
+            widget_x: None,
+            widget_y: None,
+            widget_monitor: None,
+            extra: Map::new(),
+        }
+    }
+}
+
+pub(super) fn sanitize_focus(f: &mut FocusSettings) {
+    if !matches!(f.display_mode.as_str(), "auto" | "floating" | "island" | "none") {
+        f.display_mode = "auto".into();
+    }
+    if !matches!(f.fullscreen_policy.as_str(), "auto" | "always_on_top" | "hide") {
+        f.fullscreen_policy = "auto".into();
+    }
+    if f.default_static_pause_secs != 0 {
+        f.default_static_pause_secs = f.default_static_pause_secs.clamp(60, 1800);
+    }
+    if f.widget_x.is_some_and(|v| !v.is_finite()) {
+        f.widget_x = None;
+    }
+    if f.widget_y.is_some_and(|v| !v.is_finite()) {
+        f.widget_y = None;
+    }
+    if let Some(ref mut m) = f.widget_monitor {
+        let trimmed = m.trim().to_string();
+        if trimmed.is_empty() {
+            f.widget_monitor = None;
+        } else {
+            *m = trimmed;
+        }
+    }
+}
+
 /// 检查更新。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]

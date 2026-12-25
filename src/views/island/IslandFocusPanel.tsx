@@ -31,6 +31,7 @@ import { playDialDetentTick } from '@/views/notes/noteSound';
 import {
   focusAccentColor,
   formatClock,
+  formatFocusClock,
   formatPomodoroClock,
   loadPomodoroPrefs,
   MAX_CONCURRENT_TIMERS,
@@ -454,12 +455,15 @@ export function IslandFocusPanel({
             {focusList.map((item) => {
               const color = focusAccentColor(item);
               const isSw = item.mode === 'stopwatch';
-              const endClock = !isSw && !item.paused ? formatClock(now + item.remainingMs) : null;
+              const isOvertime = Boolean(item.overtime);
+              const endClock = !isSw && !isOvertime && !item.paused ? formatClock(now + item.remainingMs) : null;
               const subText = item.paused
                 ? t('island.paused')
-                : isSw
-                  ? t('island.stopwatchTag')
-                  : t('island.timerEndsAt', { time: endClock ?? '' });
+                : isOvertime
+                  ? t('focus.statusOvertime')
+                  : isSw
+                    ? t('island.stopwatchTag')
+                    : t('island.timerEndsAt', { time: endClock ?? '' });
               const titleText =
                 item.label.trim() ||
                 (item.mode === 'break'
@@ -515,7 +519,7 @@ export function IslandFocusPanel({
                     </button>
 
                     <strong className="isl-mt__time">
-                      {formatPomodoroClock(item.remainingMs, isSw)}
+                      {formatFocusClock(item)}
                     </strong>
 
                     {!isSw ? (

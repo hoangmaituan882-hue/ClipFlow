@@ -255,6 +255,7 @@ pub(super) fn tracker_loop(app: AppHandle, visual: Arc<VisualCaptureDispatcher>)
 
         let (collect_activity, collect_idle) = pulse::activity_and_idle_enabled();
         let sample = platform::sample_active_window();
+        crate::focus::on_tracker_observation(&app, &sample);
         let real_idle_ms = u64::from(sample.idle_ms);
         // 空闲自动本地 OCR 与脱敏（与「无操作记离开」完全解耦）：
         // 一旦检测到键鼠活动立刻中断空闲补识并释放引擎内存；达到用户设定的空闲秒数后自动后台补识待处理帧。

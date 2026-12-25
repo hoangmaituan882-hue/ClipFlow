@@ -15,7 +15,7 @@ import { assetUrl } from '@/lib/platform';
 import type { IslandScreenTimePayload, IslandSystemSnapshot, ToolbarApp, WeatherSnapshot, WeatherUnit } from '@/lib/types';
 import { dayKeyOf, formatDuration } from '@/views/screen-time/format';
 
-import { focusAccentColor, formatClock, formatMemGb, formatPomodoroClock, yearProgress, type FocusState, type IslandPanelId } from './islandData';
+import { focusAccentColor, formatClock, formatFocusClock, formatMemGb, yearProgress, type FocusState, type IslandPanelId } from './islandData';
 import type { ControlsSubView } from './IslandControlsPanel';
 import { CLOSE_SPRING, OPEN_SPRING, peekDelay } from './islandMotion';
 import type { RegionRect } from './regionSender';
@@ -287,7 +287,7 @@ export const IslandToolbar = memo(function IslandToolbar({
   const selected = active ? anchor ?? active : null;
   const year = yearProgress(now);
   const unitText = unitSummary(conversion);
-  const duration = focus ? formatPomodoroClock(focus.remainingMs, focus.mode === 'stopwatch') : '';
+  const duration = focus ? formatFocusClock(focus) : '';
   const radioLabel = (name: string, enabled?: boolean, connected?: boolean) => {
     if (enabled === undefined) return name;
     return `${name} · ${t(!enabled ? 'island.ccOff' : connected ? 'island.connected' : 'island.ccNotConnected')}`;

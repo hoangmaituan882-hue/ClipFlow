@@ -1,5 +1,6 @@
 // 与 Rust 侧序列化结构一一对应（serde rename_all = camelCase）。
 
+import type { FocusSettings } from './focus';
 import type { InputStatsSettings } from './inputStats';
 import type { IslandSettings } from './island';
 import type { NotesSettings } from './notes';
@@ -191,6 +192,7 @@ export interface Settings {
   island: IslandSettings;
   screenRecord: ScreenRecordSettings;
   plugins?: PluginsSettings;
+  focus?: FocusSettings;
 }
 
 /** 设置 → 存储里能清理的几类 */

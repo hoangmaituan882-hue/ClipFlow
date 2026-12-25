@@ -234,6 +234,11 @@ export function formatPomodoroClock(ms: number, countUp = false): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+export function formatFocusClock(focus: Pick<FocusState, 'mode' | 'remainingMs' | 'overtime'>): string {
+  if (focus.overtime) return `+${formatPomodoroClock(focus.remainingMs, true)}`;
+  return formatPomodoroClock(focus.remainingMs, focus.mode === 'stopwatch');
+}
+
 export type FocusTimerMode = 'focus' | 'break' | 'stopwatch';
 
 export type FocusTimerIcon = 'timer' | 'flame' | 'book' | 'dumbbell' | 'stopwatch' | 'coffee' | 'note';
@@ -275,11 +280,13 @@ export interface FocusState {
   mode: FocusTimerMode;
   trigger: NoteTrigger | null;
   label: string;
-  /** 倒计时为剩余毫秒；正计时（stopwatch）为已流逝毫秒 */
+  /** 倒计时为剩余毫秒；正计时（stopwatch）或超时延续（overtime）为已流逝毫秒 */
   remainingMs: number;
   totalMs: number;
   progress: number;
   paused: boolean;
+  /** 倒计时达到 0 后进入 Soft Overtime 延续计时 */
+  overtime?: boolean;
   /** 计时器专属主题色（未指定时回退到模式默认色） */
   color?: string;
   icon?: FocusTimerIcon;

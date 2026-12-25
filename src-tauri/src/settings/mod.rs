@@ -32,7 +32,7 @@ use capture::{
 #[cfg(test)]
 use capture::{fix_order, owned};
 use translate_ai::{migrate_translate_providers, sanitize_quick_targets};
-use workspace::sanitize_sr_notifications;
+use workspace::{sanitize_focus, sanitize_sr_notifications};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -57,6 +57,7 @@ pub struct Settings {
     pub input_stats: InputStatsSettings,
     pub island: IslandSettings,
     pub screen_record: ScreenRecordSettings,
+    pub focus: FocusSettings,
     pub plugins: PluginsSettings,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -169,6 +170,7 @@ impl Default for Settings {
             input_stats: Default::default(),
             island: Default::default(),
             screen_record: Default::default(),
+            focus: Default::default(),
             plugins: Default::default(),
             extra: Map::new(),
         }
@@ -791,6 +793,7 @@ impl Settings {
             sr.capture_ocr_mode = "deferred".into();
         }
         sanitize_sr_notifications(&mut sr.notifications);
+        sanitize_focus(&mut self.focus);
         self
     }
 }

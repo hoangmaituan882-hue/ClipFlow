@@ -1229,6 +1229,18 @@ pub fn detect_input_hardware() -> InputHardwareSnapshot {
     }
 }
 
+/// 当前平台是否已实现专注计时所需的前台窗口与空闲时长实时追踪。
+pub fn supports_focus_activity_tracking() -> bool {
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// 查询系统距离最近一次键鼠输入的空闲毫秒数（供屏幕时间空闲自动 OCR 与即时暂停检测使用）。
 pub fn system_idle_ms() -> u64 {
     #[cfg(windows)]
@@ -1739,6 +1751,7 @@ pub struct NativeIslandPillSpec {
     pub ticker_slots: Vec<NativeIslandTickerSlot>,
     pub active_ticker_key: Option<String>,
     pub ticker_interval_sec: u32,
+    pub focus_slot: Option<NativeIslandFocusSlot>,
     pub monitor_bounds: PhysicalRect,
     pub scale: f32,
     pub capturable: bool,

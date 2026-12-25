@@ -20,6 +20,7 @@ pub mod native_deck_pill;
 pub mod native_ghost;
 pub mod native_hud;
 pub mod native_island_pill;
+mod native_island_pill_draw;
 pub mod native_selbtn;
 pub mod native_toast;
 pub mod ocr;

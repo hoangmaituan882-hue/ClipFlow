@@ -294,7 +294,7 @@ fn next_upcoming_trigger(app: &AppHandle) -> Option<crate::storage::note_trigger
 
 fn build_native_pill_spec(app: &AppHandle) -> Option<(NativeIslandPillSpec, MonitorInfo)> {
     let monitor = primary_monitor()?;
-    let (cfg, sr_sync, dark) = {
+    let (cfg, sr_sync, show_focus_on_island, dark) = {
         let st = state(app);
         let s = st.settings.read();
         let v = *st.visuals.read();
@@ -303,9 +303,12 @@ fn build_native_pill_spec(app: &AppHandle) -> Option<(NativeIslandPillSpec, Moni
             "light" => false,
             _ => v.dark_mode,
         };
+        let show_focus_on_island =
+            !matches!(s.focus.display_mode.as_str(), "floating" | "none");
         (
             s.island.clone(),
             s.screen_record.enabled && s.screen_record.island_sync,
+            show_focus_on_island,
             dark,
         )
     };
@@ -494,6 +497,9 @@ fn build_native_pill_spec(app: &AppHandle) -> Option<(NativeIslandPillSpec, Moni
         right_orbit = it.next();
     }
 
+    let focus_slot = show_focus_on_island
+        .then(crate::focus::active_island_slot)
+        .flatten();
     let spec = NativeIslandPillSpec {
         floating,
         glass: cfg.glass,
@@ -508,6 +514,7 @@ fn build_native_pill_spec(app: &AppHandle) -> Option<(NativeIslandPillSpec, Moni
         ticker_slots,
         active_ticker_key: active_key,
         ticker_interval_sec: cfg.ticker_interval_sec.min(60),
+        focus_slot,
         monitor_bounds: monitor.bounds,
         scale: monitor.scale_factor.max(0.5) as f32,
         capturable: true,
@@ -867,6 +874,14 @@ pub fn refresh_native_island_pill(app: &AppHandle) {
     tauri::async_runtime::spawn_blocking(move || {
         refresh_native_island_pill_blocking(&app_bg, true);
     });
+}
+
+/// 专注计时状态变更时即时原位刷新原生灵动岛药丸（零 WebView2 唤醒，不重置静息销毁计时器）。
+pub fn refresh_native_pill_for_focus(app: &AppHandle) {
+    if !is_native_pill_active() {
+        return;
+    }
+    refresh_native_island_pill(app);
 }
 
 fn refresh_native_island_pill_blocking(app: &AppHandle, allow_show: bool) {

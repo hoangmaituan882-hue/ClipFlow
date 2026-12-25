@@ -3,16 +3,18 @@
 import './main.css';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Calendar, ClipboardList, Clock, Crop, Download, Gauge, Images, Keyboard, MonitorSmartphone, PanelTop, Puzzle, ScanText, ScrollText, Search, Settings as SettingsIcon, Square, StickyNote, type LucideIcon } from 'lucide-react';
+import { Activity, Calendar, ClipboardList, Clock, Crop, Download, Gauge, Images, Keyboard, LayoutGrid, MonitorSmartphone, PanelTop, Puzzle, ScanText, ScrollText, Search, Settings as SettingsIcon, Square, StickyNote, type LucideIcon } from 'lucide-react';
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
 import { capture, clipboard, inputStats, plugins as pluginIpc, screenRecord } from '@/lib/ipc';
+import { focus as focusIpc } from '@/lib/ipc/focus';
 import { useMotionStore } from '@/lib/motion';
 import { shortcutLabel } from '@/lib/platform';
 import { useLiveInvalidation, useNoteStats } from '@/lib/queries';
 import { useSettings } from '@/lib/settings';
+import type { FocusTimerSnapshot } from '@/lib/types/focus';
 import { BrandMark } from '@/ui/BrandMark';
 import { GlobalSearchModal, openGlobalSearch } from '@/ui/GlobalSearchModal';
 import { notify } from '@/ui/host';
@@ -42,6 +44,8 @@ const loadIslandStudioPage = () => import('./IslandStudioPage').then((m) => ({ d
 const loadOcrHistoryPage = () => import('./OcrHistoryPage').then((m) => ({ default: m.OcrHistoryPage }));
 const loadSettingsPage = () => import('./SettingsPage').then((m) => ({ default: m.SettingsPage }));
 const loadSyncPage = () => import('./SyncPage').then((m) => ({ default: m.SyncPage }));
+const loadToolsHubPage = () =>
+  import('@/views/tools/ToolsHubPage').then((m) => ({ default: m.ToolsHubPage }));
 const loadInputStatsPage = () =>
   import('@/views/input-stats/InputStatsPage').then((m) => ({ default: m.InputStatsPage }));
 const loadNotesManagerPanel = () =>
@@ -60,6 +64,7 @@ const IslandStudioPage = lazy(loadIslandStudioPage);
 const OcrHistoryPage = lazy(loadOcrHistoryPage);
 const SettingsPage = lazy(loadSettingsPage);
 const SyncPage = lazy(loadSyncPage);
+const ToolsHubPage = lazy(loadToolsHubPage);
 const InputStatsPage = lazy(loadInputStatsPage);
 const NotesManagerPanel = lazy(loadNotesManagerPanel);
 const NotesFrostedSidebar = lazy(loadNotesFrostedSidebar);
@@ -83,6 +88,9 @@ function prefetchMainPage(id: Page): void {
       void loadScreenTimeFrostedSidebar();
       void loadScreenTimeStage();
       break;
+    case 'tools':
+      void loadToolsHubPage();
+      break;
     case 'inputStats':
       void loadInputStatsPage();
       break;
@@ -100,7 +108,7 @@ function prefetchMainPage(id: Page): void {
   }
 }
 
-export type Page = 'library' | 'clipboard' | 'notes' | 'island' | 'screenTime' | 'inputStats' | 'ocr' | 'sync' | 'settings';
+export type Page = 'library' | 'clipboard' | 'notes' | 'island' | 'screenTime' | 'tools' | 'inputStats' | 'ocr' | 'sync' | 'settings';
 
 const NAV: { id: Page; icon: LucideIcon }[] = [
   { id: 'library', icon: Images },
@@ -108,6 +116,7 @@ const NAV: { id: Page; icon: LucideIcon }[] = [
   { id: 'notes', icon: StickyNote },
   { id: 'island', icon: PanelTop },
   { id: 'screenTime', icon: Clock },
+  { id: 'tools', icon: LayoutGrid },
   { id: 'inputStats', icon: Activity },
   { id: 'ocr', icon: ScanText },
   { id: 'sync', icon: MonitorSmartphone },
@@ -125,6 +134,81 @@ const NotesCountBadge = memo(function NotesCountBadge() {
   const noteStats = useNoteStats();
   if (!noteStats.data || noteStats.data.active <= 0) return null;
   return <span className="sidebar__count cn-numeric">{noteStats.data.active}</span>;
+});
+
+const ToolsTimerBadge = memo(function ToolsTimerBadge() {
+  const [snap, setSnap] = useState<FocusTimerSnapshot | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    void focusIpc.snapshot().then(setSnap).catch(() => undefined);
+    const onVis = () => {
+      if (!document.hidden) {
+        setNowMs(Date.now());
+        void focusIpc.snapshot().then(setSnap).catch(() => undefined);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
+  useEvent('focus-timer-state', (next) => {
+    setSnap(next);
+    setNowMs(Date.now());
+  });
+
+  const running = Boolean(snap?.active && snap.status === 'running');
+  useEffect(() => {
+    if (!running) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      if (!document.hidden) setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [running]);
+
+  if (!snap || !snap.active) return null;
+
+  const liveNet =
+    snap.status === 'running' && snap.runningSinceMs != null
+      ? Math.max(0, snap.baseFocusMs + Math.max(0, nowMs - snap.runningSinceMs))
+      : Math.max(0, snap.netFocusMs);
+  let clockText: string;
+  if (snap.mode === 'countdown' && snap.targetMs != null && snap.targetMs > 0) {
+    const overtime = liveNet >= snap.targetMs;
+    const ms = overtime ? liveNet - snap.targetMs : snap.targetMs - liveNet;
+    const secs = Math.max(0, overtime ? Math.floor(ms / 1000) : Math.ceil(ms / 1000));
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    const s = secs % 60;
+    const body =
+      h > 0
+        ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+        : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    clockText = overtime ? `+${body}` : body;
+  } else {
+    const secs = Math.max(0, Math.floor(liveNet / 1000));
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    const s = secs % 60;
+    clockText =
+      h > 0
+        ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+        : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  const dotColor = snap.distracted
+    ? 'var(--cn-orange)'
+    : snap.status !== 'running'
+      ? 'var(--cn-label-tertiary)'
+      : 'var(--cn-green)';
+
+  return (
+    <span className="sidebar__timer-badge cn-numeric">
+      <span className="sidebar__timer-dot" style={{ background: dotColor }} aria-hidden="true" />
+      {clockText}
+    </span>
+  );
 });
 
 const InputStatsCountBadge = memo(function InputStatsCountBadge() {
@@ -249,7 +333,7 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
 
   const navigateTo = useCallback((next: Page, nextSection: string | null = null) => {
     setSection(nextSection);
-    if (nextSection) setSectionSeq((n) => n + 1);
+    if (nextSection || next === 'tools') setSectionSeq((n) => n + 1);
     if (next === 'notes') {
       setShowMainNavInNotes(false);
     }
@@ -340,21 +424,24 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
     };
   }, [currentVersion, screenTime.onboardingOpen, shelf.onboardingOpen, updatePrompt]);
 
-  // Rust 侧（托盘、剪贴板面板的齿轮按钮）可以指定打开哪一页：`settings` / `settings:translate`
+  // Rust 侧（托盘、剪贴板面板的齿轮按钮）可以指定打开哪一页：`settings:translate` / `tools:focus-review:<id>`
   useEvent('navigate', (target) => {
-    const [p, s] = target.split(':');
+    const colonIdx = target.indexOf(':');
+    const p = colonIdx >= 0 ? target.slice(0, colonIdx) : target;
+    const s = colonIdx >= 0 ? target.slice(colonIdx + 1) : null;
     if (
       p === 'library' ||
       p === 'clipboard' ||
       p === 'notes' ||
       p === 'island' ||
       p === 'screenTime' ||
+      p === 'tools' ||
       p === 'inputStats' ||
       p === 'ocr' ||
       p === 'sync' ||
       p === 'settings'
     ) {
-      navigateTo(p, s ?? null);
+      navigateTo(p, s);
     }
   });
 
@@ -408,40 +495,42 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
                 {t('nav.ocrCapture')}
               </button>
             </div>
-            {NAV.map(({ id, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                className="sidebar__item"
-                data-active={page === id}
-                onMouseEnter={() => prefetchMainPage(id)}
-                onFocus={() => prefetchMainPage(id)}
-                onClick={() => {
-                  if (id === 'screenTime' && (settings?.screenRecord?.uiMode ?? 'full') === 'simple') {
-                    void screenRecord.openSimpleWindow('day').catch(notify.error);
-                    return;
-                  }
-                  navigateTo(id, null);
-                }}
-              >
-                <Icon size={16} strokeWidth={1.5} />
-                {t(`nav.${id}`)}
-                {id === 'clipboard' && <ClipboardCountBadge />}
-                {id === 'notes' && <NotesCountBadge />}
-                {id === 'island' && (settings?.island?.enabled ?? true) && (
-                  <span className="sidebar__count cn-numeric">{settings?.island?.widgets?.length ?? 9}</span>
-                )}
-                {id === 'screenTime' && (screenTime.sidebarSummary?.totals.activeMs ?? 0) > 0 && (
-                  <span className="sidebar__count cn-numeric">
-                    {formatDuration(screenTime.sidebarSummary!.totals.activeMs)}
-                  </span>
-                )}
-                {id === 'inputStats' && <InputStatsCountBadge />}
-                {id === 'settings' && updatePrompt && <span className="sidebar__dot" title={t('update.dot')} />}
-              </button>
-            ))}
-            <SidebarPlugins />
-            <span className="sidebar__spacer" />
+            <div className="sidebar__nav">
+              {NAV.map(({ id, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  className="sidebar__item"
+                  data-active={page === id}
+                  onMouseEnter={() => prefetchMainPage(id)}
+                  onFocus={() => prefetchMainPage(id)}
+                  onClick={() => {
+                    if (id === 'screenTime' && (settings?.screenRecord?.uiMode ?? 'full') === 'simple') {
+                      void screenRecord.openSimpleWindow('day').catch(notify.error);
+                      return;
+                    }
+                    navigateTo(id, null);
+                  }}
+                >
+                  <Icon size={16} strokeWidth={1.5} />
+                  {t(`nav.${id}`)}
+                  {id === 'clipboard' && <ClipboardCountBadge />}
+                  {id === 'notes' && <NotesCountBadge />}
+                  {id === 'island' && (settings?.island?.enabled ?? true) && (
+                    <span className="sidebar__count cn-numeric">{settings?.island?.widgets?.length ?? 9}</span>
+                  )}
+                  {id === 'screenTime' && (screenTime.sidebarSummary?.totals.activeMs ?? 0) > 0 && (
+                    <span className="sidebar__count cn-numeric">
+                      {formatDuration(screenTime.sidebarSummary!.totals.activeMs)}
+                    </span>
+                  )}
+                  {id === 'tools' && <ToolsTimerBadge />}
+                  {id === 'inputStats' && <InputStatsCountBadge />}
+                  {id === 'settings' && updatePrompt && <span className="sidebar__dot" title={t('update.dot')} />}
+                </button>
+              ))}
+              <SidebarPlugins />
+            </div>
             <button
               type="button"
               className="sidebar__item"
@@ -468,7 +557,7 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
             ? 'content content--notes-shelf'
             : isScreenTimePage
               ? 'content content--screen-time'
-              : page === 'settings' || page === 'sync' || page === 'island'
+              : page === 'settings' || page === 'sync' || page === 'island' || page === 'tools'
                 ? 'content content--grouped'
                 : 'content'
         }
@@ -503,6 +592,13 @@ function MainViewInner({ page, setPage }: { page: Page; setPage: (p: Page) => vo
                   <ScreenTimeStage
                     forceShowSidebarBtn={showMainNavInScreenTime}
                     onExpandSidebar={() => setShowMainNavInScreenTime(false)}
+                  />
+                )}
+                {slot.id === 'tools' && (
+                  <ToolsHubPage
+                    section={section}
+                    sectionSeq={sectionSeq}
+                    onNavigate={(p, s) => navigateTo(p, s ?? null)}
                   />
                 )}
                 {slot.id === 'inputStats' && <InputStatsPage />}

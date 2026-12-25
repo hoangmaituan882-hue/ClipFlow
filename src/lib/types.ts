@@ -2,6 +2,7 @@
 // 按领域拆分为 ./types/* 子模块，此文件作为统一导出入口保持所有调用方零改动。
 
 export * from './types/core';
+export * from './types/focus';
 export * from './types/inputStats';
 export * from './types/island';
 export * from './types/notes';

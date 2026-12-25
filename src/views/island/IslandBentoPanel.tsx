@@ -21,7 +21,7 @@ import {
   eventsOnDay,
   focusAccentColor,
   formatClock,
-  formatPomodoroClock,
+  formatFocusClock,
   ISLAND_COLORS,
   recentInputBars,
   startOfDay,
@@ -257,7 +257,7 @@ export function BentoPanel({
               </div>
               <div className="isl-bcard__kv">
                 <strong className="cn-numeric" style={{ color: focus.paused ? 'rgba(255,255,255,0.58)' : accent }}>
-                  {formatPomodoroClock(focus.remainingMs, focus.mode === 'stopwatch')}
+                  {formatFocusClock(focus)}
                 </strong>
                 <span>{focus.paused ? t('island.paused') : focus.label || t('island.focusTime')}</span>
               </div>

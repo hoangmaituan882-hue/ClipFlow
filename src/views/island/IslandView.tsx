@@ -34,6 +34,7 @@ import { useTranslation } from 'react-i18next';
 import { useEvent } from '@/lib/events';
 import { capture } from '@/lib/ipc/capture';
 import { clipboard } from '@/lib/ipc/clipboard';
+import { focus as focusIpc } from '@/lib/ipc/focus';
 import { screenRecord } from '@/lib/ipc/screenRecord';
 import { system } from '@/lib/ipc/system';
 import { inputStats, island, notes } from '@/lib/ipc/workspace';
@@ -42,6 +43,7 @@ import { useSettingsStore } from '@/lib/settings';
 import type {
   CaptureIntent,
   ClipItem,
+  FocusTimerSnapshot,
   InputReport,
   InputStatsTick,
   IslandCollapsedMode,
@@ -90,6 +92,7 @@ import {
   triggersToEvents,
   yearProgress,
   type ActivityKind,
+  type FocusState,
   type IslandEvent,
   type IslandPanelId,
   type IslandSizeDelta,
@@ -572,14 +575,13 @@ export default function IslandView() {
     completedToday,
     focusTyping,
     setFocusTyping,
-    focusList,
-    focus,
+    focusList: localFocusList,
     updatePomoPrefs,
     startQuickFocus,
-    toggleFocus,
-    extendFocus,
-    adjustFocusMs,
-    stopFocus,
+    toggleFocus: toggleLocalFocus,
+    extendFocus: extendLocalFocus,
+    adjustFocusMs: adjustLocalFocusMs,
+    stopFocus: stopLocalFocus,
     toggleDemoTimers,
   } = useIslandFocusTimers({
     triggers,
@@ -596,6 +598,138 @@ export default function IslandView() {
     triggerChime: triggerReminderChime,
     onTimerStarted: handleTimerStarted,
   });
+
+  // 订阅 Rust FocusTimerService 实时状态：展开/可见时无缝融合到灵动岛视图，但收起态绝不阻塞原生胶囊释放 WebView2
+  const [rustFocus, setRustFocus] = useState<FocusTimerSnapshot | null>(null);
+  useEffect(() => {
+    void focusIpc.snapshot().then(setRustFocus).catch(() => undefined);
+  }, []);
+  useEvent('focus-timer-state', (next) => {
+    setRustFocus(next);
+    setNow(Date.now());
+  });
+
+  const focusDisplayMode = settings?.focus?.displayMode ?? 'auto';
+  const rustFocusState = useMemo<FocusState | null>(() => {
+    if (focusDisplayMode === 'floating' || focusDisplayMode === 'none') return null;
+    if (!rustFocus || !rustFocus.active) return null;
+    const liveNetMs =
+      rustFocus.status === 'running' && rustFocus.runningSinceMs != null
+        ? Math.max(0, rustFocus.baseFocusMs + Math.max(0, now - rustFocus.runningSinceMs))
+        : Math.max(0, rustFocus.netFocusMs);
+    const label =
+      (rustFocus.taskTitle ?? '').trim() ||
+      [rustFocus.categoryName, rustFocus.subcategoryName].filter(Boolean).join(' · ') ||
+      t('focus.quickFocus');
+    const paused = rustFocus.status !== 'running';
+    const color = rustFocus.distracted
+      ? '#ff9f0a'
+      : rustFocus.categoryColor || '#ff9f0a';
+
+    if (rustFocus.mode === 'countdown' && rustFocus.targetMs != null && rustFocus.targetMs > 0) {
+      const totalMs = Math.max(1_000, rustFocus.targetMs);
+      if (liveNetMs < totalMs) {
+        const remainingMs = Math.max(0, totalMs - liveNetMs);
+        return {
+          id: 'rust-focus-session',
+          source: 'quick',
+          mode: 'focus',
+          trigger: null,
+          label,
+          remainingMs,
+          totalMs,
+          progress: Math.max(0, Math.min(1, liveNetMs / totalMs)),
+          paused,
+          color,
+          icon: 'timer',
+        };
+      }
+      return {
+        id: 'rust-focus-session',
+        source: 'quick',
+        mode: 'focus',
+        trigger: null,
+        label,
+        remainingMs: Math.max(0, liveNetMs - totalMs),
+        totalMs,
+        progress: 1,
+        paused,
+        overtime: true,
+        color: '#30d158',
+        icon: 'timer',
+      };
+    }
+
+    return {
+      id: 'rust-focus-session',
+      source: 'quick',
+      mode: 'stopwatch',
+      trigger: null,
+      label,
+      remainingMs: liveNetMs,
+      totalMs: Math.max(60_000, liveNetMs),
+      progress: (liveNetMs % 60_000) / 60_000,
+      paused,
+      color,
+      icon: 'stopwatch',
+    };
+  }, [focusDisplayMode, rustFocus, now, t]);
+
+  const focusList = useMemo(
+    () => (rustFocusState ? [rustFocusState, ...localFocusList] : localFocusList),
+    [rustFocusState, localFocusList],
+  );
+  const focus = focusList[0] ?? null;
+
+  const toggleFocus = useCallback(
+    (f: FocusState) => {
+      if (f.id === 'rust-focus-session') {
+        void (f.paused ? focusIpc.resume() : focusIpc.pause())
+          .then(setRustFocus)
+          .catch(() => undefined);
+        return;
+      }
+      toggleLocalFocus(f);
+    },
+    [toggleLocalFocus],
+  );
+
+  const extendFocus = useCallback(
+    (f: FocusState, extraMs?: number) => {
+      if (f.id === 'rust-focus-session') {
+        void focusIpc
+          .extend(extraMs ?? 300_000)
+          .then(setRustFocus)
+          .catch(() => undefined);
+        return;
+      }
+      extendLocalFocus(f, extraMs);
+    },
+    [extendLocalFocus],
+  );
+
+  const adjustFocusMs = useCallback(
+    (f: FocusState, nextRemainingMs: number) => {
+      if (f.id === 'rust-focus-session') return;
+      adjustLocalFocusMs(f, nextRemainingMs);
+    },
+    [adjustLocalFocusMs],
+  );
+
+  const stopFocus = useCallback(
+    (f: FocusState) => {
+      if (f.id === 'rust-focus-session') {
+        void focusIpc
+          .finish(false)
+          .then(() => focusIpc.snapshot())
+          .then(setRustFocus)
+          .catch(() => undefined);
+        return;
+      }
+      stopLocalFocus(f);
+    },
+    [stopLocalFocus],
+  );
   chimeEnabledRef.current = pomoPrefs.soundOn && settings?.notes?.reminderSound !== false;
 
   const showingAsk = askMode !== null;
@@ -944,6 +1078,7 @@ export default function IslandView() {
     ((activities.primary === 'calendar' && upcomingRemMs < 3_600_000) ||
       ((activities.leftBubble === 'calendar' || activities.rightBubble === 'calendar') && upcomingRemMs <= 120_000) ||
       (mode === 'expanded' && active === 'calendar' && upcomingRemMs < 3_600_000));
+  const hasLocalRunningTimer = localFocusList.some((f) => !f.paused);
   const hasRunningTimer = focusList.some((f) => !f.paused);
   // 仅在屏幕上存在秒级动态数字时才 1Hz 刷新；循环缺口模式下若当前槽为静态时间/天气/屏幕时间，跳过 1Hz 轮询
   const fastTick =
@@ -1016,7 +1151,7 @@ export default function IslandView() {
     !(recording?.active) &&
     taskInfo === null &&
     !(lyricPillOn && Boolean(media?.playing)) &&
-    !hasRunningTimer;
+    !hasLocalRunningTimer;
 
   const activeTickerKeyRef = useRef<string | null>(null);
   activeTickerKeyRef.current = activeTickerSlot?.key ?? null;
@@ -1342,6 +1477,9 @@ export default function IslandView() {
       }
     }
     if (intent === 'expand') {
+      if (rustFocusState && panels.includes('focus') && wakePanel !== 'media') {
+        wakePanel = 'focus';
+      }
       expandTo(wakePanel, 0);
     } else if (intent === 'ask') {
       openAsk('ask');

@@ -7,25 +7,13 @@
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Timelike};
 use parking_lot::Mutex;
 use windows::core::{implement, Ref};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, POINTL, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_RECT_F, D2D_SIZE_F};
-use windows::Win32::Graphics::Direct2D::{
-    ID2D1Brush, ID2D1DCRenderTarget, ID2D1StrokeStyle, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-};
-use windows::Win32::Graphics::DirectWrite::{
-    IDWriteFactory, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::Ole::{IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, RevokeDragDrop, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE};
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
@@ -37,18 +25,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
     WM_NCHITTEST, WM_RBUTTONUP, WM_SETCURSOR,
 };
-use windows_numerics::Vector2;
 
-use super::native_hud::{create_bgra_bitmap, create_text_format_weight, d2d_color, draw_soft_shadow_circle, draw_soft_shadow_rrect, with_d2d, LayeredSurface};
+use super::native_hud::{with_d2d, LayeredSurface};
+use super::native_island_pill_draw::draw_island;
 use super::util::hwnd as to_hwnd;
 use crate::error::AppResult;
-use crate::platform::{IslandPillEvent, NativeIslandOrbit, NativeIslandPillSpec, NativeIslandVolumeSpec};
+use crate::platform::{IslandPillEvent, NativeIslandPillSpec, NativeIslandVolumeSpec};
 
 const CLOCK_TIMER_ID: usize = 1;
 const TICKER_TIMER_ID: usize = 2;
 const VOLUME_TIMER_ID: usize = 3;
 const HOVER_TIMER_ID: usize = 4;
 const PULSE_TIMER_ID: usize = 5;
+const FOCUS_TIMER_ID: usize = 6;
 const VOLUME_DURATION_MS: u32 = 1200;
 const PULSE_MS: f32 = 400.0;
 const HOVER_INTENT_MS: u32 = 140;
@@ -56,8 +45,8 @@ const WHEEL_HOVER_DEFER_MS: u32 = 450;
 const WHEEL_THROTTLE_MS: u64 = 180;
 const DRAG_THROTTLE_MS: u64 = 400;
 const WM_MOUSELEAVE: u32 = 0x02A3;
-const SHOULDER_DP: f32 = 10.0;
-const ATTACHED_BOTTOM_R_DP: f32 = 12.0;
+pub(super) const SHOULDER_DP: f32 = 10.0;
+pub(super) const ATTACHED_BOTTOM_R_DP: f32 = 12.0;
 const ORBIT_SIZE_DP: f32 = 34.0;
 const ORBIT_GAP_DP: f32 = 10.0;
 const PAD_X_DP: f32 = 18.0;
@@ -150,10 +139,15 @@ impl IDropTarget_Impl for PillDropTarget_Impl {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct PillLayout {
-    win_x: i32, win_y: i32, win_w: u32, win_h: u32,
-    pill_rect: D2D_RECT_F, pill_hit_local: D2D_RECT_F,
-    left_orbit: Option<D2D_RECT_F>, right_orbit: Option<D2D_RECT_F>,
+pub(super) struct PillLayout {
+    pub(super) win_x: i32,
+    pub(super) win_y: i32,
+    pub(super) win_w: u32,
+    pub(super) win_h: u32,
+    pub(super) pill_rect: D2D_RECT_F,
+    pub(super) pill_hit_local: D2D_RECT_F,
+    pub(super) left_orbit: Option<D2D_RECT_F>,
+    pub(super) right_orbit: Option<D2D_RECT_F>,
     hit_rects: HitRects,
 }
 
@@ -210,6 +204,9 @@ fn live_clock_parts() -> (String, String, f32) {
 fn ms_until_next_minute() -> u32 {
     let now = chrono::Local::now();
     (60u32.saturating_sub(now.second().min(59)) * 1000 - now.timestamp_subsec_millis().min(999)).clamp(250, 61_000) + 60
+}
+pub(super) fn epoch_now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 struct IslandPillState {
@@ -277,7 +274,14 @@ impl IslandPillState {
     fn sync_timers(&self) {
         self.surface.kill_timer(CLOCK_TIMER_ID);
         self.surface.kill_timer(TICKER_TIMER_ID);
+        self.surface.kill_timer(FOCUS_TIMER_ID);
         let (Some(spec), true) = (self.spec.as_ref(), self.logical_visible) else { return };
+        if let Some(slot) = spec.focus_slot.as_ref() {
+            if slot.running && !slot.paused {
+                self.surface.set_timer(FOCUS_TIMER_ID, slot.ms_until_next_second(epoch_now_ms()));
+            }
+            return;
+        }
         let need_clock = if spec.is_ticker {
             spec.ticker_slots.is_empty() || spec.ticker_slots.iter().any(|s| s.key == "clock" || s.key.starts_with("calendar"))
         } else {
@@ -291,6 +295,7 @@ impl IslandPillState {
 
     fn step_ticker(&mut self, step: isize) -> Option<String> {
         let spec = self.spec.as_ref()?;
+        if spec.focus_slot.is_some() { return None; }
         let len = spec.ticker_slots.len();
         if !spec.is_ticker || len <= 1 { return None; }
         self.active_ticker_idx = ((self.active_ticker_idx as isize + step).rem_euclid(len as isize)) as usize;
@@ -298,6 +303,16 @@ impl IslandPillState {
         let _ = self.render_and_present();
         self.sync_timers();
         Some(key)
+    }
+
+    fn on_focus_tick(&mut self) {
+        let active = self.logical_visible
+            && self.spec.as_ref().and_then(|s| s.focus_slot.as_ref()).is_some_and(|f| f.running && !f.paused);
+        if !active { self.surface.kill_timer(FOCUS_TIMER_ID); return; }
+        let _ = self.render_and_present();
+        if let Some(slot) = self.spec.as_ref().and_then(|s| s.focus_slot.as_ref()) {
+            self.surface.set_timer(FOCUS_TIMER_ID, slot.ms_until_next_second(epoch_now_ms()));
+        }
     }
 
     fn on_clock_tick(&mut self) {
@@ -363,7 +378,7 @@ impl IslandPillState {
     }
 
     fn hide_inner(&mut self) {
-        for id in [CLOCK_TIMER_ID, TICKER_TIMER_ID, VOLUME_TIMER_ID, HOVER_TIMER_ID, PULSE_TIMER_ID] { self.surface.kill_timer(id); }
+        for id in [CLOCK_TIMER_ID, TICKER_TIMER_ID, VOLUME_TIMER_ID, HOVER_TIMER_ID, PULSE_TIMER_ID, FOCUS_TIMER_ID] { self.surface.kill_timer(id); }
         for f in [&HOVER_ARMED, &TRACKING_LEAVE, &PENDING_PULSE, &VISIBLE] { f.store(false, Ordering::SeqCst); }
         self.surface.hide();
         LIVE_BYTES.store(0, Ordering::Relaxed);
@@ -483,6 +498,7 @@ fn on_timer(hwnd: HWND, id: usize) {
         TICKER_TIMER_ID => guard.run(|st| st.step_ticker(1)).flatten(),
         VOLUME_TIMER_ID => { let _ = guard.run(IslandPillState::clear_volume_inner); None }
         PULSE_TIMER_ID => { let _ = guard.run(IslandPillState::tick_pulse); None }
+        FOCUS_TIMER_ID => { let _ = guard.run(IslandPillState::on_focus_tick); None }
         _ => None,
     });
     if let Some(key) = stepped { emit_event(IslandPillEvent::TickerStepped { key }); }
@@ -582,207 +598,17 @@ unsafe extern "system" fn island_pill_wndproc(hwnd: HWND, msg: u32, wparam: WPAR
     }
 }
 
-// ───────────────────────── Direct2D / DirectWrite 绘制 ─────────────────────────
-
-#[inline]
-fn v2(x: f32, y: f32) -> Vector2 { Vector2 { X: x, Y: y } }
-fn fill_dot(rt: &ID2D1DCRenderTarget, cx: f32, cy: f32, r: f32, c: D2D1_COLOR_F) -> windows::core::Result<()> {
-    unsafe { let b = rt.CreateSolidColorBrush(&c, None)?; rt.FillEllipse(&D2D1_ELLIPSE { point: v2(cx, cy), radiusX: r, radiusY: r }, &b); } // SAFETY: rt 处于 BeginDraw。
-    Ok(())
-}
-fn fill_rrect(rt: &ID2D1DCRenderTarget, rect: D2D_RECT_F, r: f32, c: D2D1_COLOR_F) -> windows::core::Result<()> {
-    unsafe { let b = rt.CreateSolidColorBrush(&c, None)?; rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r }, &b); } // SAFETY: rt 处于 BeginDraw。
-    Ok(())
-}
-fn stroke_rrect(rt: &ID2D1DCRenderTarget, rect: D2D_RECT_F, r: f32, w: f32, c: D2D1_COLOR_F) -> windows::core::Result<()> {
-    unsafe { let b = rt.CreateSolidColorBrush(&c, None)?; rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r }, &b, w, None::<&ID2D1StrokeStyle>); } // SAFETY: rt 处于 BeginDraw。
-    Ok(())
-}
-
-struct TextStyle { size_px: f32, align: DWRITE_TEXT_ALIGNMENT, color: D2D1_COLOR_F, tabular: bool }
-
-fn draw_text(rt: &ID2D1DCRenderTarget, dw: &IDWriteFactory, text: &str, rect: D2D_RECT_F, st: TextStyle) -> windows::core::Result<()> {
-    let fmt = create_text_format_weight(dw, "Segoe UI", st.size_px, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-    let utf16: Vec<u16> = text.encode_utf16().collect();
-    // SAFETY: dw 与 rt 均在当前 UI 线程绘制周期内有效。
-    unsafe {
-        fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-        fmt.SetTextAlignment(st.align)?;
-        fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-        let ellipsis = dw.CreateEllipsisTrimmingSign(&fmt)?;
-        let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
-        fmt.SetTrimming(&trim, &ellipsis)?;
-        let layout = dw.CreateTextLayout(&utf16, &fmt, (rect.right - rect.left).max(1.0), (rect.bottom - rect.top).max(1.0))?;
-        if st.tabular && !utf16.is_empty() {
-            let typo = dw.CreateTypography()?;
-            typo.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
-            let _ = layout.SetTypography(&typo, DWRITE_TEXT_RANGE { startPosition: 0, length: utf16.len() as u32 });
-        }
-        let brush = rt.CreateSolidColorBrush(&st.color, None)?;
-        rt.DrawTextLayout(v2(rect.left, rect.top), &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-    }
-    Ok(())
-}
-
-fn draw_attached_shell(rt: &ID2D1DCRenderTarget, pr: D2D_RECT_F, s: f32, glass: bool, pulse: f32) -> windows::core::Result<()> {
-    let (sh, br) = (SHOULDER_DP * s, (ATTACHED_BOTTOM_R_DP * s).min((pr.bottom - pr.top) * 0.5));
-    let arc = |x: f32, y: f32| D2D1_ARC_SEGMENT {
-        point: v2(x, y), size: D2D_SIZE_F { width: br, height: br }, rotationAngle: 0.0,
-        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL,
-    };
-    // SAFETY: rt 处于 BeginDraw，构造带 10×10dp 二次贝塞尔凹形肩部的连续闭环路径。
-    unsafe {
-        let path = rt.GetFactory()?.CreatePathGeometry()?;
-        let sink = path.Open()?;
-        sink.BeginFigure(v2(pr.left - sh, 0.0), D2D1_FIGURE_BEGIN_FILLED);
-        sink.AddLine(v2(pr.right + sh, 0.0));
-        sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: v2(pr.right, 0.0), point2: v2(pr.right, sh) });
-        sink.AddLine(v2(pr.right, pr.bottom - br));
-        sink.AddArc(&arc(pr.right - br, pr.bottom));
-        sink.AddLine(v2(pr.left + br, pr.bottom));
-        sink.AddArc(&arc(pr.left, pr.bottom - br));
-        sink.AddLine(v2(pr.left, sh));
-        sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: v2(pr.left, 0.0), point2: v2(pr.left - sh, 0.0) });
-        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink.Close()?;
-        let fill = if glass { d2d_color(12, 14, 22, 0.80) } else { d2d_color(11, 11, 13, 1.0) };
-        let brush = rt.CreateSolidColorBrush(&fill, None)?;
-        rt.FillGeometry(&path, &brush, None::<&ID2D1Brush>);
-        let rim = rt.CreateSolidColorBrush(&d2d_color(255, 255, 255, if glass { 0.14 } else { 0.08 }), None)?;
-        rt.DrawLine(v2(pr.left + br, pr.bottom - 0.5 * s), v2(pr.right - br, pr.bottom - 0.5 * s), &rim, 0.75 * s, None::<&ID2D1StrokeStyle>);
-        if pulse > 0.01 { let pb = rt.CreateSolidColorBrush(&d2d_color(120, 210, 255, 0.65 * pulse), None)?; rt.DrawGeometry(&path, &pb, 1.5 * s, None::<&ID2D1StrokeStyle>); }
-    }
-    Ok(())
-}
-
-fn draw_orbit(rt: &ID2D1DCRenderTarget, dw: &IDWriteFactory, rect: D2D_RECT_F, orbit: &NativeIslandOrbit, glass: bool, s: f32) -> windows::core::Result<()> {
-    let (cx, cy, r) = ((rect.left + rect.right) * 0.5, (rect.top + rect.bottom) * 0.5, (rect.right - rect.left) * 0.5);
-    draw_soft_shadow_circle(rt, cx, cy, r, 2.0 * s, 6.0 * s, 0.22)?;
-    let fill = if glass { d2d_color(12, 14, 22, 0.80) } else { d2d_color(11, 11, 13, 0.98) };
-    // SAFETY: rt 处于 BeginDraw。
-    unsafe {
-        let fb = rt.CreateSolidColorBrush(&fill, None)?;
-        rt.FillEllipse(&D2D1_ELLIPSE { point: v2(cx, cy), radiusX: r, radiusY: r }, &fb);
-        let rb = rt.CreateSolidColorBrush(&d2d_color(255, 255, 255, 0.13), None)?;
-        rt.DrawEllipse(&D2D1_ELLIPSE { point: v2(cx, cy), radiusX: r - 0.5, radiusY: r - 0.5 }, &rb, 1.0, None::<&ID2D1StrokeStyle>);
-    }
-    if let Some(bgra) = orbit.art_bgra.as_deref().filter(|b| b.len() >= 20 * 20 * 4) {
-        if let Ok(bmp) = create_bgra_bitmap(rt, 20, 20, bgra) {
-            let half = 10.0 * s;
-            let dst = D2D_RECT_F { left: cx - half, top: cy - half, right: cx + half, bottom: cy + half };
-            // SAFETY: bmp 由当前 rt 创建且有效。
-            unsafe { rt.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None); }
-            return Ok(());
-        }
-    }
-    let (ar, ag, ab) = orbit.accent_rgb;
-    if !orbit.label.is_empty() {
-        draw_text(rt, dw, &orbit.label, rect, TextStyle { size_px: 10.5 * s, align: DWRITE_TEXT_ALIGNMENT_CENTER, color: d2d_color(ar, ag, ab, 0.96), tabular: true })
-    } else {
-        fill_dot(rt, cx, cy, 4.5 * s, d2d_color(ar, ag, ab, 0.96))
-    }
-}
-
-fn draw_volume_bar(rt: &ID2D1DCRenderTarget, dw: &IDWriteFactory, pr: D2D_RECT_F, vol: NativeIslandVolumeSpec, s: f32) -> windows::core::Result<()> {
-    let (cy, pad, sx) = ((pr.top + pr.bottom) * 0.5, 13.0 * s, pr.left + 13.0 * s);
-    let accent = if vol.muted || vol.percent == 0 { d2d_color(255, 69, 58, 0.92) } else { d2d_color(56, 189, 248, 0.96) };
-    fill_rrect(rt, D2D_RECT_F { left: sx, top: cy - 3.0 * s, right: sx + 4.0 * s, bottom: cy + 3.0 * s }, 1.0 * s, accent)?;
-    let props = D2D1_STROKE_STYLE_PROPERTIES {
-        startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND,
-        lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 10.0, dashStyle: D2D1_DASH_STYLE_SOLID, dashOffset: 0.0,
-    };
-    let mut segs = vec![(v2(sx + 4.0 * s, cy - 3.0 * s), v2(sx + 8.5 * s, cy - 6.0 * s)), (v2(sx + 4.0 * s, cy + 3.0 * s), v2(sx + 8.5 * s, cy + 6.0 * s)), (v2(sx + 8.5 * s, cy - 6.0 * s), v2(sx + 8.5 * s, cy + 6.0 * s))];
-    if vol.muted { segs.extend([(v2(sx + 11.5 * s, cy - 3.5 * s), v2(sx + 15.5 * s, cy + 3.5 * s)), (v2(sx + 15.5 * s, cy - 3.5 * s), v2(sx + 11.5 * s, cy + 3.5 * s))]); }
-    // SAFETY: rt 处于 BeginDraw。
-    unsafe {
-        let stroke = rt.GetFactory()?.CreateStrokeStyle(&props, None)?;
-        let b = rt.CreateSolidColorBrush(&accent, None)?;
-        for (p0, p1) in segs { rt.DrawLine(p0, p1, &b, 1.5 * s, Some(&stroke)); }
-    }
-    let (pct_w, bar_l, bar_h) = (34.0 * s, sx + 21.0 * s, 5.0 * s);
-    let bar_r = (pr.right - pad - pct_w - 6.0 * s).max(bar_l + 24.0 * s);
-    let track = D2D_RECT_F { left: bar_l, top: cy - bar_h * 0.5, right: bar_r, bottom: cy + bar_h * 0.5 };
-    fill_rrect(rt, track, bar_h * 0.5, d2d_color(255, 255, 255, 0.16))?;
-    let frac = if vol.muted { 0.0 } else { f32::from(vol.percent.min(100)) / 100.0 };
-    if frac > 0.01 { fill_rrect(rt, D2D_RECT_F { right: (bar_l + ((bar_r - bar_l) * frac).max(bar_h)).min(bar_r), ..track }, bar_h * 0.5, accent)?; }
-    let pct_text = if vol.muted { String::from("0%") } else { format!("{}%", vol.percent.min(100)) };
-    draw_text(rt, dw, &pct_text, D2D_RECT_F { left: pr.right - pad - pct_w, top: pr.top, right: pr.right - pad, bottom: pr.bottom }, TextStyle { size_px: 11.5 * s, align: DWRITE_TEXT_ALIGNMENT_TRAILING, color: d2d_color(245, 245, 247, 0.92), tabular: true })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_island(
-    rt: &ID2D1DCRenderTarget, dw: &IDWriteFactory, spec: &NativeIslandPillSpec,
-    layout: &PillLayout, active_idx: usize, live_clock: &str, volume: Option<NativeIslandVolumeSpec>, pulse: f32,
-) -> windows::core::Result<()> {
-    // 命中区涂 alpha = 1/255 隐形像素，保证 UpdateLayeredWindow 命中测试与顶边 100% 响应
-    // SAFETY: rt 处于 BeginDraw。
-    unsafe {
-        let hb = rt.CreateSolidColorBrush(&d2d_color(0, 0, 0, 1.0 / 255.0), None)?;
-        rt.FillRectangle(&layout.pill_hit_local, &hb);
-        if let Some(r) = layout.left_orbit { rt.FillRectangle(&r, &hb); }
-        if let Some(r) = layout.right_orbit { rt.FillRectangle(&r, &hb); }
-    }
-    let (s, pr) = (spec.scale.max(0.5), layout.pill_rect);
-    if spec.floating {
-        let (r, sa) = ((pr.bottom - pr.top) * 0.5, if spec.dark { 0.24 } else { 0.18 });
-        draw_soft_shadow_rrect(rt, pr, r, 2.5 * s, 8.0 * s, sa)?;
-        draw_soft_shadow_rrect(rt, pr, r, 1.0 * s, 2.5 * s, 0.14)?;
-        fill_rrect(rt, pr, r, if spec.glass { d2d_color(12, 14, 22, 0.80) } else { d2d_color(11, 11, 13, 0.98) })?;
-        stroke_rrect(rt, D2D_RECT_F { left: pr.left + 0.5, top: pr.top + 0.5, right: pr.right - 0.5, bottom: pr.bottom - 0.5 }, (r - 0.5).max(0.0), 1.0, d2d_color(255, 255, 255, 0.13))?;
-        if pulse > 0.01 { stroke_rrect(rt, D2D_RECT_F { left: pr.left + 0.75, top: pr.top + 0.75, right: pr.right - 0.75, bottom: pr.bottom - 0.75 }, (r - 0.75).max(0.0), 1.5 * s, d2d_color(120, 210, 255, 0.65 * pulse))?; }
-    } else {
-        draw_attached_shell(rt, pr, s, spec.glass, pulse)?;
-    }
-    if let (Some(r), Some(o)) = (layout.left_orbit, spec.left_orbit.as_ref()) { draw_orbit(rt, dw, r, o, spec.glass, s)?; }
-    if let (Some(r), Some(o)) = (layout.right_orbit, spec.right_orbit.as_ref()) { draw_orbit(rt, dw, r, o, spec.glass, s)?; }
-    if let Some(vol) = volume { return draw_volume_bar(rt, dw, pr, vol, s); }
-
-    let (pad_x, cy) = (13.0 * s, (pr.top + pr.bottom) * 0.5);
-    if spec.is_ticker {
-        let slot = spec.ticker_slots.get(active_idx).or_else(|| spec.ticker_slots.first());
-        let (ar, ag, ab) = slot.map_or((0xE5, 0xE5, 0xEA), |sl| sl.accent_rgb);
-        let bcx = pr.left + pad_x + 5.0 * s;
-        fill_dot(rt, bcx, cy, 6.5 * s, d2d_color(ar, ag, ab, 0.22))?;
-        fill_dot(rt, bcx, cy, 3.2 * s, d2d_color(ar, ag, ab, 0.96))?;
-        let (tl, tr, tt, tb) = (pr.left + pad_x + 17.0 * s, pr.right - pad_x, pr.top + 1.0 * s, pr.bottom - 3.5 * s);
-        let label = match slot {
-            Some(sl) if sl.key == "clock" => sl.label.split_once('\t').map_or_else(|| live_clock.to_string(), |(p, _)| format!("{p}\t{live_clock}")),
-            Some(sl) => sl.label.clone(),
-            None => live_clock.to_string(),
-        };
-        if let Some((lt, rt_txt)) = label.split_once('\t') {
-            let rw = 56.0 * s;
-            draw_text(rt, dw, lt, D2D_RECT_F { left: tl, top: tt, right: (tr - rw - 4.0 * s).max(tl + 12.0), bottom: tb }, TextStyle { size_px: 11.5 * s, align: DWRITE_TEXT_ALIGNMENT_LEADING, color: d2d_color(245, 245, 247, 0.86), tabular: false })?;
-            draw_text(rt, dw, rt_txt, D2D_RECT_F { left: tr - rw, top: tt, right: tr, bottom: tb }, TextStyle { size_px: 12.0 * s, align: DWRITE_TEXT_ALIGNMENT_TRAILING, color: d2d_color(ar, ag, ab, 0.98), tabular: true })?;
-        } else {
-            draw_text(rt, dw, &label, D2D_RECT_F { left: tl, top: tt, right: tr, bottom: tb }, TextStyle { size_px: 12.0 * s, align: DWRITE_TEXT_ALIGNMENT_TRAILING, color: d2d_color(245, 245, 247, 0.94), tabular: true })?;
-        }
-        if let Some(prog) = slot.and_then(|sl| sl.progress) {
-            let (bi, bh) = (14.0 * s, 2.5 * s);
-            let track = D2D_RECT_F { left: pr.left + bi, top: pr.bottom - 1.5 * s - bh, right: pr.right - bi, bottom: pr.bottom - 1.5 * s };
-            fill_rrect(rt, track, bh * 0.5, d2d_color(255, 255, 255, 0.12))?;
-            fill_rrect(rt, D2D_RECT_F { right: track.left + (track.right - track.left) * prog.clamp(0.04, 1.0), ..track }, bh * 0.5, d2d_color(ar, ag, ab, 0.92))?;
-        }
-        return Ok(());
-    }
-    let primary = spec.ticker_slots.first();
-    let (ar, ag, ab) = primary.map_or((0xB8, 0xB8, 0xC2), |sl| sl.accent_rgb);
-    fill_dot(rt, pr.left + pad_x + 5.0 * s, cy, 4.0 * s, d2d_color(ar, ag, ab, 0.88))?;
-    let text = match primary { Some(sl) if sl.key != "clock" => sl.label.as_str(), _ => live_clock };
-    draw_text(rt, dw, text, D2D_RECT_F { left: pr.left + pad_x + 15.0 * s, top: pr.top, right: pr.right - pad_x, bottom: pr.bottom }, TextStyle { size_px: 12.5 * s, align: DWRITE_TEXT_ALIGNMENT_TRAILING, color: d2d_color(245, 245, 247, 0.90), tabular: true })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::PhysicalRect;
+    use crate::platform::{NativeIslandOrbit, PhysicalRect};
     fn sample_spec(floating: bool, with_orbits: bool) -> NativeIslandPillSpec {
         let orbit = with_orbits.then(|| NativeIslandOrbit { icon_kind: 2, accent_rgb: (56, 189, 248), label: "22°".into(), art_bgra: None });
         NativeIslandPillSpec {
             floating, glass: false, dark: true, width_dp: 228.0, height_dp: 34.0,
             top_offset_dp: if floating { 10.0 } else { 0.0 }, is_ticker: !with_orbits,
             clock_text: "12:34".into(), left_orbit: orbit.clone(), right_orbit: orbit,
-            ticker_slots: Vec::new(), active_ticker_key: None, ticker_interval_sec: 5,
+            ticker_slots: Vec::new(), active_ticker_key: None, ticker_interval_sec: 5, focus_slot: None,
             monitor_bounds: PhysicalRect::new(-1920, 0, 1920, 1080), scale: 1.0, capturable: true,
         }
     }

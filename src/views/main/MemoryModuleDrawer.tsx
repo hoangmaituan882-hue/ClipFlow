@@ -27,6 +27,7 @@ const KNOWN_TOOL_IDS = new Set([
   'selection_hook',
   'native_selbtn',
   'ai_image_cache',
+  'focus_timer',
   'input_stats',
   'lan_sync',
   'webdav_sync',

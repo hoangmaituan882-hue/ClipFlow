@@ -1,0 +1,136 @@
+/* 「小工具」聚合页局部样式（对齐 macOS 设置卡片与 MemoryPerformancePanel 视觉语言）。 */
+
+.th-stage {
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+.th-group--first { margin-top: 4px; }
+
+/* ── 运行态置顶条 ── */
+.th-live-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: var(--cn-space-4);
+}
+.th-live-strip__dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.th-live-strip__title {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 500 13px/18px var(--cn-font-sans); color: var(--cn-label);
+}
+.th-live-strip__clock { flex: none; font: 600 15px/20px var(--cn-font-sans); color: var(--cn-label); }
+.th-live-strip__clock[data-overtime='true'] { color: var(--cn-green); }
+.th-live-strip__actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.th-link-btn {
+  display: inline-flex; align-items: center; gap: 2px;
+  height: 26px; padding: 0 6px 0 8px; border-radius: var(--cn-radius-sm);
+  font: 500 12px/1 var(--cn-font-sans); color: var(--cn-accent);
+  transition: background-color var(--cn-duration-fast);
+}
+.th-link-btn:hover { background: var(--cn-accent-subtle); }
+
+/* ── 语义淡色图标徽章 ── */
+.th-badge {
+  width: 32px; height: 32px; border-radius: 8px; flex: none;
+  display: grid; place-items: center;
+  color: var(--th-tint, var(--cn-accent));
+  background: color-mix(in srgb, var(--th-tint, var(--cn-accent)) 14%, transparent);
+}
+.th-badge--sm { width: 28px; height: 28px; border-radius: 7px; }
+
+/* ── 专注计时主卡 ── */
+.th-featured { display: flex; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; }
+.th-featured__main {
+  flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px; border-radius: 10px; text-align: left;
+  transition: background-color var(--cn-duration-fast);
+}
+.th-featured__main:hover { background: var(--cn-bg-hover); }
+.th-featured__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.th-featured__title { font: 500 13.5px/19px var(--cn-font-sans); color: var(--cn-label); }
+.th-featured__meta {
+  font: var(--cn-text-footnote); color: var(--cn-label-secondary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.th-featured__actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.th-open-chev,
+.th-tile__more {
+  border-radius: var(--cn-radius-sm); flex: none; display: grid; place-items: center;
+  color: var(--cn-label-tertiary);
+  transition: background-color var(--cn-duration-fast), color var(--cn-duration-fast);
+}
+.th-open-chev { width: 28px; height: 28px; }
+.th-tile__more { width: 26px; height: 26px; margin-right: 8px; }
+.th-open-chev:hover,
+.th-tile__more:hover { background: var(--cn-bg-hover); color: var(--cn-label); }
+
+/* ── 2 列 48px 快捷磁贴网格 ── */
+.th-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 560px) { .th-grid { grid-template-columns: 1fr; } }
+.th-tile-wrap { position: relative; display: flex; align-items: center; height: 48px; overflow: visible; }
+.th-tile {
+  flex: 1; min-width: 0; height: 100%;
+  display: flex; align-items: center; gap: 10px; padding: 0 12px;
+  border-radius: 14px; text-align: left;
+  transition: background-color var(--cn-duration-fast), transform 90ms var(--cn-ease-out);
+}
+.th-tile:hover { background: var(--cn-bg-hover); }
+.th-tile:active { transform: scale(0.985); }
+.th-tile__label {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 500 13px/18px var(--cn-font-sans); color: var(--cn-label);
+}
+.th-tile__kbd { flex: none; font: var(--cn-text-footnote); color: var(--cn-label-tertiary); }
+
+.th-popover {
+  position: absolute; top: calc(100% + 4px); right: 8px; z-index: 40;
+  min-width: 156px; padding: 4px; border-radius: var(--cn-radius-lg);
+  background: var(--cn-bg-elevated);
+  box-shadow: var(--cn-shadow-lg), 0 0 0 0.5px var(--cn-separator);
+  display: flex; flex-direction: column;
+}
+.th-popover__item {
+  height: 28px; padding: 0 10px; border-radius: var(--cn-radius-sm);
+  text-align: left; font: var(--cn-text-callout); color: var(--cn-label); white-space: nowrap;
+  transition: background-color var(--cn-duration-fast);
+}
+.th-popover__item:hover { background: var(--cn-bg-hover); }
+
+/* ── 伴侣扩展条 ── */
+.th-ext-row {
+  position: relative; display: flex; align-items: center; min-height: 44px;
+  width: 100%; padding: 0 12px; gap: 10px;
+  transition: background-color var(--cn-duration-fast);
+}
+.th-ext-row + .th-ext-row::before {
+  content: ''; position: absolute; top: 0; left: 50px; right: 0;
+  height: 0.5px; background: var(--cn-separator);
+}
+.th-ext-row--link { text-align: left; }
+.th-ext-row--link:hover,
+.th-ext-row__main:hover { background: var(--cn-bg-hover); }
+.th-ext-row__main {
+  flex: 1; min-width: 0; height: 44px; margin: 0 0 0 -12px; padding: 0 12px;
+  display: flex; align-items: center; gap: 10px; text-align: left;
+  transition: background-color var(--cn-duration-fast);
+}
+.th-ext-row__main:last-child { margin-right: -12px; }
+.th-ext-row__title {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: var(--cn-text-body); color: var(--cn-label);
+}
+.th-ext-row__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--cn-green); flex: none; }
+.th-ext-row__stop {
+  width: 24px; height: 24px; border-radius: var(--cn-radius-sm);
+  display: grid; place-items: center; color: var(--cn-label-tertiary);
+}
+.th-ext-row__stop:hover { background: var(--cn-fill-tertiary); color: var(--cn-label); }
+.th-ext-row__chev { color: var(--cn-label-tertiary); flex: none; }
+
+@media (prefers-reduced-motion: reduce) { .th-tile:active { transform: none; } }
+[data-reduced-motion='true'] .th-tile:active { transform: none; }

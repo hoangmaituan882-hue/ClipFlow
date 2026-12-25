@@ -13,6 +13,8 @@ import type {
   DeckPulsePayload,
   EditorDoc,
   EditorMotionPayload,
+  FocusFinishResult,
+  FocusTimerSnapshot,
   GifProgress,
   GifStateEvent,
   InputStatsTick,
@@ -219,6 +221,12 @@ export interface EventMap {
   'screen-record-recompress-progress': import('./types').LegacyRecompressStatus;
   /** 数据目录迁移实时进度 */
   'data-migration-progress': DataMigrationProgress;
+  /** 任务绑定专注计时器实时状态广播 */
+  'focus-timer-state': FocusTimerSnapshot;
+  /** 专注会话落盘保存完成通知 */
+  'focus-session-saved': FocusFinishResult;
+  /** 专注分类或规则变更通知 */
+  'focus-categories-changed': string | number;
 }
 
 export type EventName = keyof EventMap;

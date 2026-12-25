@@ -20,8 +20,8 @@ import {
   eventCountdown,
   focusAccentColor,
   formatClock,
+  formatFocusClock,
   formatMediaTime,
-  formatPomodoroClock,
   ISLAND_COLORS,
   resolveScreenTimeVisual,
   screenTimeCaption,
@@ -197,7 +197,7 @@ export const CompactRow = memo(function CompactRow({
   } else if (kind === 'focus' && focus) {
     color = focusAccentColor(focus);
     icon = <ProgressRing progress={focus.progress} color={color} />;
-    label = formatPomodoroClock(focus.remainingMs, focus.mode === 'stopwatch');
+    label = formatFocusClock(focus);
   } else if (kind === 'screentime' && screenTime) {
     const stVis = resolveScreenTimeVisual(screenTime, now);
     color = stVis?.color ?? ISLAND_COLORS.orange;
@@ -413,11 +413,13 @@ export const PeekCard = memo(function PeekCard({
     const fg = focusAccentColor(focus);
     const subLabel = focus.paused
       ? t('island.paused')
-      : focus.mode === 'break'
-        ? t('island.breakMode')
-        : focus.mode === 'stopwatch'
-          ? t('island.stopwatchMode')
-          : focus.label || t('island.focusMode');
+      : focus.overtime
+        ? focus.label || t('focus.statusOvertime')
+        : focus.mode === 'break'
+          ? t('island.breakMode')
+          : focus.mode === 'stopwatch'
+            ? focus.label || t('island.stopwatchMode')
+            : focus.label || t('island.focusMode');
     return (
       <div className="isl-pcard">
         {heroManaged ? (
@@ -432,7 +434,7 @@ export const PeekCard = memo(function PeekCard({
         )}
         <div className="isl-pcard__text">
           <span className="isl-pcard__title cn-numeric" style={{ color: focus.paused ? 'rgba(255,255,255,0.64)' : fg }}>
-            {formatPomodoroClock(focus.remainingMs, focus.mode === 'stopwatch')}
+            {formatFocusClock(focus)}
           </span>
           <span className="isl-pcard__sub">{subLabel}</span>
         </div>
