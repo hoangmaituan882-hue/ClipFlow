@@ -36,7 +36,7 @@ use windows::core::{Interface, BOOL};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::ProcessStatus::{
     K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
-    PROCESS_MEMORY_COUNTERS_EX,
+    PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -762,7 +762,7 @@ fn terminate(pid: u32) -> bool {
     }
 }
 
-/// 读取指定 PID 的内存占用（工作集与私有提交量）。进程已退出或权限不足时返回 `None`。
+/// 读取指定 PID 的内存占用（私有工作集、常驻工作集与私有提交量）。进程已退出或权限不足时返回 `None`。
 pub fn process_memory(pid: u32) -> Option<ProcessMemoryBytes> {
     if pid == 0 {
         return None;
@@ -772,6 +772,23 @@ pub fn process_memory(pid: u32) -> Option<ProcessMemoryBytes> {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, false, pid)
             .or_else(|_| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid))
             .ok()?;
+        let mut pmc2 = PROCESS_MEMORY_COUNTERS_EX2::default();
+        let cb2 = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+        pmc2.cb = cb2;
+        if K32GetProcessMemoryInfo(
+            handle,
+            (&mut pmc2 as *mut PROCESS_MEMORY_COUNTERS_EX2).cast::<PROCESS_MEMORY_COUNTERS>(),
+            cb2,
+        )
+        .as_bool()
+        {
+            let _ = CloseHandle(handle);
+            return Some(ProcessMemoryBytes {
+                working_set_bytes: pmc2.WorkingSetSize as u64,
+                private_bytes: pmc2.PrivateUsage as u64,
+                private_working_set_bytes: Some(pmc2.PrivateWorkingSetSize as u64),
+            });
+        }
         let mut pmc = PROCESS_MEMORY_COUNTERS_EX::default();
         let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
         pmc.cb = cb;
@@ -788,6 +805,7 @@ pub fn process_memory(pid: u32) -> Option<ProcessMemoryBytes> {
         Some(ProcessMemoryBytes {
             working_set_bytes: pmc.WorkingSetSize as u64,
             private_bytes: pmc.PrivateUsage as u64,
+            private_working_set_bytes: None,
         })
     }
 }

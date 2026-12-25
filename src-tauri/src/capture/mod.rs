@@ -227,6 +227,17 @@ fn restore_main(app: &AppHandle, focus: bool) {
     }
 }
 
+/// 统计当前活跃截图会话持有的原始屏幕冻结像素总字节数；无活跃会话时返回 0。
+pub fn session_memory_bytes(app: &AppHandle) -> u64 {
+    state(app).capture.current().map_or(0, |session| {
+        session
+            .monitors
+            .iter()
+            .map(|mon| mon.image.as_raw().len() as u64)
+            .sum()
+    })
+}
+
 pub fn image_id(session: u64, monitor: MonitorId) -> String {
     format!("cap-{session}-{}", monitor.0)
 }

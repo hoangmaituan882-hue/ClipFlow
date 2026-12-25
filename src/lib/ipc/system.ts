@@ -42,6 +42,14 @@ export const system = {
   memorySnapshot: () => call<import('../types').MemorySnapshot>('system_memory_snapshot'),
   reclaimMemory: (target: 'ocr' | 'windows' | 'all') =>
     call<import('../types').ReclaimResult>('system_reclaim_memory', { target }),
+  reclaimModule: (moduleId: string, toolId?: string) =>
+    call<import('../types').ModuleActionResult>('system_reclaim_module', { moduleId, toolId: toolId ?? null }),
+  locateWindow: (windowId: string) =>
+    call<import('../types').WindowLocateResult>('system_locate_window', { windowId }),
+  closeWindow: (windowId: string) =>
+    call<import('../types').ModuleActionResult>('system_close_window', { windowId }),
+  toggleModule: (moduleId: string, enabled: boolean) =>
+    call<import('../types').ModuleActionResult>('system_toggle_module', { moduleId, enabled }),
   quit: () => call<void>('quit_app'),
   hideToast: () => call<void>('toast_hide'),
   /** 右下角的 toast（截图遮罩关掉之后还要提示一句时用） */

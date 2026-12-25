@@ -21,6 +21,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use image::RgbaImage;
@@ -71,6 +72,12 @@ impl Surface {
     }
 
     fn free_dib(&mut self) {
+        let freed = u64::from(self.width) * u64::from(self.height) * 4;
+        if freed > 0 {
+            let _ = LIVE_BYTES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                Some(cur.saturating_sub(freed))
+            });
+        }
         // SAFETY: 句柄由本模块创建；默认值（从未分配）时这些调用是无害的 no-op。
         unsafe {
             if !self.dc.is_invalid() {
@@ -103,6 +110,12 @@ thread_local! {
 }
 
 static OWNER_THREAD: OnceLock<u32> = OnceLock::new();
+static LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// 当前所有冻结底图窗口已分配的 DIB 像素字节总数（任意线程可读）。
+pub fn memory_bytes() -> u64 {
+    LIVE_BYTES.load(Ordering::Relaxed)
+}
 
 fn check_thread(what: &str) {
     // SAFETY: 无参数。
@@ -223,6 +236,7 @@ pub fn release_all() {
             surface.free_dib();
         }
     });
+    LIVE_BYTES.store(0, Ordering::Relaxed);
 }
 
 pub fn retain(keep: &[MonitorId]) {
@@ -338,6 +352,7 @@ fn rebuild_dib(surface: &mut Surface, width: u32, height: u32) -> AppResult<()> 
     surface.bits = bits.cast();
     surface.width = width;
     surface.height = height;
+    LIVE_BYTES.fetch_add(u64::from(width) * u64::from(height) * 4, Ordering::Relaxed);
     Ok(())
 }
 

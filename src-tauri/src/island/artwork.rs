@@ -96,6 +96,24 @@ fn cache_put(key: String, val: Option<String>) {
     map.insert(key, val);
 }
 
+/// 非阻塞估算封面 Data URL 内存缓存占用的字节数（锁忙时返回 0）。
+pub(crate) fn cache_memory_bytes() -> u64 {
+    let Some(guard) = ART_CACHE.try_lock() else {
+        return 0;
+    };
+    let Some(map) = guard.as_ref() else {
+        return 0;
+    };
+    let mut bytes = 0u64;
+    for (k, v) in map {
+        bytes = bytes.saturating_add(k.capacity() as u64);
+        if let Some(val) = v {
+            bytes = bytes.saturating_add(val.capacity() as u64);
+        }
+    }
+    bytes
+}
+
 /// 主动清空封面 Data URL 内存缓存（禁用灵动岛或手动释放内存时调用）。
 pub fn clear_cache() {
     if let Some(map) = ART_CACHE.lock().as_mut() {

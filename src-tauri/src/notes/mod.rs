@@ -897,6 +897,34 @@ fn enter_native_pill_mode(app: &AppHandle) {
     });
 }
 
+/// 当前边缘便签牌组是否正处于原生静息药丸态（零 WebView2 驻留）。
+pub fn is_native_pill_active() -> bool {
+    DECK.lock().native_pill_active
+}
+
+/// 若边缘便签牌组当前处于原生静息药丸态且实际可见，以默认纸面主题色触发一次脉动提示（供设置页定位当前药丸）。
+pub fn pulse_native_pill(app: &AppHandle) -> bool {
+    if !is_native_pill_active() || !crate::platform::is_native_deck_pill_visible() {
+        return false;
+    }
+    let color = state(app).settings.read().notes.default_color.clone();
+    platform::pulse_native_deck_pill(note_color_rgb(&color));
+    true
+}
+
+/// 在当前平台支持且满足条件时主动将边缘便签牌组切回原生静息药丸态（返回是否成功切入）。
+pub fn switch_to_native_pill(app: &AppHandle) -> bool {
+    if !platform::uses_native_deck_pill() {
+        return false;
+    }
+    let enabled = state(app).settings.read().notes.enabled;
+    if !enabled || is_native_pill_active() {
+        return false;
+    }
+    set_deck_resting(app, true);
+    is_native_pill_active()
+}
+
 /// 前端上报牌组是否进入完全静息态：Windows 切入原生分层药丸并 35s 后销毁 WebView2。
 pub fn set_deck_resting(app: &AppHandle, resting: bool) {
     if !platform::uses_native_deck_pill() {
@@ -2802,6 +2830,35 @@ fn destroy_editor_now(app: &AppHandle, label: &str) {
             let _ = win.destroy();
         }
     });
+}
+
+/// 按窗口 label 安全关闭单个便签编辑窗或桌面卡组窗。
+/// - 卡组窗（`notes-editor-stack-*`）：不解绑单条便签的桌面固定态，仅清理绑定并销毁窗口；
+/// - 普通贴纸编辑窗：优先按 `EDITOR_BINDINGS` 解析当前实际编辑的 `note_id`（再兜底剥离 `EDITOR_PREFIX`），
+///   走标准无动画关闭流程释放桌面固定态、清理绑定并销毁窗口。
+pub fn close_editor_by_label(app: &AppHandle, label: &str) -> bool {
+    if !label.starts_with(EDITOR_PREFIX) || app.get_webview_window(label).is_none() {
+        return false;
+    }
+    if label.starts_with(stacks::STACK_PREFIX) {
+        mark_editor_closing(label);
+        let _ = bump_anim_gen(label);
+        destroy_editor_now(app, label);
+        return true;
+    }
+    let note_id = editor_bindings()
+        .lock()
+        .get(label)
+        .cloned()
+        .or_else(|| label.strip_prefix(EDITOR_PREFIX).map(str::to_string));
+    let Some(note_id) = note_id.filter(|id| !id.is_empty()) else {
+        mark_editor_closing(label);
+        let _ = bump_anim_gen(label);
+        destroy_editor_now(app, label);
+        return true;
+    };
+    close_editor_window(app, Some(label), &note_id, false);
+    true
 }
 
 /// 关闭某条便签的独立浮窗：`animated == true` 时非对称 230ms `EaseOutQuint` 飞回吸附边缘药丸并触发脉动。

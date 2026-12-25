@@ -64,6 +64,7 @@ impl ScreenRect {
 }
 
 static SURFACE_HWND: AtomicU64 = AtomicU64::new(0);
+static LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 static HIDDEN_FOR_CAPTURE: AtomicBool = AtomicBool::new(false);
 static SHOW_GEN: AtomicU64 = AtomicU64::new(0);
@@ -222,7 +223,11 @@ impl DeckPillState {
 
     fn apply_spec(&mut self, spec: NativeDeckPillSpec, force_show: bool) -> Option<u64> {
         let layout = compute_layout(&spec)?;
-        self.surface.resize_dib(layout.win_w, layout.win_h).ok()?;
+        if self.surface.resize_dib(layout.win_w, layout.win_h).is_err() {
+            LIVE_BYTES.store(0, Ordering::Relaxed);
+            return None;
+        }
+        LIVE_BYTES.store(u64::from(layout.win_w) * u64::from(layout.win_h) * 4, Ordering::Relaxed);
         self.surface.set_capturable(spec.capturable);
         (self.spec, self.layout) = (Some(spec), Some(layout));
         *HIT_SCREEN_RECT.lock() = layout.hit_screen;
@@ -294,6 +299,7 @@ impl DeckPillState {
     fn hide_inner(&mut self) {
         self.surface.kill_timer(PULSE_TIMER_ID);
         self.surface.hide();
+        LIVE_BYTES.store(0, Ordering::Relaxed);
         (self.pulse, self.spec, self.layout) = (None, None, None);
         (self.logical_visible, self.capture_hidden) = (false, false);
         let _ = pending_pulse_slot().lock().take();
@@ -387,6 +393,8 @@ pub fn set_hidden_for_capture(hidden: bool) {
 
 /// 原生边缘便签药丸当前是否可见（任意线程可读）。
 pub fn is_visible() -> bool { VISIBLE.load(Ordering::SeqCst) }
+/// 原生边缘便签药丸当前活跃 DIB 像素字节数（任意线程可读，隐藏为 0）。
+pub fn memory_bytes() -> u64 { LIVE_BYTES.load(Ordering::Relaxed) }
 
 fn emit_event(ev: DeckPillEvent) {
     if let Some(f) = event_cb_slot().lock().clone() { f(ev); }
@@ -487,6 +495,7 @@ unsafe extern "system" fn deck_pill_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM
         }
         WM_NCDESTROY => {
             SURFACE_HWND.store(0, Ordering::SeqCst);
+            LIVE_BYTES.store(0, Ordering::Relaxed);
             VISIBLE.store(false, Ordering::SeqCst);
             HIDDEN_FOR_CAPTURE.store(false, Ordering::SeqCst);
             *HIT_SCREEN_RECT.lock() = ScreenRect::default();

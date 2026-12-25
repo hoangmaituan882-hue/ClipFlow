@@ -173,6 +173,16 @@ pub fn create(
     Ok(label)
 }
 
+/// 非阻塞读取指定贴图窗口的原始图片物理像素尺寸 `(width, height)`（供内存诊断展示，不接触窗口标题）。
+pub fn pin_dimensions(app: &AppHandle, label: &str) -> Option<(u32, u32)> {
+    state(app)
+        .pins
+        .pins
+        .try_lock()?
+        .get(label)
+        .map(|entry| entry.image.dimensions())
+}
+
 pub fn info(app: &AppHandle, label: &str) -> AppResult<PinInfo> {
     let st = state(app);
     let pins = st.pins.pins.lock();

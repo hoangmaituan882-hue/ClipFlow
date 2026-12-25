@@ -21,7 +21,7 @@
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -686,8 +686,21 @@ struct Model {
     vocab: Vec<String>,
 }
 
+/// 供内存诊断面板非阻塞读取的本地公式识别（ONNX）模型快照。
+#[derive(Clone, Debug, Default)]
+pub struct LatexDiag {
+    pub loaded: bool,
+    pub memory_bytes: Option<u64>,
+    pub idle_secs: Option<u64>,
+    pub auto_release_secs: u64,
+}
+
 static MODEL: Mutex<Option<(Model, Instant)>> = Mutex::new(None);
 static MODEL_WAKE: Condvar = Condvar::new();
+/// 镜像模型加载态，供 `diagnostics()` 在推理持锁期间非阻塞读取
+static MODEL_LOADED: AtomicBool = AtomicBool::new(false);
+/// 加载 ONNX 会话前后的真实进程工作集增量（字节），卸载时清零
+static LOAD_RSS_DELTA: AtomicU64 = AtomicU64::new(0);
 /// ONNX Runtime 的动态库只加载一次（加载成功之后才记下）
 static RUNTIME_READY: Mutex<bool> = Mutex::new(false);
 
@@ -737,14 +750,54 @@ fn load(dir: &Path) -> AppResult<Model> {
     })
 }
 
+/// 非阻塞读取本地公式识别 ONNX 会话的驻留状态、闲置时长与实测内存增量。
+pub fn diagnostics() -> LatexDiag {
+    let (loaded, idle_secs) = match MODEL.try_lock() {
+        Some(guard) => match guard.as_ref() {
+            Some((_, used)) => (true, Some(used.elapsed().as_secs())),
+            None => (false, None),
+        },
+        None => {
+            let loaded = MODEL_LOADED.load(Ordering::Acquire);
+            (loaded, loaded.then_some(0))
+        }
+    };
+    let delta = LOAD_RSS_DELTA.load(Ordering::Acquire);
+    LatexDiag {
+        loaded,
+        memory_bytes: (loaded && delta > 0).then_some(delta),
+        idle_secs,
+        auto_release_secs: IDLE_UNLOAD.as_secs(),
+    }
+}
+
+/// 主动卸载空闲的本地公式识别 ONNX 会话（若正在推理则不阻塞、返回 `false`）。
+pub fn unload_now() -> bool {
+    // try_lock 避免阻塞正在运行的公式识别推理；在锁内同步清零原子快照防与并发 recognize 竞态，
+    // 先释放锁再 drop 3 套 ONNX 会话（~200MB）
+    let taken = {
+        let Some(mut guard) = MODEL.try_lock() else {
+            return false;
+        };
+        let taken = guard.take();
+        if taken.is_some() {
+            MODEL_LOADED.store(false, Ordering::Release);
+            LOAD_RSS_DELTA.store(0, Ordering::Release);
+        }
+        taken
+    };
+    let released = taken.is_some();
+    drop(taken);
+    released
+}
+
 pub(crate) fn unload() -> bool {
-    // try_lock 避免阻塞正在运行的公式识别推理；无活跃推理时立刻卸载 3 套 ONNX 会话（~200MB）
-    MODEL.try_lock().and_then(|mut guard| guard.take()).is_some()
+    unload_now()
 }
 
 /// 闲置一段时间后卸掉模型（只起一个看门的线程；未加载会话时休眠在 `Condvar` 上零唤醒）
 fn watch_idle() {
-    static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static WATCHING: AtomicBool = AtomicBool::new(false);
     if WATCHING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -764,6 +817,8 @@ fn watch_idle() {
                 .is_some_and(|(_, used)| used.elapsed() > IDLE_UNLOAD)
             {
                 *model = None;
+                MODEL_LOADED.store(false, Ordering::Release);
+                LOAD_RSS_DELTA.store(0, Ordering::Release);
                 tracing::debug!("本地公式识别模型闲置，已卸载");
             }
         });
@@ -777,7 +832,17 @@ pub fn recognize(app: &AppHandle, image: &RgbaImage) -> AppResult<String> {
     let mut slot = MODEL.lock();
     if slot.is_none() {
         let t = Instant::now();
-        *slot = Some((load(&dir)?, Instant::now()));
+        let pid = std::process::id();
+        let before_ws = crate::platform::process_memory(pid).map(|m| m.display_bytes());
+        let loaded = load(&dir)?;
+        let after_ws = crate::platform::process_memory(pid).map(|m| m.display_bytes());
+        let delta = match (before_ws, after_ws) {
+            (Some(before), Some(after)) => after.saturating_sub(before),
+            _ => 0,
+        };
+        LOAD_RSS_DELTA.store(delta, Ordering::Release);
+        MODEL_LOADED.store(true, Ordering::Release);
+        *slot = Some((loaded, Instant::now()));
         tracing::info!(
             elapsed_ms = t.elapsed().as_millis() as u64,
             "本地公式识别模型已加载"

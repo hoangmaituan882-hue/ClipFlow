@@ -168,20 +168,88 @@ export interface WindowMemoryBreakdown {
   sharedWith: string[];
 }
 
+export type MemoryModuleId =
+  | 'screen_time'
+  | 'capture_ocr'
+  | 'notes'
+  | 'island'
+  | 'clipboard'
+  | 'translate'
+  | 'tools'
+  | 'telemetry_sync'
+  | 'core';
+
+export interface ModuleToolItem {
+  id: string;
+  kind: string;
+  status: string;
+  memoryBytes: number | null;
+  idleSecs: number | null;
+  autoReleaseSecs: number | null;
+  action: string | null;
+  enabled: boolean | null;
+}
+
+export interface ModuleWindowItem {
+  id: string;
+  kind: string;
+  displayKind: string;
+  index: number | null;
+  metaText: string | null;
+  visible: boolean;
+  monitorName: string | null;
+  state: string;
+  releaseLeftSecs: number | null;
+  memoryBytes: number | null;
+  sharedRenderer: boolean;
+  locateMode: string;
+  canClose: boolean;
+  canRelease: boolean;
+}
+
+export interface ModuleMemoryBreakdown {
+  id: MemoryModuleId;
+  enabled: boolean;
+  state: string;
+  memoryBytes: number | null;
+  nativeBufferBytes: number;
+  sharedWithModules: string[];
+  canToggle: boolean;
+  canRelease: boolean;
+  releaseLeftSecs: number | null;
+  tools: ModuleToolItem[];
+  windows: ModuleWindowItem[];
+}
+
 export interface MemorySnapshot {
   sampledAtMs: number;
   totalWorkingSetBytes: number | null;
   totalPrivateBytes: number | null;
   processCount: number;
   webviewAttributionSupported: boolean;
+  standbyEstimateBytes: number | null;
   mainProcess: ProcessBreakdown;
   ocrEngines: OcrEngineBreakdown[];
   webviewShared: WebviewSharedBreakdown[];
   windows: WindowMemoryBreakdown[];
+  modules: ModuleMemoryBreakdown[];
 }
 
 export interface ReclaimResult {
   ocrReleased: boolean;
   windowsDestroyed: number;
+  cachesCleared: boolean;
   snapshot: MemorySnapshot;
+}
+
+export interface ModuleActionResult {
+  changed: boolean;
+  freedBytes: number;
+  snapshot: MemorySnapshot;
+}
+
+export interface WindowLocateResult {
+  located: boolean;
+  action: string;
+  monitorIndex: number | null;
 }

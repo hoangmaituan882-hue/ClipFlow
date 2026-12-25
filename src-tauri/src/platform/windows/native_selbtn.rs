@@ -42,6 +42,7 @@ const WM_APP_HIDE: u32 = WM_APP + 2;
 const BRAND_ROWS: [(f32, usize, f32); 3] = [(352.0, 1, 760.0), (512.0, 3, 664.0), (672.0, 2, 728.0)];
 
 static SURFACE_HWND: AtomicU64 = AtomicU64::new(0);
+static LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 static TARGET_HOVER: AtomicBool = AtomicBool::new(false);
 static SHOW_GEN: AtomicU64 = AtomicU64::new(0);
@@ -167,7 +168,11 @@ impl SelBtnState {
     fn show(&mut self, spec: NativeSelBtnSpec<'_>) -> Option<u64> {
         if spec.rect.width == 0 || spec.rect.height == 0 { return None; }
         self.surface.kill_timer(TIMER_ID);
-        self.surface.resize_dib(spec.rect.width, spec.rect.height).ok()?;
+        if self.surface.resize_dib(spec.rect.width, spec.rect.height).is_err() {
+            LIVE_BYTES.store(0, Ordering::Relaxed);
+            return None;
+        }
+        LIVE_BYTES.store(u64::from(spec.rect.width) * u64::from(spec.rect.height) * 4, Ordering::Relaxed);
         let snapshot = build_snapshot(&spec);
         let reduced = snapshot.reduced_motion;
         self.snapshot = Some(snapshot);
@@ -250,6 +255,7 @@ impl SelBtnState {
         self.surface.kill_timer(TIMER_ID);
         self.surface.set_capturable(false);
         self.surface.hide();
+        LIVE_BYTES.store(0, Ordering::Relaxed);
         (self.snapshot, self.enter_started, self.hover_started) = (None, None, None);
         (self.hovered, self.hover_cur) = (false, 1.0);
         VISIBLE.store(false, Ordering::SeqCst);
@@ -310,6 +316,8 @@ pub fn hide() -> bool {
 
 /// 当前原生划词按钮是否可见（任意线程可安全读取）。
 pub fn is_visible() -> bool { VISIBLE.load(Ordering::SeqCst) }
+/// 原生划词按钮当前活跃 DIB 像素字节数（任意线程可读，隐藏为 0）。
+pub fn memory_bytes() -> u64 { LIVE_BYTES.load(Ordering::Relaxed) }
 
 /// 抓屏前立即将原生按钮排除在捕获之外（任意线程可安全调用）。
 pub fn conceal_from_capture() {
@@ -348,6 +356,7 @@ unsafe extern "system" fn selbtn_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, l
         }
         WM_NCDESTROY => {
             SURFACE_HWND.store(0, Ordering::SeqCst);
+            LIVE_BYTES.store(0, Ordering::Relaxed);
             VISIBLE.store(false, Ordering::SeqCst);
             // SAFETY: 转发默认窗口过程。
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }

@@ -928,6 +928,23 @@ pub fn current_context() -> Option<AiContext> {
     CONTEXT.lock().clone()
 }
 
+/// 统计 AI 对话内存图库中当前缓存的临时原图字节数（非阻塞只读）。
+pub(crate) fn stored_images_memory_bytes(app: &AppHandle) -> u64 {
+    let Some(kept) = KEPT_IMAGES.try_lock() else {
+        return 0;
+    };
+    if kept.is_empty() {
+        return 0;
+    }
+    let ids = kept.clone();
+    drop(kept);
+    let st = state(app);
+    ids.iter()
+        .filter_map(|id| st.images.get(id))
+        .map(|img| img.as_raw().len() as u64)
+        .sum()
+}
+
 /// 清理 AI 对话缓存的临时原图（窗口销毁或主动内存回收时调用，避免数张 4K RgbaImage 常驻内存）。
 pub(crate) fn clear_stored_images(app: &AppHandle) {
     let ids: Vec<String> = {

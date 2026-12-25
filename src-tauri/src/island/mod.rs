@@ -1262,6 +1262,47 @@ pub fn reconfigure(app: &AppHandle) {
     osd_suppress::sync(app);
 }
 
+/// 当前灵动岛是否正处于原生静息药丸态（零 WebView2 驻留）。
+pub fn is_native_pill_active() -> bool {
+    ISLAND.lock().native_pill_active
+}
+
+/// 若灵动岛当前处于原生静息药丸态，触发一次高亮脉冲提示（供设置页定位当前药丸）。
+pub fn pulse_native_pill() -> bool {
+    if !is_native_pill_active() {
+        return false;
+    }
+    platform::pulse_native_island_pill()
+}
+
+/// 在当前平台支持且满足条件时主动将灵动岛切回原生静息药丸态（返回是否成功切入）。
+pub fn switch_to_native_pill(app: &AppHandle) -> bool {
+    if !platform::uses_native_island_pill() {
+        return false;
+    }
+    let cfg = state(app).settings.read().island.clone();
+    if !cfg.enabled || cfg.toolbar_enabled || is_native_pill_active() {
+        return false;
+    }
+    enter_native_pill(app, None);
+    is_native_pill_active()
+}
+
+/// 非阻塞统计灵动岛当前可清理内存缓存字节数（专辑封面 BGRA 像素缓存、封面 Data URL 缓存与歌词缓存）。
+pub fn cache_memory_bytes() -> u64 {
+    let mut bytes = 0u64;
+    if let Some(guard) = ART_BGRA_CACHE.try_lock() {
+        if let Some((key, pixels)) = guard.as_ref() {
+            bytes = bytes
+                .saturating_add(key.capacity() as u64)
+                .saturating_add(pixels.as_ref().map_or(0, |v| v.capacity() as u64));
+        }
+    }
+    bytes
+        .saturating_add(artwork::cache_memory_bytes())
+        .saturating_add(lyrics::cache_memory_bytes())
+}
+
 /// 清空灵动岛歌曲封面与歌词内存缓存（主动释放内存或关闭灵动岛时调用）。
 pub fn clear_caches() {
     artwork::clear_cache();

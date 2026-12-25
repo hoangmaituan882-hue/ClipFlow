@@ -388,6 +388,13 @@ fn migrate(conn: &Connection, existing_file: Option<&Path>) -> AppResult<()> {
     Ok(())
 }
 
+/// 返回 SQLite 当前跨全部连接已分配的堆内存总字节数（O(1)、无锁）。
+pub fn sqlite_memory_bytes() -> u64 {
+    // SAFETY: `sqlite3_memory_used` 是 SQLite 官方线程安全只读统计接口，返回当前全局堆分配字节数。
+    let used = unsafe { rusqlite::ffi::sqlite3_memory_used() };
+    used.max(0) as u64
+}
+
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }

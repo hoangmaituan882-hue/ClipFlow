@@ -774,6 +774,17 @@ pub mod backdrop {
     pub fn retain(keep: &[MonitorId]) {
         sys::backdrop::retain(keep)
     }
+
+    pub fn memory_bytes() -> u64 {
+        #[cfg(windows)]
+        {
+            sys::backdrop::memory_bytes()
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    }
 }
 
 // ───────────────────────── 剪贴板 ─────────────────────────
@@ -981,6 +992,18 @@ pub fn stop_process(pid: u32) {
     sys::process::stop_process(pid);
 }
 
+/// 枚举归属当前进程作业对象（Job Object）的子进程列表（不主动创建作业对象；非 Windows 返回空）。
+pub fn list_job_children() -> Vec<JobChildProcess> {
+    #[cfg(windows)]
+    {
+        sys::process::list_job_children()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 /// 文件选择对话框的可执行文件扩展名过滤（Windows 返回 `Some(&["exe"])`）。
 pub fn executable_file_extensions() -> Option<&'static [&'static str]> {
     #[cfg(windows)]
@@ -1137,13 +1160,17 @@ pub fn set_webview_memory_low(window: &WebviewWindow, low: bool) {
     }
 }
 
-/// 查询指定进程的内存占用（工作集 / 私有提交量）。非 Windows 平台暂返回 `None`。
+/// 查询指定进程的内存占用（私有工作集 / 工作集 / 私有提交量）。
 pub fn process_memory(pid: u32) -> Option<ProcessMemoryBytes> {
     #[cfg(windows)]
     {
         sys::webview_idle::process_memory(pid)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        sys::process::process_memory(pid)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = pid;
         None
@@ -1364,6 +1391,18 @@ pub fn hide_native_toast() {
     }
 }
 
+/// 原生分层 Toast 当前活跃 DIB 像素字节数（隐藏时为 0）。
+pub fn native_toast_memory_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        sys::native_toast::memory_bytes()
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
 /// 截图前对所有可见的原生分层浮窗开启防抓屏（`WDA_EXCLUDEFROMCAPTURE`）。
 pub fn conceal_native_floating() {
     #[cfg(windows)]
@@ -1419,6 +1458,18 @@ pub fn is_native_selection_button_visible() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+/// 原生划词悬浮按钮当前活跃 DIB 像素字节数（隐藏时为 0）。
+pub fn native_selbtn_memory_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        sys::native_selbtn::memory_bytes()
+    }
+    #[cfg(not(windows))]
+    {
+        0
     }
 }
 
@@ -1492,6 +1543,18 @@ pub fn is_native_ghost_visible() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+/// 原生 `clip-ghost` 当前活跃 DIB 像素字节数（隐藏时为 0）。
+pub fn native_ghost_memory_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        sys::native_ghost::memory_bytes()
+    }
+    #[cfg(not(windows))]
+    {
+        0
     }
 }
 
@@ -1601,6 +1664,18 @@ pub fn is_native_deck_pill_visible() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+/// 原生边缘便签静息药丸当前活跃 DIB 像素字节数（隐藏时为 0）。
+pub fn native_deck_pill_memory_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        sys::native_deck_pill::memory_bytes()
+    }
+    #[cfg(not(windows))]
+    {
+        0
     }
 }
 
@@ -1743,6 +1818,30 @@ pub fn is_native_island_pill_visible() -> bool {
     }
 }
 
+/// 在已显示的原生灵动岛静息药丸上触发 400ms 高光描边脉动（零 WebView2 唤醒）。
+pub fn pulse_native_island_pill() -> bool {
+    #[cfg(windows)]
+    {
+        sys::native_island_pill::pulse()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 原生灵动岛静息药丸当前活跃 DIB 像素字节数（隐藏时为 0）。
+pub fn native_island_pill_memory_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        sys::native_island_pill::memory_bytes()
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
 // ───────────────────────── 原生 Direct2D 截图选区层（M4：零 WebView2 选区冷启动） ─────────────────────────
 
 /// 是否在当前平台启用原生 Direct2D 截图选区层（Windows = true，其余平台 = false）。
@@ -1876,6 +1975,17 @@ pub mod native_capture {
         #[cfg(not(windows))]
         {
             let _ = intent;
+        }
+    }
+
+    pub fn memory_bytes() -> u64 {
+        #[cfg(windows)]
+        {
+            sys::native_capture::memory_bytes()
+        }
+        #[cfg(not(windows))]
+        {
+            0
         }
     }
 }

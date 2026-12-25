@@ -678,3 +678,41 @@ pub async fn system_reclaim_memory(
 ) -> AppResult<crate::diagnostics::ReclaimResult> {
     blocking(move || Ok(crate::diagnostics::reclaim_memory(&app, &target))).await
 }
+
+/// 按模块或具体工具执行定向安全内存回收并返回前后差值与最新快照。
+#[tauri::command]
+pub async fn system_reclaim_module(
+    app: AppHandle,
+    module_id: String,
+    tool_id: Option<String>,
+) -> AppResult<crate::diagnostics::ModuleActionResult> {
+    blocking(move || crate::diagnostics::reclaim_module(&app, &module_id, tool_id.as_deref())).await
+}
+
+/// 定位并聚焦/脉动/唤起指定窗口或原生静息药丸。
+#[tauri::command]
+pub async fn system_locate_window(
+    app: AppHandle,
+    window_id: String,
+) -> AppResult<crate::diagnostics::WindowLocateResult> {
+    blocking(move || Ok(crate::diagnostics::locate_window(&app, &window_id))).await
+}
+
+/// 安全关闭或释放单个窗口并返回最新内存快照。
+#[tauri::command]
+pub async fn system_close_window(
+    app: AppHandle,
+    window_id: String,
+) -> AppResult<crate::diagnostics::ModuleActionResult> {
+    blocking(move || Ok(crate::diagnostics::close_window(&app, &window_id))).await
+}
+
+/// 切换指定功能模块开关并触发热重载，返回前后差值与最新内存快照。
+#[tauri::command]
+pub async fn system_toggle_module(
+    app: AppHandle,
+    module_id: String,
+    enabled: bool,
+) -> AppResult<crate::diagnostics::ModuleActionResult> {
+    blocking(move || crate::diagnostics::toggle_module(&app, &module_id, enabled)).await
+}

@@ -51,6 +51,32 @@ fn cache_put(key: String, val: Option<LyricsData>) {
     map.insert(key, val);
 }
 
+/// 非阻塞估算歌词内存缓存占用的字节数（锁忙时返回 0）。
+pub(crate) fn cache_memory_bytes() -> u64 {
+    let Some(guard) = CACHE.try_lock() else {
+        return 0;
+    };
+    let Some(map) = guard.as_ref() else {
+        return 0;
+    };
+    let mut bytes = 0u64;
+    for (k, v) in map {
+        bytes = bytes.saturating_add(k.capacity() as u64);
+        if let Some(data) = v {
+            bytes = bytes.saturating_add(
+                (data.synced.capacity() * std::mem::size_of::<LyricLine>()) as u64,
+            );
+            for line in &data.synced {
+                bytes = bytes.saturating_add(line.text.capacity() as u64);
+            }
+            if let Some(plain) = &data.plain {
+                bytes = bytes.saturating_add(plain.capacity() as u64);
+            }
+        }
+    }
+    bytes
+}
+
 /// 主动清空歌词内存缓存（禁用灵动岛或手动释放内存时调用）。
 pub fn clear_cache() {
     if let Some(map) = CACHE.lock().as_mut() {

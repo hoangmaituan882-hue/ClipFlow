@@ -64,6 +64,7 @@ type PendingDispatch = (u64, OutcomeCallback, NativeCaptureOutcome);
 struct PendingQueue { hide_monitors: Vec<MonitorId>, hotkey: Option<String>, uia: Vec<UiaResult> }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
 static SESSION_GEN: AtomicU64 = AtomicU64::new(0);
 static PENDING_HIDE_ALL_GEN: AtomicU64 = AtomicU64::new(0);
 static WAKE_HWND: AtomicU64 = AtomicU64::new(0);
@@ -220,6 +221,11 @@ struct ActiveSession {
 impl ActiveSession {
     fn dispatch(&self, outcome: NativeCaptureOutcome) -> PendingDispatch { (self.cfg.session_id, Arc::clone(&self.on_outcome), outcome) }
     fn mon_id_of(&self, hwnd: HWND) -> Option<u64> { self.hwnd_to_monitor.get(&(hwnd.0 as isize)).copied() }
+    fn sync_live_bytes(&self) {
+        let total: u64 = self.monitors.values().filter(|m| m.visible && m.frozen_bmp.is_some())
+            .map(|m| u64::from(m.info.bounds.width) * u64::from(m.info.bounds.height) * 4).sum();
+        LIVE_BYTES.store(total, Ordering::Relaxed);
+    }
 }
 
 struct CaptureRuntime {
@@ -301,6 +307,7 @@ impl CaptureRuntime {
             cfg, gen, on_outcome, monitors, hwnd_to_monitor, active_monitor: None, handoff_locked: false, finishing: false,
             uia_cache: HashMap::new(), uia_near_claimed: HashSet::new(), uia_last_query: None,
         });
+        if let Some(s) = self.session.as_ref() { s.sync_live_bytes(); }
         ACTIVE.store(true, Ordering::SeqCst);
         for &(mon_id, hwnd, b, backdrop) in &show_list {
             let _ = self.paint_monitor_id(mon_id);
@@ -316,10 +323,12 @@ impl CaptureRuntime {
         if let Some(mon) = session.monitors.get_mut(&monitor_id.0) {
             release_capture_if_owned(mon.hwnd); hide_hwnd_safely(mon.hwnd); mon.visible = false; mon.drop_gpu();
         }
-        if session.monitors.values().all(|m| !m.visible) { self.session = None; ACTIVE.store(false, Ordering::SeqCst); }
+        if session.monitors.values().all(|m| !m.visible) { self.session = None; ACTIVE.store(false, Ordering::SeqCst); LIVE_BYTES.store(0, Ordering::Relaxed); }
+        else { session.sync_live_bytes(); }
     }
     fn hide_all_inner(&mut self) {
         ACTIVE.store(false, Ordering::SeqCst);
+        LIVE_BYTES.store(0, Ordering::Relaxed);
         if let Some(mut session) = self.session.take() {
             for mon in session.monitors.values_mut() { release_capture_if_owned(mon.hwnd); hide_hwnd_safely(mon.hwnd); mon.drop_gpu(); }
         }
@@ -618,7 +627,8 @@ impl CaptureRuntime {
             if let Some(id) = session.hwnd_to_monitor.remove(&(hwnd.0 as isize)) {
                 if let Some(mon) = session.monitors.get_mut(&id) { mon.drop_gpu(); mon.visible = false; }
             }
-            if session.monitors.values().all(|m| !m.visible) { self.session = None; ACTIVE.store(false, Ordering::SeqCst); }
+            if session.monitors.values().all(|m| !m.visible) { self.session = None; ACTIVE.store(false, Ordering::SeqCst); LIVE_BYTES.store(0, Ordering::Relaxed); }
+            else { session.sync_live_bytes(); }
         }
         repoint_wake(&self.hwnd_pool, hwnd);
     }
@@ -649,6 +659,7 @@ pub fn hide_all() {
     post_wake(WM_APP_HIDE_ALL, gen as usize);
 }
 pub fn is_active() -> bool { ACTIVE.load(Ordering::SeqCst) }
+pub fn memory_bytes() -> u64 { LIVE_BYTES.load(Ordering::Relaxed) }
 pub fn handle_hotkey(intent: &str) {
     if !is_active() { return; }
     if is_owner_thread() && try_run_guarded(|rt| rt.handle_hotkey_inner(intent)) { return; }

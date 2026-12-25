@@ -68,6 +68,7 @@ const CHAR_TRIM: DWRITE_TRIMMING = DWRITE_TRIMMING { granularity: DWRITE_TRIMMIN
 
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 static GHOST_HWND: AtomicU64 = AtomicU64::new(0);
+static LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
 static GHOST_GEN: AtomicU64 = AtomicU64::new(0);
 
 const fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F { D2D_RECT_F { left, top, right, bottom } }
@@ -127,6 +128,7 @@ fn hide_state(st: &mut GhostState) -> bool {
     st.surface.kill_timer(ANIM_TIMER_ID);
     st.surface.set_capturable(false);
     st.surface.hide();
+    LIVE_BYTES.store(0, Ordering::Relaxed);
     VISIBLE.store(false, Ordering::Release);
     was_visible
 }
@@ -164,6 +166,7 @@ pub fn start(items: &Value, grab: (f64, f64), pos: (i32, i32), scale: f64, dark:
         hide_state(st);
         return None;
     }
+    LIVE_BYTES.store(u64::from(phys_w) * u64::from(phys_h) * 4, Ordering::Relaxed);
     (st.cards, st.total_count, st.grab, st.scale, st.dark, st.anim, st.accent_rgb) =
         (cards, total_count, grab_f, dpi, dark, Anim::default(), accent);
     if let Err(e) = render_state(st) {
@@ -220,6 +223,8 @@ pub fn end() -> bool {
 
 /// 原生拖拽影子当前是否可见（跨线程安全查询）。
 pub fn is_visible() -> bool { VISIBLE.load(Ordering::Acquire) }
+/// 原生拖拽影子当前活跃 DIB 像素字节数（任意线程可读，隐藏为 0）。
+pub fn memory_bytes() -> u64 { LIVE_BYTES.load(Ordering::Relaxed) }
 
 unsafe extern "system" fn ghost_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
@@ -238,6 +243,7 @@ unsafe extern "system" fn ghost_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
         }
         WM_NCDESTROY => {
             GHOST_HWND.store(0, Ordering::Release);
+            LIVE_BYTES.store(0, Ordering::Relaxed);
             VISIBLE.store(false, Ordering::Release);
             // SAFETY: 转发至默认窗口过程。
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }

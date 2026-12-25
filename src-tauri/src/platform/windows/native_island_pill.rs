@@ -48,7 +48,9 @@ const CLOCK_TIMER_ID: usize = 1;
 const TICKER_TIMER_ID: usize = 2;
 const VOLUME_TIMER_ID: usize = 3;
 const HOVER_TIMER_ID: usize = 4;
+const PULSE_TIMER_ID: usize = 5;
 const VOLUME_DURATION_MS: u32 = 1200;
+const PULSE_MS: f32 = 400.0;
 const HOVER_INTENT_MS: u32 = 140;
 const WHEEL_HOVER_DEFER_MS: u32 = 450;
 const WHEEL_THROTTLE_MS: u64 = 180;
@@ -64,6 +66,7 @@ const WM_APP_HIDE: u32 = WM_APP + 11;
 const WM_APP_UPDATE: u32 = WM_APP + 12;
 const WM_APP_VOLUME: u32 = WM_APP + 13;
 const WM_APP_CAPTURE_HIDE: u32 = WM_APP + 14;
+const WM_APP_PULSE: u32 = WM_APP + 15;
 type EventCallback = Arc<dyn Fn(IslandPillEvent) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -78,7 +81,9 @@ impl HitRects {
 }
 
 static SURFACE_HWND: AtomicU64 = AtomicU64::new(0);
+static LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
 static VISIBLE: AtomicBool = AtomicBool::new(false);
+static PENDING_PULSE: AtomicBool = AtomicBool::new(false);
 static HIDDEN_FOR_CAPTURE: AtomicBool = AtomicBool::new(false);
 static SHOW_GEN: AtomicU64 = AtomicU64::new(0);
 static PENDING_HIDE_GEN: AtomicU64 = AtomicU64::new(0);
@@ -121,6 +126,7 @@ fn reconcile(st: &mut IslandPillState) {
         if cur_gen != 0 && PENDING_HIDE_GEN.compare_exchange(cur_gen, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() { st.hide_inner(); continue; }
         if let Some(spec) = pending_spec_slot().lock().take() { if st.logical_visible { let _ = st.apply_spec(spec, false); continue; } }
         if let Some(vol) = pending_volume_slot().lock().take() { if st.logical_visible { st.show_volume_inner(vol); continue; } }
+        if PENDING_PULSE.swap(false, Ordering::SeqCst) && st.logical_visible { st.start_pulse(); continue; }
         let want_cap = HIDDEN_FOR_CAPTURE.load(Ordering::SeqCst);
         if st.capture_hidden != want_cap { st.apply_capture_hidden(want_cap); continue; }
         break;
@@ -210,7 +216,7 @@ struct IslandPillState {
     surface: LayeredSurface, drop_registered: bool, drop_retry_done: bool,
     spec: Option<NativeIslandPillSpec>, layout: Option<PillLayout>,
     active_ticker_idx: usize, live_clock: String, volume_overlay: Option<NativeIslandVolumeSpec>,
-    logical_visible: bool, capture_hidden: bool,
+    pulse_started: Option<Instant>, logical_visible: bool, capture_hidden: bool,
 }
 
 impl Drop for IslandPillState {
@@ -230,7 +236,7 @@ impl IslandPillState {
         let mut st = Self {
             surface, drop_registered: false, drop_retry_done: false, spec: None, layout: None,
             active_ticker_idx: 0, live_clock: current_hhmm(), volume_overlay: None,
-            logical_visible: false, capture_hidden: false,
+            pulse_started: None, logical_visible: false, capture_hidden: false,
         };
         st.ensure_drop_target();
         Ok(st)
@@ -246,7 +252,11 @@ impl IslandPillState {
     fn apply_spec(&mut self, spec: NativeIslandPillSpec, force_show: bool) -> Option<u64> {
         if !self.drop_registered && !self.drop_retry_done { self.drop_retry_done = true; self.ensure_drop_target(); }
         let layout = compute_layout(&spec)?;
-        self.surface.resize_dib(layout.win_w, layout.win_h).ok()?;
+        if self.surface.resize_dib(layout.win_w, layout.win_h).is_err() {
+            LIVE_BYTES.store(0, Ordering::Relaxed);
+            return None;
+        }
+        LIVE_BYTES.store(u64::from(layout.win_w) * u64::from(layout.win_h) * 4, Ordering::Relaxed);
         self.surface.set_capturable(spec.capturable);
         self.live_clock = if spec.clock_text.is_empty() { current_hhmm() } else { spec.clock_text.clone() };
         self.active_ticker_idx = spec.active_ticker_key.as_deref()
@@ -315,10 +325,23 @@ impl IslandPillState {
         if self.volume_overlay.take().is_some() && self.logical_visible { let _ = self.render_and_present(); }
     }
 
+    fn pulse_intensity(&self) -> f32 {
+        let Some(s) = self.pulse_started else { return 0.0 };
+        let t = (s.elapsed().as_secs_f32() * 1000.0 / PULSE_MS).clamp(0.0, 1.0);
+        if t >= 1.0 { 0.0 } else if t < 0.25 { t / 0.25 } else { 1.0 - (t - 0.25) / 0.75 }
+    }
+    fn start_pulse(&mut self) {
+        if self.logical_visible && self.spec.is_some() { self.pulse_started = Some(Instant::now()); let _ = self.render_and_present(); self.surface.set_timer(PULSE_TIMER_ID, 16); }
+    }
+    fn tick_pulse(&mut self) {
+        if !self.logical_visible || self.pulse_started.is_none_or(|s| s.elapsed().as_secs_f32() * 1000.0 >= PULSE_MS) { self.pulse_started = None; self.surface.kill_timer(PULSE_TIMER_ID); }
+        if self.logical_visible { let _ = self.render_and_present(); }
+    }
+
     fn render_and_present(&self) -> AppResult<()> {
         let (Some(spec), Some(layout)) = (&self.spec, &self.layout) else { return Ok(()) };
-        let (idx, clk, vol) = (self.active_ticker_idx, self.live_clock.as_str(), self.volume_overlay);
-        with_d2d(&self.surface, |rt, dw| draw_island(rt, dw, spec, layout, idx, clk, vol))?;
+        let (idx, clk, vol, pulse) = (self.active_ticker_idx, self.live_clock.as_str(), self.volume_overlay, self.pulse_intensity());
+        with_d2d(&self.surface, |rt, dw| draw_island(rt, dw, spec, layout, idx, clk, vol, pulse))?;
         self.surface.present(layout.win_x, layout.win_y, 255)
     }
 
@@ -340,15 +363,14 @@ impl IslandPillState {
     }
 
     fn hide_inner(&mut self) {
-        for id in [CLOCK_TIMER_ID, TICKER_TIMER_ID, VOLUME_TIMER_ID, HOVER_TIMER_ID] { self.surface.kill_timer(id); }
-        HOVER_ARMED.store(false, Ordering::SeqCst);
-        TRACKING_LEAVE.store(false, Ordering::SeqCst);
+        for id in [CLOCK_TIMER_ID, TICKER_TIMER_ID, VOLUME_TIMER_ID, HOVER_TIMER_ID, PULSE_TIMER_ID] { self.surface.kill_timer(id); }
+        for f in [&HOVER_ARMED, &TRACKING_LEAVE, &PENDING_PULSE, &VISIBLE] { f.store(false, Ordering::SeqCst); }
         self.surface.hide();
-        (self.spec, self.layout, self.volume_overlay) = (None, None, None);
+        LIVE_BYTES.store(0, Ordering::Relaxed);
+        (self.spec, self.layout, self.volume_overlay, self.pulse_started) = (None, None, None, None);
         (self.logical_visible, self.capture_hidden) = (false, false);
         let _ = pending_volume_slot().lock().take();
         *HIT_RECTS.lock() = HitRects::default();
-        VISIBLE.store(false, Ordering::SeqCst);
         LAST_DRAG_MS.store(0, Ordering::SeqCst);
     }
 }
@@ -359,10 +381,8 @@ pub fn show(spec: NativeIslandPillSpec, on_event: EventCallback) -> Option<u64> 
     *event_cb_slot().lock() = Some(on_event);
     let _ = SHOW_GEN.fetch_add(1, Ordering::SeqCst);
     PENDING_HIDE_GEN.store(0, Ordering::SeqCst);
-    let _ = pending_spec_slot().lock().take();
-    let _ = pending_volume_slot().lock().take();
-    HOVER_ARMED.store(false, Ordering::SeqCst);
-    TRACKING_LEAVE.store(false, Ordering::SeqCst);
+    for f in [&PENDING_PULSE, &HOVER_ARMED, &TRACKING_LEAVE] { f.store(false, Ordering::SeqCst); }
+    let _ = (pending_spec_slot().lock().take(), pending_volume_slot().lock().take());
     LAST_DRAG_MS.store(0, Ordering::SeqCst);
 
     if SURFACE_HWND.load(Ordering::SeqCst) == 0 { guard.state = None; }
@@ -423,6 +443,14 @@ pub fn set_hidden_for_capture(hidden: bool) {
 
 /// 原生灵动岛药丸当前是否可见（任意线程可读）。
 pub fn is_visible() -> bool { VISIBLE.load(Ordering::SeqCst) }
+/// 原生灵动岛药丸当前活跃 DIB 像素字节数（任意线程可读，隐藏为 0）。
+pub fn memory_bytes() -> u64 { LIVE_BYTES.load(Ordering::Relaxed) }
+/// 在已显示的原生灵动岛药丸上触发 400ms 高光描边脉动（任意线程可调，零 WebView2 唤醒）。
+pub fn pulse() -> bool {
+    if !is_visible() { return false; }
+    if let Some(mut g) = CheckoutGuard::enter() { if g.run(|st| { if st.logical_visible { st.start_pulse(); } }).is_some() { return true; } }
+    PENDING_PULSE.store(true, Ordering::SeqCst); post_app(WM_APP_PULSE, 0); true
+}
 
 fn emit_event(ev: IslandPillEvent) { if let Some(f) = event_cb_slot().lock().clone() { f(ev); } }
 
@@ -454,6 +482,7 @@ fn on_timer(hwnd: HWND, id: usize) {
         CLOCK_TIMER_ID => { let _ = guard.run(IslandPillState::on_clock_tick); None }
         TICKER_TIMER_ID => guard.run(|st| st.step_ticker(1)).flatten(),
         VOLUME_TIMER_ID => { let _ = guard.run(IslandPillState::clear_volume_inner); None }
+        PULSE_TIMER_ID => { let _ = guard.run(IslandPillState::tick_pulse); None }
         _ => None,
     });
     if let Some(key) = stepped { emit_event(IslandPillEvent::TickerStepped { key }); }
@@ -535,18 +564,17 @@ unsafe extern "system" fn island_pill_wndproc(hwnd: HWND, msg: u32, wparam: WPAR
             }
             return LRESULT(0);
         }
-        WM_APP_CAPTURE_HIDE => {
-            let hidden = HIDDEN_FOR_CAPTURE.load(Ordering::SeqCst);
-            if let Some(mut g) = CheckoutGuard::enter() { let _ = g.run(|st| st.apply_capture_hidden(hidden)); }
+        WM_APP_CAPTURE_HIDE => { let h = HIDDEN_FOR_CAPTURE.load(Ordering::SeqCst); if let Some(mut g) = CheckoutGuard::enter() { let _ = g.run(|st| st.apply_capture_hidden(h)); } return LRESULT(0); }
+        WM_APP_PULSE => {
+            PENDING_PULSE.store(false, Ordering::SeqCst);
+            if let Some(mut g) = CheckoutGuard::enter() { let _ = g.run(|st| { if st.logical_visible { st.start_pulse(); } }); } else { PENDING_PULSE.store(true, Ordering::SeqCst); }
             return LRESULT(0);
         }
         WM_NCDESTROY => {
             cancel_hover_timer(hwnd);
-            TRACKING_LEAVE.store(false, Ordering::SeqCst);
             unsafe { let _ = RevokeDragDrop(hwnd); } // SAFETY: 销毁前兜底注销 OLE 拖放目标。
-            SURFACE_HWND.store(0, Ordering::SeqCst);
-            VISIBLE.store(false, Ordering::SeqCst);
-            HIDDEN_FOR_CAPTURE.store(false, Ordering::SeqCst);
+            SURFACE_HWND.store(0, Ordering::SeqCst); LIVE_BYTES.store(0, Ordering::Relaxed);
+            for f in [&TRACKING_LEAVE, &VISIBLE, &PENDING_PULSE, &HIDDEN_FOR_CAPTURE] { f.store(false, Ordering::SeqCst); }
             *HIT_RECTS.lock() = HitRects::default();
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }; // SAFETY: 转发默认窗口过程。
         }
@@ -558,24 +586,16 @@ unsafe extern "system" fn island_pill_wndproc(hwnd: HWND, msg: u32, wparam: WPAR
 
 #[inline]
 fn v2(x: f32, y: f32) -> Vector2 { Vector2 { X: x, Y: y } }
-
-fn fill_dot(rt: &ID2D1DCRenderTarget, cx: f32, cy: f32, r: f32, color: D2D1_COLOR_F) -> windows::core::Result<()> {
-    // SAFETY: rt 处于 BeginDraw。
-    unsafe { let b = rt.CreateSolidColorBrush(&color, None)?; rt.FillEllipse(&D2D1_ELLIPSE { point: v2(cx, cy), radiusX: r, radiusY: r }, &b); }
+fn fill_dot(rt: &ID2D1DCRenderTarget, cx: f32, cy: f32, r: f32, c: D2D1_COLOR_F) -> windows::core::Result<()> {
+    unsafe { let b = rt.CreateSolidColorBrush(&c, None)?; rt.FillEllipse(&D2D1_ELLIPSE { point: v2(cx, cy), radiusX: r, radiusY: r }, &b); } // SAFETY: rt 处于 BeginDraw。
     Ok(())
 }
-
-fn fill_rrect(rt: &ID2D1DCRenderTarget, rect: D2D_RECT_F, r: f32, color: D2D1_COLOR_F) -> windows::core::Result<()> {
-    let rr = D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r };
-    // SAFETY: rt 处于 BeginDraw。
-    unsafe { let b = rt.CreateSolidColorBrush(&color, None)?; rt.FillRoundedRectangle(&rr, &b); }
+fn fill_rrect(rt: &ID2D1DCRenderTarget, rect: D2D_RECT_F, r: f32, c: D2D1_COLOR_F) -> windows::core::Result<()> {
+    unsafe { let b = rt.CreateSolidColorBrush(&c, None)?; rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r }, &b); } // SAFETY: rt 处于 BeginDraw。
     Ok(())
 }
-
-fn stroke_rrect(rt: &ID2D1DCRenderTarget, rect: D2D_RECT_F, r: f32, w: f32, color: D2D1_COLOR_F) -> windows::core::Result<()> {
-    let rr = D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r };
-    // SAFETY: rt 处于 BeginDraw。
-    unsafe { let b = rt.CreateSolidColorBrush(&color, None)?; rt.DrawRoundedRectangle(&rr, &b, w, None::<&ID2D1StrokeStyle>); }
+fn stroke_rrect(rt: &ID2D1DCRenderTarget, rect: D2D_RECT_F, r: f32, w: f32, c: D2D1_COLOR_F) -> windows::core::Result<()> {
+    unsafe { let b = rt.CreateSolidColorBrush(&c, None)?; rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r }, &b, w, None::<&ID2D1StrokeStyle>); } // SAFETY: rt 处于 BeginDraw。
     Ok(())
 }
 
@@ -604,7 +624,7 @@ fn draw_text(rt: &ID2D1DCRenderTarget, dw: &IDWriteFactory, text: &str, rect: D2
     Ok(())
 }
 
-fn draw_attached_shell(rt: &ID2D1DCRenderTarget, pr: D2D_RECT_F, s: f32, glass: bool) -> windows::core::Result<()> {
+fn draw_attached_shell(rt: &ID2D1DCRenderTarget, pr: D2D_RECT_F, s: f32, glass: bool, pulse: f32) -> windows::core::Result<()> {
     let (sh, br) = (SHOULDER_DP * s, (ATTACHED_BOTTOM_R_DP * s).min((pr.bottom - pr.top) * 0.5));
     let arc = |x: f32, y: f32| D2D1_ARC_SEGMENT {
         point: v2(x, y), size: D2D_SIZE_F { width: br, height: br }, rotationAngle: 0.0,
@@ -630,6 +650,7 @@ fn draw_attached_shell(rt: &ID2D1DCRenderTarget, pr: D2D_RECT_F, s: f32, glass: 
         rt.FillGeometry(&path, &brush, None::<&ID2D1Brush>);
         let rim = rt.CreateSolidColorBrush(&d2d_color(255, 255, 255, if glass { 0.14 } else { 0.08 }), None)?;
         rt.DrawLine(v2(pr.left + br, pr.bottom - 0.5 * s), v2(pr.right - br, pr.bottom - 0.5 * s), &rim, 0.75 * s, None::<&ID2D1StrokeStyle>);
+        if pulse > 0.01 { let pb = rt.CreateSolidColorBrush(&d2d_color(120, 210, 255, 0.65 * pulse), None)?; rt.DrawGeometry(&path, &pb, 1.5 * s, None::<&ID2D1StrokeStyle>); }
     }
     Ok(())
 }
@@ -688,9 +709,10 @@ fn draw_volume_bar(rt: &ID2D1DCRenderTarget, dw: &IDWriteFactory, pr: D2D_RECT_F
     draw_text(rt, dw, &pct_text, D2D_RECT_F { left: pr.right - pad - pct_w, top: pr.top, right: pr.right - pad, bottom: pr.bottom }, TextStyle { size_px: 11.5 * s, align: DWRITE_TEXT_ALIGNMENT_TRAILING, color: d2d_color(245, 245, 247, 0.92), tabular: true })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_island(
     rt: &ID2D1DCRenderTarget, dw: &IDWriteFactory, spec: &NativeIslandPillSpec,
-    layout: &PillLayout, active_idx: usize, live_clock: &str, volume: Option<NativeIslandVolumeSpec>,
+    layout: &PillLayout, active_idx: usize, live_clock: &str, volume: Option<NativeIslandVolumeSpec>, pulse: f32,
 ) -> windows::core::Result<()> {
     // 命中区涂 alpha = 1/255 隐形像素，保证 UpdateLayeredWindow 命中测试与顶边 100% 响应
     // SAFETY: rt 处于 BeginDraw。
@@ -707,8 +729,9 @@ fn draw_island(
         draw_soft_shadow_rrect(rt, pr, r, 1.0 * s, 2.5 * s, 0.14)?;
         fill_rrect(rt, pr, r, if spec.glass { d2d_color(12, 14, 22, 0.80) } else { d2d_color(11, 11, 13, 0.98) })?;
         stroke_rrect(rt, D2D_RECT_F { left: pr.left + 0.5, top: pr.top + 0.5, right: pr.right - 0.5, bottom: pr.bottom - 0.5 }, (r - 0.5).max(0.0), 1.0, d2d_color(255, 255, 255, 0.13))?;
+        if pulse > 0.01 { stroke_rrect(rt, D2D_RECT_F { left: pr.left + 0.75, top: pr.top + 0.75, right: pr.right - 0.75, bottom: pr.bottom - 0.75 }, (r - 0.75).max(0.0), 1.5 * s, d2d_color(120, 210, 255, 0.65 * pulse))?; }
     } else {
-        draw_attached_shell(rt, pr, s, spec.glass)?;
+        draw_attached_shell(rt, pr, s, spec.glass, pulse)?;
     }
     if let (Some(r), Some(o)) = (layout.left_orbit, spec.left_orbit.as_ref()) { draw_orbit(rt, dw, r, o, spec.glass, s)?; }
     if let (Some(r), Some(o)) = (layout.right_orbit, spec.right_orbit.as_ref()) { draw_orbit(rt, dw, r, o, spec.glass, s)?; }

@@ -69,6 +69,42 @@ impl JobCache {
         self.map.clear();
         self.order.clear();
     }
+
+    fn clear_finished(&mut self, keep_id: Option<&str>) -> usize {
+        let before = self.map.len();
+        self.map
+            .retain(|id, job| job.status == "running" || keep_id == Some(id.as_str()));
+        self.order.retain(|id| self.map.contains_key(id));
+        before.saturating_sub(self.map.len())
+    }
+
+    fn memory_bytes(&self) -> u64 {
+        self.map.values().map(job_memory_bytes).sum()
+    }
+}
+
+fn job_memory_bytes(job: &OcrJob) -> u64 {
+    let mut bytes = job.id.len() + job.status.len() + job.image_path.len();
+    if let Some(err) = &job.error {
+        bytes += err.len();
+    }
+    if let Some(res) = &job.result {
+        bytes += res.plain_text.len() + res.raw_text.len() + res.engine.len();
+        bytes += res.blocks.len() * std::mem::size_of::<OcrBlock>();
+        for b in &res.blocks {
+            bytes += b.text.len();
+        }
+        bytes += res.paragraphs.len() * std::mem::size_of::<Paragraph>();
+        for p in &res.paragraphs {
+            bytes += p.text.len()
+                + p.block_indices.len() * std::mem::size_of::<usize>()
+                + p.lines.len() * std::mem::size_of::<reflow::Line>();
+            for l in &p.lines {
+                bytes += l.text.len() + l.block_indices.len() * std::mem::size_of::<usize>();
+            }
+        }
+    }
+    bytes as u64
 }
 
 #[derive(Default)]
@@ -164,6 +200,38 @@ impl OcrService {
             }
         }
     }
+}
+
+/// 统计 `OcrService::jobs` 缓存的识字结果文本与结构化块总字节数（非阻塞只读）。
+pub fn cached_jobs_memory_bytes(app: &AppHandle) -> u64 {
+    state(app)
+        .ocr
+        .jobs
+        .try_lock()
+        .map_or(0, |cache| cache.memory_bytes())
+}
+
+/// 清理 `OcrService::jobs` 中已结束的闲置识字任务缓存（保留仍在运行的任务；`preserve_current` 为 `true` 时额外保留当前任务）。
+/// 返回是否至少移除了一条缓存任务。
+pub fn clear_cached_jobs(app: &AppHandle, preserve_current: bool) -> bool {
+    let st = state(app);
+    let keep_id = if preserve_current {
+        st.ocr.current.lock().clone()
+    } else {
+        None
+    };
+    let cleared = st.ocr.jobs.lock().clear_finished(keep_id.as_deref()) > 0;
+    cleared
+}
+
+/// 非阻塞读取本地公式识别（LaTeX ONNX）模型加载与内存诊断快照。
+pub fn latex_diagnostics() -> latex::LatexDiag {
+    latex::diagnostics()
+}
+
+/// 主动卸载空闲的本地公式识别 ONNX 会话（推理进行中时安全跳过并返回 `false`）。
+pub fn unload_latex() -> bool {
+    latex::unload_now()
 }
 
 /// 非阻塞读取本地 OCR 引擎存活与 PID 快照，避免设置页被长耗时 OCR 识别锁阻塞。
@@ -317,6 +385,48 @@ pub fn release_idle_engines(app: &AppHandle) -> bool {
         tracing::info!("已释放空闲本地识字与公式识别引擎");
     }
     released
+}
+
+/// 仅针对指定的单个本地引擎（`"rapid"` | `"paddle"` | `"latex"`）执行空闲安全释放。
+/// 返回 `(released, skipped_busy)`：已释放数量与因正忙而跳过的数量；未知类型返回 `(0, 0)`。
+pub fn release_idle_engine(app: &AppHandle, kind: &str) -> (usize, usize) {
+    let st = state(app);
+    let (slot, pid_atom) = match kind {
+        "rapid" => (&st.ocr.rapid, &st.ocr.rapid_pid),
+        "paddle" => (&st.ocr.paddle, &st.ocr.paddle_pid),
+        "latex" => {
+            if latex::unload_now() {
+                tracing::info!("已释放空闲本地公式识别引擎");
+                return (1, 0);
+            }
+            return (0, usize::from(latex::diagnostics().loaded));
+        }
+        _ => return (0, 0),
+    };
+    if st.ocr.active_requests.load(Ordering::Acquire) > 0 {
+        let running = pid_atom.load(Ordering::Acquire) != 0;
+        return (0, usize::from(running));
+    }
+    let taken = {
+        let Some(mut guard) = slot.try_lock() else {
+            return (0, 1);
+        };
+        if st.ocr.active_requests.load(Ordering::Acquire) > 0 {
+            return (0, usize::from(guard.is_some()));
+        }
+        let taken = guard.take();
+        if taken.is_some() {
+            pid_atom.store(0, Ordering::Release);
+        }
+        taken
+    };
+    if let Some(mut engine) = taken {
+        engine.kill();
+        tracing::info!(kind, "已释放空闲本地识字引擎");
+        (1, 0)
+    } else {
+        (0, 0)
+    }
 }
 
 struct ActiveOcrGuard<'a>(&'a AtomicUsize);
@@ -1130,5 +1240,46 @@ mod structure_tests {
         assert!(cache.get("job-0").is_some(), "current active job must never be evicted");
         assert!(cache.get("job-1").is_none());
         assert!(cache.get("job-9").is_some());
+    }
+
+    #[test]
+    fn job_cache_clear_finished_preserves_running_and_counts_bytes() {
+        let mut cache = JobCache::default();
+        let mut running = dummy_job("job-run");
+        running.status = "running".into();
+        let mut done = dummy_job("job-done");
+        done.result = Some(OcrResult {
+            blocks: vec![],
+            paragraphs: vec![],
+            plain_text: "hello world".into(),
+            raw_text: "hello world".into(),
+            engine: "RapidOCR".into(),
+            elapsed_ms: 10,
+        });
+        let mut current_done = dummy_job("job-cur");
+        current_done.result = Some(OcrResult {
+            blocks: vec![],
+            paragraphs: vec![],
+            plain_text: "current text".into(),
+            raw_text: "current text".into(),
+            engine: "RapidOCR".into(),
+            elapsed_ms: 8,
+        });
+        cache.insert(running, None);
+        cache.insert(done, None);
+        cache.insert(current_done, Some("job-cur"));
+        let before_bytes = cache.memory_bytes();
+        assert!(before_bytes > 0);
+        let cleared = cache.clear_finished(Some("job-cur"));
+        assert_eq!(cleared, 1);
+        assert!(cache.get("job-run").is_some());
+        assert!(cache.get("job-cur").is_some());
+        assert!(cache.get("job-done").is_none());
+        assert!(cache.memory_bytes() < before_bytes);
+
+        let cleared_all = cache.clear_finished(None);
+        assert_eq!(cleared_all, 1);
+        assert!(cache.get("job-run").is_some());
+        assert!(cache.get("job-cur").is_none());
     }
 }

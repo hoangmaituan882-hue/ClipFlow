@@ -557,6 +557,23 @@ pub struct ProcessMemoryBytes {
     pub working_set_bytes: u64,
     /// 进程私有提交量（Private Usage / Commit）
     pub private_bytes: u64,
+    /// 进程私有工作集（Windows Task Manager「内存」1:1 口径；macOS 对应 `ri_phys_footprint`）
+    pub private_working_set_bytes: Option<u64>,
+}
+
+impl ProcessMemoryBytes {
+    /// 优先返回与系统任务管理器一致的私有工作集字节数，旧系统不支持时回退常驻工作集。
+    pub fn display_bytes(self) -> u64 {
+        self.private_working_set_bytes
+            .unwrap_or(self.working_set_bytes)
+    }
+}
+
+/// 归属当前进程作业对象（Job Object）的活跃子进程条目。
+#[derive(Clone, Debug)]
+pub struct JobChildProcess {
+    pub pid: u32,
+    pub exe_name: String,
 }
 
 /// WebView2 扩展进程条目（用于精确归因 Browser / GPU / Utility / Renderer 进程）。

@@ -60,6 +60,7 @@ const EXIT_SLIDE_DP: f32 = 6.0;
 
 /// 原生 Toast 句柄（跨线程只读，供抓屏线程同步设 `WDA_EXCLUDEFROMCAPTURE` 或投递隐藏消息）。
 static TOAST_HWND: AtomicU64 = AtomicU64::new(0);
+static LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
 /// 跨线程 `WM_HIDE_TOAST` 代际号：每次 `show()` 递增，防止旧线程投递的隐藏消息误关新提示。
 static TOAST_GEN: AtomicU64 = AtomicU64::new(0);
 
@@ -240,11 +241,15 @@ pub fn conceal_from_capture() {
     }
 }
 
+/// 原生分层 Toast 当前活跃 DIB 像素字节数（任意线程可读，隐藏为 0）。
+pub fn memory_bytes() -> u64 { LIVE_BYTES.load(Ordering::Relaxed) }
+
 fn hide_manager(mgr: &mut ToastManager) {
     mgr.items.clear();
     mgr.surface.kill_timer(TIMER_ID);
     mgr.surface.set_capturable(false);
     mgr.surface.hide();
+    LIVE_BYTES.store(0, Ordering::Relaxed);
 }
 
 unsafe extern "system" fn toast_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -267,6 +272,7 @@ unsafe extern "system" fn toast_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
         }
         WM_NCDESTROY => {
             TOAST_HWND.store(0, Ordering::Release);
+            LIVE_BYTES.store(0, Ordering::Relaxed);
         }
         _ => {}
     }
@@ -418,7 +424,11 @@ fn render_and_present(mgr: &mut ToastManager, now: Instant) -> AppResult<()> {
     let content_h = mgr.items.iter().map(|i| i.measured.pill_h).sum::<f32>()
         + gap * (mgr.items.len().saturating_sub(1) as f32);
     let (win_x, win_y, surf_w, surf_h, pad_side, pad_top) = compute_window_rect(mgr.work_area, content_w, content_h, s);
-    mgr.surface.resize_dib(surf_w, surf_h)?;
+    if let Err(err) = mgr.surface.resize_dib(surf_w, surf_h) {
+        LIVE_BYTES.store(0, Ordering::Relaxed);
+        return Err(err);
+    }
+    LIVE_BYTES.store(u64::from(surf_w) * u64::from(surf_h) * 4, Ordering::Relaxed);
 
     let dark = mgr.dark;
     let content_right = surf_w as f32 - pad_side;
