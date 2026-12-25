@@ -32,16 +32,19 @@ flowchart TB
   subgraph Core["Rust 领域服务层 (src-tauri/src/)"]
     State["AppState (settings / visuals / paths / capture / db)"]
     Domains["领域模块<br/>capture · ocr · translate · clipboard · notes · island · screen_record · ai · sync · plugins"]
+    Diag["diagnostics/ 真实内存追踪与模块控制<br/>PrivateWorkingSetSize / ri_phys_footprint · 9 模块归因 · 窗口定位与释放"]
     Lifecycle["lifecycle.rs + web_watch.rs + webview_env.rs<br/>窗口按需创建 / 闲置销毁 / 内存修剪 / 假死恢复"]
     DB["SQLite WAL 读写分离 (storage/)<br/>writer Mutex + reader pool (with_read) + FTS5"]
     Domains --> State
     Domains --> DB
     Domains --> Lifecycle
+    Diag --> State
+    Diag --> Lifecycle
   end
 
   subgraph UI["按需 WebView2 前端层 (src/)"]
     Entry["src/main.tsx (24 路由标签按需懒加载)"]
-    IPC["src/lib/ipc/* + src/lib/events.ts (473 命令 / 80 事件强契约)"]
+    IPC["src/lib/ipc/* + src/lib/events.ts (477 前端 / 478 后端命令 · 80 事件强契约)"]
     Views["重交互视图（用完闲置自动销毁）<br/>MainView · CaptureView · EditorView · IslandView<br/>NotesDeckView · NotesShelf · ScreenTimeWorkspace · YabbistirPanel"]
     Entry --> Views --> IPC
   end
@@ -63,6 +66,7 @@ flowchart TB
 | `src-tauri/src/island/` | 屏幕顶部灵动岛控制器、媒体/天气/音量/OSD 抑制（`RegisterHotKey` 无键盘低级钩子） | Windows 非工具栏收起态走原生 `native_island_pill`，40s 销毁 WebView2 |
 | `src-tauri/src/notes/` | 边缘便签牌组、桌面纸卡、提醒触发器、目录双向同步（Obsidian） | Windows 收起态走原生 `native_deck_pill`，35s 销毁 WebView2 |
 | `src-tauri/src/screen_record/` | 屏幕记忆采集、`ocr_pipeline/`（云/本地异步升级回填）、`pulse/` 遥测与时间线 | 锁屏/AFK 自动休眠；关闭时 Condvar 0Hz 挂起 |
+| `src-tauri/src/diagnostics/` | 真实模块级内存采样、9 功能模块归因、工具/窗口释放与定位、模块热开关（`mod`/`modules`/`tools`/`actions`/`tests`） | 单文件全部 ≤ 800L；统一使用 `platform::is_window_visible`；严禁读取窗口标题或便签/剪贴板正文 |
 | `src/lib/ipc/` & `src/lib/types/` | 按域拆分的前端 IPC 封装与 TypeScript 类型（禁用整包桶引入） | 禁止在新视图引入 `@/lib/ipc` 整包或 `@/ui/overlays` 非必要依赖，防止打包膨胀 |
 | `src/views/` | 24 个多窗口/工作区 React 视图 + 懒加载面板与 CSS 拆分块 | 大面板与重样式须按需 `React.lazy()` + 独立 `styles/*.css` |
 
@@ -122,6 +126,23 @@ ClipFlow 的性能优化严格基于第一性原理：**把所有常驻成本打
   - `src/ui/overlays.tsx` 提供共享 `<FloatingContextMenu>`（Portal 锚定 `document.body` + 捕获阶段滚动关闭 + 左键点击穿透拦截 + 右键无缝切换目标），消除每卡片挂载一个 Radix `ContextMenu` 的开销；
   - `LibraryPage.tsx`（分组网格虚拟化 + `data-tip` 直挂）、`OcrHistoryPage.tsx`（列表虚拟化 + 后端 Migration 25 `ocr_records.thumb_path` 缩略图联查）、`YabColumnList.tsx`（多列剪贴板按列虚拟化 + O(1) 预计算偏移量驱动 `FluidSelectionPill`）。
 - **零 rAF 强制回流**：动画画布（`ThoughtMatrix`、`MemoryRecallStage`）用 `ResizeObserver` 缓存尺寸；窗口裁剪（`regionSender.ts`）合并上限 + 拖拽释放立即收缩；字体预览（`NoteFontSettings`）按需加载避免 45 MB 瞬时解码峰值。
+
+### 2.6 真实模块级内存追踪与控制架构（`diagnostics/` + macOS HIG 面板）
+
+为彻底告别“只报总内存或虚构均分”的黑盒诊断，内存模块拆分为 `src-tauri/src/diagnostics/{mod,modules,tools,actions,tests}.rs`（单文件全部 ≤ 800 行）与前端 `src/views/main/Memory{PerformancePanel,SegmentBar,ModuleDrawer}.tsx`：
+
+1. **真实 OS 进程口径（1:1 对齐系统监视器）**：
+   - **Windows**：`platform/windows/webview_idle.rs` 优先通过 `K32GetProcessMemoryInfo` 读取 `PROCESS_MEMORY_COUNTERS_EX2::PrivateWorkingSetSize`（与任务管理器一致，杜绝多 WebView2 进程重复计入共享 `msedge.dll`），低版本安全回退至 `PROCESS_MEMORY_COUNTERS_EX`；`platform/windows/process.rs::list_job_children()` 以非创建方式扫描当前 Job Object 子进程，兜底纳入 `ffmpeg` 等临时子进程。
+   - **macOS**：`platform/macos/process.rs` 通过 `proc_pid_rusage(RUSAGE_INFO_V4)` 读取 `ri_phys_footprint`（编译期断言结构体大小与偏移量，与活动监视器一致）。
+2. **进程内无锁 O(1) 缓存统计与诚实归因**：
+   - 7 处原生 D2D / 分层窗口（`native_island_pill` / `native_deck_pill` / `native_toast` / `native_selbtn` / `native_ghost` / `native_capture` / `backdrop`）以 `AtomicU64` 维护实时 `LIVE_BYTES`（隐藏或 `resize_dib` 失败立即归零）；业务侧同步采集 SQLite `sqlite3_memory_used()`、LaTeX ONNX 真实 `display_bytes()` 加载增量、OCR 缓存任务、AI 缓存图、灵动岛封面/歌词缓存与截屏会话缓冲。
+   - **三条铁律**：唯一 OS PID 绝不重复累加；共享同一 WebView2 Renderer PID 的窗口只把真实占用归属主窗口、同 PID 其余窗口诚实标注「共用」；当进程内原生缓冲逻辑统计高于主进程当前 `working_set_bytes`（例如 `trim_process_memory()` 之后）时按比例封顶，保证 **9 大模块之和 ≤ 进程总内存**。
+3. **可控闭环与安全边界**：
+   - 新增 `system_reclaim_module`、`system_locate_window`、`system_close_window`、`system_toggle_module` 4 个命令，与 `system_reclaim_memory`（含 `cachesCleared` 回报）联动；
+   - `close_window` 统一走预清理（`editor::close`、`PopupDismissFlag`、便签 `notes::close_editor_by_label` 按 `EDITOR_BINDINGS` 实时解绑）+ `win.destroy()`，避免触发 `CloseRequested` 拦截导致 `lifecycle::READY` 失步；
+   - `locate_window` 对原生胶囊触发 400ms 高亮脉冲（0 WebView2 唤醒），对已隐藏的非显式可唤起窗口（如 `capture-*`、后台 `island`/`notes-deck`）拒绝复活；全路径统一通过 `platform::is_window_visible` 判断可见性。
+4. **macOS HIG 界面克制**：
+   - 对标 macOS 系统设置「储存空间」：顶部大字号等宽总内存 + 14px 语义分段条 + 9 模块稳定排序列表；点击模块展开 54px 左缩进下沉抽屉查看开关、工具/模型/缓存（支持按引擎卸载、清缓存与 `input_stats`/`lan_sync`/`webdav_sync` 独立开关）及自然语言窗口名；PID 与进程树折叠收进底部默认关闭的「技术详情」且不污染设置搜索。
 
 ---
 
@@ -191,7 +212,8 @@ ClipFlow 的性能优化严格基于第一性原理：**把所有常驻成本打
 | **M2** | 共享 `native_hud.rs` + 原生 Toast / 划词浮钮 / 拖拽影子 / 原生深色托盘菜单；移除 `WH_KEYBOARD_LL` | 消除 4 类高频微浮层 WebView2；Windows 平台白名单 11 → 10 |
 | **M3 Wave 1** | `notes-deck` 原生 D2D 折叠边条（35s 销毁）、`screen-time.css` & `island.css` 级联安全懒拆分、3 大列表虚拟化 + OCR 缩略图 | `IslandView` 首屏 CSS **< 15 kB**（−90%）；`ScreenTime` 主 CSS **126.2 kB**；300 卡片页 Radix 菜单 300 → 1 |
 | **M3 Wave 2** | `island` 原生 D2D 折叠胶囊（40s 销毁、0Hz 挂起、1.2s 原生音量条、OLE `IDropTarget` 拖入唤醒、140ms 悬停意图防误触） | `island` 与 `notes-deck` 双双实现空闲 0 WebView2 与 0Hz 轮询 |
-| **M4** | 硬件 `ID2D1HwndRenderTarget` 原生截图选区层（`native_capture*.rs`）、`overlay_memory_mode` 策略与全仓 22 处 `webview_env::build_with_retry` | **关闭所有窗口后实现全功能 0 WebView2 常驻待机（~20–35 MB 纯 Rust）**；`verify:L2` 全绿（**443/443 Rust 单测**） |
+| **M4** | 硬件 `ID2D1HwndRenderTarget` 原生截图选区层（`native_capture*.rs`）、`overlay_memory_mode` 策略与全仓 22 处 `webview_env::build_with_retry` | **关闭所有窗口后实现全功能 0 WebView2 常驻待机（~20–35 MB 纯 Rust）**；`verify:L2` 全绿（443/443 Rust 单测） |
+| **Memory Tracker** | `PrivateWorkingSetSize` / `ri_phys_footprint` 真实采样、`diagnostics/` 拆分与 9 模块归因、窗口定位/关闭/模块开关、macOS HIG 界面与三语打磨 | `diagnostics/` 全文件 ≤ 800L；**450/450 Rust 单测** + **320/320 Vitest** + 3,197 × 3 i18n 全绿（`verify:L2` 11/11 PASS） |
 
 ### 4.2 已落地的 M4 零常驻 WebView2 待机架构要点
 
@@ -209,15 +231,35 @@ M4 打通了最后一个常驻阻塞点 `capture-{primary}`，实现全功能开
 3. **全仓 22 处 `webview_env::build_with_retry` 退进程 1–5s 竞态保护**：
    - 覆盖 `main` / `toast` / `capture-*` / `island` / `notes-*` / `clipboard` / `pin-*` / `ocr` / `ai` / `editor` / `recedit` / `popmenu` / `translate` / `spotlight` / `screen-time*` 全部窗口创建入口；当最后一个 WebView2 销毁后 1–5s 内立即新开窗口遇到退出中共享 `ENV` 报 `RPC_E_DISCONNECTED` / `ERROR_INVALID_STATE` 时，自动清空失效 `ENV` 并无感重试一次。
 
-### 4.3 中长期演进方向（M4 合并至 `main` 之后）
+### 4.3 中长期演进方向（M4 与 Memory Tracker 之后）
 
 1. **P3 平台白名单清零与 macOS 对等演进**：
-   - 逐步将 `LEGACY_PLATFORM_ALLOWLIST`（当前 10 个文件，如 `island/{controls,live,mixer,osd_suppress}.rs`、`screen_record/pulse_sensors.rs`、`wm.rs`）迁入 `platform/windows/`，目标清零；
+   - 逐步将 `LEGACY_PLATFORM_ALLOWLIST`（当前 Win 10 / macOS 10 个文件，如 `island/{controls,live,mixer,osd_suppress}.rs`、`screen_record/pulse_sensors.rs`、`wm.rs`）迁入 `platform/windows/`，目标清零；
    - macOS 侧评估基于 CoreGraphics / `CALayer` 的轻量原生 Toast / SelBtn / 折叠胶囊对等实现，同步压低 macOS 待机内存。
-2. **超大存量文件持续拆解**：
-   - 后端优先拆解：`notes/mod.rs`（~2,980L → 拆出 `notes/deck.rs` 与 `notes/editor_motion.rs`）、`island/weather.rs`（~2,507L → 拆出 provider/cache/render model）、`island/mod.rs`（~1,632L → 拆出 `island/native_pill.rs` 编排层）；
-   - 前端优先拆解：`YabbistirPanel.tsx`（~2,934L → 键盘状态机与预览浮层 hooks）、`IslandView.tsx`（~2,645L → 进一步抽取手势/缩放控制器）、`AiAssistantWorkspace.tsx`（~2,262L）与 `StorageWorkspace.tsx`（~1,924L）。
-3. **自动化性能基准与 L3 回归守护**：
+2. **超大存量文件持续拆解（基于 `a2f0149` 真实行数盘点）**：
+   - **Rust 端 Top 拆解目标**：
+     - `src-tauri/src/notes/mod.rs`（**3,040L** → 拆出 `notes/deck.rs` 与 `notes/editor_motion.rs`）
+     - `src-tauri/src/island/weather.rs`（**2,539L** → 拆出 provider / cache / render model）
+     - `src-tauri/src/platform/mod.rs`（**1,991L** → 按子域拆出原生视图桥接与系统能力门面）
+     - `src-tauri/src/mcp/tools.rs`（**1,944L** → 按领域分组拆出工具处理器）
+     - `src-tauri/src/island/mod.rs`（**1,914L** → 拆出 `island/native_pill.rs` 编排层）与 `island/controls.rs`（**1,848L**）
+     - `src-tauri/src/ocr/table.rs`（**1,768L**）与 `src-tauri/src/capture/region_translate.rs`（**1,712L**）
+   - **前端 TSX Top 拆解目标**：
+     - `src/views/clipboard-panel/yabbistir/YabbistirPanel.tsx`（**2,934L** → 键盘状态机与预览浮层 hooks）
+     - `src/views/island/IslandView.tsx`（**2,699L** → 进一步抽取手势/缩放控制器）
+     - `src/views/notes-editor/NoteEditorView.tsx`（**2,517L**）与 `src/views/notes/NoteRichEditor.tsx`（**1,999L**）
+     - `src/views/capture/CaptureView.tsx`（**2,475L**）
+     - `src/views/screen-time/assistant/AiAssistantWorkspace.tsx`（**2,254L**）、`storage/StorageWorkspace.tsx`（**1,924L**）、`calendar/DriftyCalendarPage.tsx`（**1,885L**）
+     - `src/views/notes-deck/NotesDeckView.tsx`（**1,856L**）
+   - **前端 CSS Top 拆解目标**：
+     - `src/views/notes-manager/shelf/notes-shelf.css`（**4,167L**）
+     - `src/views/input-stats/input-stats.css`（**3,200L**）
+     - `src/views/main/main.css`（**2,776L** → 优先拆出 `memory-panel.css` 等按设置分区懒加载的样式块）
+     - `src/views/screen-time/simple/simple.css`（**2,409L**）、`src/views/main/island-studio.css`（**2,384L**）、`src/views/clipboard-panel/yabbistir/yabbistir.css`（**2,301L**）
+3. **高频轻浮层原生化（路线 C）与长期原生 UI 演进**：
+   - **短期性价比路线（路线 C）**：复用现有 `native_hud.rs` / 硬件 Direct2D，把高频微窗 `pin-*`、`pin-color-*` 与 `popmenu` 原生化（几百行 Rust、零第三方 UI 框架依赖、视觉无感升级），进一步消灭日常交互中的瞬时 WebView2 唤醒；
+   - **长期探索路线**：如需彻底移除 WebView2 实现全开多窗 < 60 MB，可先以独立 crate 做 GPUI Spike 验证（编译速度、Win32 毛玻璃/混合 DPI 挂载、中日文 TSF IME 与 1:1 复刻 `spotlight`），再决定是否推进全量迁移。
+4. **自动化性能基准与 L3 回归守护**：
    - 在 `scripts/` 增加可重复的待机指标采集脚本（空闲 60s 后自动统计进程树数、Private Working Set、线程上下文切换次数、冷热 `F1` 到首帧耗时），纳入发版前 L3 验收基线，防止后续功能迭代引入隐性常驻 WebView2 或高频轮询回归。
-4. **插件生态与可视商店深化**：
+5. **插件生态与可视商店深化**：
    - 基于 `docs/PLUGIN_DEVELOPMENT_GUIDE.md` 完善插件权限声明、签名校验与按需沙盒加载，确保未启用插件对启动与待机内存保持 0 开销。
