@@ -28,6 +28,7 @@ const KNOWN_TOOL_IDS = new Set([
   'native_selbtn',
   'ai_image_cache',
   'focus_timer',
+  'native_focus_widget',
   'input_stats',
   'lan_sync',
   'webdav_sync',
@@ -55,6 +56,7 @@ const SIMPLE_WIN_KINDS = new Set([
   'translate',
   'spotlight',
   'ai',
+  'focusWidget',
   'popmenu',
   'toast',
 ]);

@@ -97,6 +97,7 @@ pub struct FocusSpanDto {
 pub struct FocusAutoPauseUndo {
     pub span_id: i64,
     pub undo_token: String,
+    pub reason: String,
     pub frozen_since_ms: i64,
     pub triggered_at_ms: i64,
     pub retro_ms: i64,
@@ -127,6 +128,8 @@ pub struct FocusTimerSnapshot {
     pub tracking_supported: bool,
     pub screen_record_enabled: bool,
     pub capture_enabled: bool,
+    pub widget_visible: bool,
+    pub widget_popped_out: bool,
 }
 
 impl FocusTimerSnapshot {
@@ -139,6 +142,7 @@ impl FocusTimerSnapshot {
             base_focus_ms: 0, overtime: false, distracted: false, current_distract_app: None,
             auto_pause_pending_undo: None, tracking_supported,
             screen_record_enabled: sr_enabled, capture_enabled: cap_enabled,
+            widget_visible: false, widget_popped_out: false,
         }
     }
 }
@@ -256,6 +260,53 @@ pub struct FocusRecentPreset {
     pub task_title: String,
     pub mode: String,
     pub target_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusRecurringDistractor {
+    pub key: String,
+    pub exe_key: String,
+    pub display_name: String,
+    pub domain: Option<String>,
+    pub total_ms: i64,
+    pub total_visits: u32,
+    pub session_count: u32,
+    pub total_sessions: u32,
+    pub peak_hour_range: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusSubcategoryTotalItem {
+    pub id: Option<String>,
+    pub name: String,
+    pub total_focus_ms: i64,
+    pub session_count: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusCategoryTotalItem {
+    pub id: Option<String>,
+    pub name: String,
+    pub color: String,
+    pub total_focus_ms: i64,
+    pub session_count: u32,
+    pub subcategories: Vec<FocusSubcategoryTotalItem>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusInsightsReport {
+    pub days: u32,
+    pub total_sessions: u32,
+    pub total_net_focus_ms: i64,
+    pub total_distracted_ms: i64,
+    pub total_paused_ms: i64,
+    pub avg_focus_rate: f64,
+    pub top_distractors: Vec<FocusRecurringDistractor>,
+    pub category_breakdown: Vec<FocusCategoryTotalItem>,
 }
 
 /// 单次会话级分心覆盖规则（持久化在 `focus_sessions.override_rules_json`）。

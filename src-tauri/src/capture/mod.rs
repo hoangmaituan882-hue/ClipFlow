@@ -336,11 +336,13 @@ fn start(app: &AppHandle, intent: CaptureIntent, instant: bool, nested: bool) ->
     // 抓屏瞬间藏一下、抓完立刻恢复
     let notes_guard = crate::notes::CaptureHideGuard::begin(app);
     let island_guard = crate::island::CaptureHideGuard::begin(app);
+    let focus_guard = crate::focus::widget::CaptureHideGuard::begin(app);
     // 窗口和子控件跟抓屏并行枚举，而且必须赶在遮罩出现之前：Chromium 系浏览器发现自己
     // 被完全遮住会把网页内容区那个子窗口藏起来，遮罩一盖上就枚举不到了
     let grabbed = grab_with_timeout(&settings);
     drop(notes_guard);
     drop(island_guard);
+    drop(focus_guard);
     drop(glass);
     let (shots, windows, grab_ms, enum_ms) = match grabbed {
         Some(grabbed) => grabbed,

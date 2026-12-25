@@ -776,6 +776,8 @@ pub fn run() {
             commands::focus::focus_session_review,
             commands::focus::focus_sessions_recent,
             commands::focus::focus_recent_presets,
+            commands::focus::focus_toggle_widget_popout,
+            commands::focus::focus_insights,
             commands::focus::tool_launch_action,
         ]);
 
@@ -1135,7 +1137,17 @@ fn on_system_event(event: SystemEvent) {
                 schedule_overlay_prewarm(app);
                 notes::reposition_deck(app);
                 island::reposition(app);
+                focus::widget::reposition();
             }
+        }
+        SystemEvent::Suspending => {
+            focus::on_system_suspend_or_lock(app, "system_sleep");
+        }
+        SystemEvent::SessionLocked => {
+            focus::on_system_suspend_or_lock(app, "system_lock");
+        }
+        SystemEvent::SessionUnlocked => {
+            focus::widget::reassert_topmost_if_needed();
         }
         SystemEvent::ThemeChanged => {
             let ui = app.clone();

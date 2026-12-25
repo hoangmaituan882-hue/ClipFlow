@@ -484,6 +484,7 @@ pub fn refresh_visuals(app: &AppHandle) {
         }
     }
     crate::island::refresh_native_island_pill(app);
+    crate::focus::widget::sync_current(app);
     let _ = app.emit(events::VISUALS_CHANGED, visual_capabilities(app));
 }
 

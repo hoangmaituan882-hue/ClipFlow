@@ -49,10 +49,16 @@ const DEFAULT_SEEDS: &[SeedCat] = &[
 /// 首次启动时幂等写入内置专注分类与默认规则（表非空时跳过）。
 pub fn ensure_default_categories(conn: &Connection) -> AppResult<()> {
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM focus_categories", [], |r| r.get(0))?;
-    if count > 0 { return Ok(()); }
+    if count > 0 {
+        conn.execute(
+            "UPDATE focus_categories SET auto_pause_static_ms = -1 WHERE builtin = 1 AND updated_at = created_at AND auto_pause_static_ms = 300000",
+            [],
+        )?;
+        return Ok(());
+    }
     let now = now_ms();
     let tx = conn.unchecked_transaction()?;
-    let ins_cat = "INSERT INTO focus_categories (id, parent_id, name, icon, color, archetype, default_mode, default_duration_ms, auto_pause_static_ms, audio_keeps_alive, fullscreen_policy, sort_order, builtin, archived, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,1500000,300000,?8,?9,?10,1,0,?11,?11)";
+    let ins_cat = "INSERT INTO focus_categories (id, parent_id, name, icon, color, archetype, default_mode, default_duration_ms, auto_pause_static_ms, audio_keeps_alive, fullscreen_policy, sort_order, builtin, archived, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,1500000,-1,?8,?9,?10,1,0,?11,?11)";
     let ins_rule = "INSERT INTO focus_category_rules (category_id, match_kind, pattern, verdict, priority, enabled, builtin, created_at) VALUES (?1,?2,?3,?4,50,1,1,?5)";
     for &(id, name, icon, color, arch, mode, audio, fs, sort, rules, subs) in DEFAULT_SEEDS {
         tx.execute(ins_cat, params![id, Option::<&str>::None, name, icon, color, arch, mode, audio, fs, sort, now])?;
@@ -130,8 +136,8 @@ pub fn save_category(conn: &Connection, input: &FocusCategoryInput) -> AppResult
     let mode = input.default_mode.as_deref().map(normalize_mode)
         .or_else(|| fb.map(|c| normalize_mode(&c.default_mode))).unwrap_or("countdown");
     let dur = input.default_duration_ms.or_else(|| fb.map(|c| c.default_duration_ms)).unwrap_or(1_500_000).clamp(60_000, 14_400_000);
-    let raw_st = input.auto_pause_static_ms.or_else(|| fb.map(|c| c.auto_pause_static_ms)).unwrap_or(300_000);
-    let static_ms = if raw_st <= 0 { 0 } else { raw_st.clamp(60_000, 1_800_000) };
+    let raw_st = input.auto_pause_static_ms.or_else(|| fb.map(|c| c.auto_pause_static_ms)).unwrap_or(-1);
+    let static_ms = if raw_st < 0 { -1 } else if raw_st == 0 { 0 } else { raw_st.clamp(60_000, 1_800_000) };
     let audio = i64::from(input.audio_keeps_alive.or_else(|| fb.map(|c| c.audio_keeps_alive)).unwrap_or(true));
     let fs_pol = input.fullscreen_policy.as_deref().map(normalize_fullscreen_policy)
         .or_else(|| fb.map(|c| normalize_fullscreen_policy(&c.fullscreen_policy))).unwrap_or("auto");

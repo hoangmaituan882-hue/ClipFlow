@@ -1,18 +1,25 @@
 //! 专注计时器子系统：分类规则、原子分段状态机、轻量前台追踪、复盘引擎与灵动岛槽位桥接。
 
+pub mod insights;
 pub mod light_tracker;
 pub mod model;
 pub mod review;
 pub mod service;
+pub mod stasis;
+pub mod widget;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_audit;
 
+pub use insights::build_insights;
 pub use light_tracker::on_tracker_observation;
 pub use model::*;
 pub use review::{build_review_report, mark_app_aligned};
 pub use service::{
-    active_island_slot, extend, finish, init, is_running, on_system_resume, pause,
-    reclassify_span, resume, shutdown, snapshot, start, undo_auto_pause,
+    active_island_slot, extend, finish, init, is_running, on_system_resume,
+    on_system_suspend_or_lock, pause, reclassify_span, resume, shutdown, snapshot, start,
+    undo_auto_pause,
 };
 
 pub fn sync_tracker(app: &AppHandle) {
@@ -54,8 +61,12 @@ pub(crate) fn recover_stale_sessions_conn(
         let sp = repo::pause_open_span(conn, &sess.id, "auto_pause", Some("app_restart"), cut, Some(at_ms), Some(&token))?;
         sess = repo::get_session(conn, &sess.id)?.unwrap_or(sess);
         pending_undo = Some(FocusAutoPauseUndo {
-            span_id: sp.id, undo_token: token, frozen_since_ms: sp.start_ms,
-            triggered_at_ms: at_ms, retro_ms: (at_ms - sp.start_ms).max(0),
+            span_id: sp.id,
+            undo_token: token,
+            reason: sp.reason.clone().unwrap_or_else(|| "app_restart".into()),
+            frozen_since_ms: sp.start_ms,
+            triggered_at_ms: at_ms,
+            retro_ms: (at_ms - sp.start_ms).max(0),
         });
     }
     let spans = repo::list_spans(conn, &sess.id)?;

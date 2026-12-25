@@ -251,6 +251,20 @@ pub fn locate_window(app: &AppHandle, window_id: &str) -> WindowLocateResult {
             monitor_index: None,
         };
     }
+    if id == "native:focus-widget" {
+        if crate::focus::widget::pulse() {
+            return WindowLocateResult {
+                located: true,
+                action: "pulsed".into(),
+                monitor_index: rect_diff_monitor_index(app, platform::native_focus_widget_rect()),
+            };
+        }
+        return WindowLocateResult {
+            located: false,
+            action: "unavailable".into(),
+            monitor_index: None,
+        };
+    }
     if id == wm::MAIN
         || id.starts_with(capture::overlay::LABEL_PREFIX)
         || id == crate::popmenu::WINDOW
@@ -356,6 +370,21 @@ pub fn close_window(app: &AppHandle, window_id: &str) -> ModuleActionResult {
     let id = window_id.trim();
     let before_snap = snapshot(app);
     let before_bytes = before_snap.total_working_set_bytes.unwrap_or(0);
+    if id == "native:focus-widget" {
+        let was_visible = crate::focus::widget::is_visible();
+        if was_visible {
+            crate::focus::widget::hide_manual(app);
+            std::thread::sleep(Duration::from_millis(80));
+            platform::trim_process_memory();
+        }
+        let after_snap = snapshot(app);
+        let after_bytes = after_snap.total_working_set_bytes.unwrap_or(0);
+        return ModuleActionResult {
+            changed: was_visible,
+            freed_bytes: before_bytes.saturating_sub(after_bytes),
+            snapshot: after_snap,
+        };
+    }
     if id == wm::MAIN || id.starts_with("native:") || id.is_empty() {
         return ModuleActionResult {
             changed: false,
@@ -708,16 +737,23 @@ fn diff_monitor_index(
 }
 
 fn primary_diff_monitor_index(app: &AppHandle) -> Option<u32> {
+    rect_diff_monitor_index(app, None)
+}
+
+fn rect_diff_monitor_index(app: &AppHandle, rect: Option<(i32, i32, i32, i32)>) -> Option<u32> {
     let monitors = platform::list_monitors().ok()?;
-    let primary_idx = monitors
-        .iter()
-        .position(|m| m.is_primary)
+    let target_idx = rect
+        .and_then(|(x, y, w, h)| {
+            let (cx, cy) = (x + w / 2, y + h / 2);
+            monitors.iter().position(|m| m.bounds.contains_point(cx, cy))
+        })
+        .or_else(|| monitors.iter().position(|m| m.is_primary))
         .map(|i| (i + 1) as u32)?;
     let main_idx = app
         .get_webview_window(wm::MAIN)
         .and_then(|m| window_monitor_index(&m, &monitors));
     match main_idx {
-        Some(mi) if mi != primary_idx => Some(primary_idx),
+        Some(mi) if mi != target_idx => Some(target_idx),
         _ => None,
     }
 }

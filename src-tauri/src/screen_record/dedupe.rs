@@ -75,7 +75,7 @@ pub fn compute_luma_grid_17x16(img: &RgbaImage) -> [u8; 272] {
     grid
 }
 
-fn dhash_from_grid(grid: &[u8; 272]) -> [u8; 32] {
+pub fn dhash_from_grid(grid: &[u8; 272]) -> [u8; 32] {
     let mut hash = [0u8; 32];
     for row in 0..16usize {
         let base = row * 17;
@@ -120,7 +120,7 @@ pub fn hamming_distance(a: &[u8; 32], b: &[u8; 32]) -> u32 {
 #[derive(Clone, Copy, Debug)]
 pub struct FrameFingerprint {
     pub hash: [u8; 32],
-    grid: [u8; 272],
+    pub grid: [u8; 272],
 }
 
 pub struct FrameDeduper {
@@ -143,17 +143,22 @@ impl FrameDeduper {
     /// 仅评估当前帧相对已提交基线是否发生显著变化，不提前修改 `previous`。
     /// - `threshold == 0`（关闭去重）时每帧均返回 `Some`；
     /// - 除整体 256-bit dHash Hamming 距离外，额外检测局部网格显著亮度变化，避免小弹窗/局部文字翻页漏抓。
+    #[cfg(test)]
     pub fn evaluate(&self, img: &RgbaImage) -> Option<FrameFingerprint> {
         let grid = compute_luma_grid_17x16(img);
         let hash = dhash_from_grid(&grid);
-        let fp = FrameFingerprint { hash, grid };
+        self.evaluate_fingerprint(FrameFingerprint { hash, grid })
+    }
+
+    /// 复用已计算好的 17×16 亮度网格与 256-bit dHash 进行帧差去重判定（零重复采样）。
+    pub fn evaluate_fingerprint(&self, fp: FrameFingerprint) -> Option<FrameFingerprint> {
         if self.threshold == 0 {
             return Some(fp);
         }
         let changed = match self.previous {
             None => true,
             Some(prev) => {
-                if hamming_distance(&prev.hash, &hash) > self.threshold {
+                if hamming_distance(&prev.hash, &fp.hash) > self.threshold {
                     true
                 } else {
                     // 局部变化补偿：小弹窗/通知/侧边栏翻页往往只改少数网格
@@ -166,7 +171,7 @@ impl FrameDeduper {
                     };
                     let mut changed_cells = 0usize;
                     for i in 0..272 {
-                        if prev.grid[i].abs_diff(grid[i]) >= delta_min {
+                        if prev.grid[i].abs_diff(fp.grid[i]) >= delta_min {
                             changed_cells += 1;
                             if changed_cells >= min_cells {
                                 break;

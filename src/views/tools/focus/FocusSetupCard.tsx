@@ -177,6 +177,7 @@ export function FocusSetupCard({
     <div className="set-card fc-setup">
       <div className="fc-setup__top">
         <Segmented
+          aria-label={t('focus.modeLabel')}
           value={mode}
           onChange={setMode}
           options={[
@@ -255,6 +256,7 @@ export function FocusSetupCard({
               key={m}
               type="button"
               className="fc-preset-pill cn-numeric"
+              aria-pressed={minutes === m}
               data-active={minutes === m || undefined}
               onClick={() => {
                 setMinutes(m);
@@ -267,6 +269,7 @@ export function FocusSetupCard({
           <button
             type="button"
             className="fc-preset-pill"
+            aria-pressed={isCustomMinutes || editingMinutes}
             data-active={isCustomMinutes || editingMinutes || undefined}
             onClick={() => {
               setMinutesDraft(String(minutes));

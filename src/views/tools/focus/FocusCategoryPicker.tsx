@@ -156,6 +156,7 @@ export function FocusCategoryPicker({
               key={cat.id}
               type="button"
               className="fc-chip"
+              aria-pressed={active}
               data-active={active || undefined}
               onClick={() => {
                 onSelectMajor(active ? null : cat);
@@ -258,6 +259,7 @@ export function FocusCategoryPicker({
             <button
               type="button"
               className="fc-chip fc-chip--sub"
+              aria-pressed={selectedSubId === null}
               data-active={selectedSubId === null || undefined}
               onClick={() => onSelectSub(null)}
             >
@@ -268,6 +270,7 @@ export function FocusCategoryPicker({
                 key={sub.id}
                 type="button"
                 className="fc-chip fc-chip--sub"
+                aria-pressed={selectedSubId === sub.id}
                 data-active={selectedSubId === sub.id || undefined}
                 onClick={() => onSelectSub(selectedSubId === sub.id ? null : sub)}
                 onContextMenu={(e) => openCatPopover(e, sub.id)}

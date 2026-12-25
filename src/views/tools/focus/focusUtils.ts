@@ -90,7 +90,7 @@ export function formatClockHm(tsMs: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-export function formatSessionDayTime(tsMs: number, lang: string): string {
+export function formatSessionDayTime(tsMs: number): string {
   const d = new Date(tsMs);
   const now = new Date();
   const sameDay =
@@ -99,10 +99,7 @@ export function formatSessionDayTime(tsMs: number, lang: string): string {
     d.getDate() === now.getDate();
   const hm = formatClockHm(tsMs);
   if (sameDay) return hm;
-  const md = lang.startsWith('zh')
-    ? `${d.getMonth() + 1}/${d.getDate()}`
-    : `${d.getMonth() + 1}/${d.getDate()}`;
-  return `${md} ${hm}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
 /** 生成统一的任务显示名：优先用户标题，其次 `大类 · 小类`，最后回退文案。 */

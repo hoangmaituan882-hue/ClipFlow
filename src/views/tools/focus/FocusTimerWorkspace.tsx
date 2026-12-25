@@ -3,12 +3,14 @@
 import './focus-timer.css';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronLeft, ChevronRight, Pause, Play, Plus, RotateCcw } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Pause, PictureInPicture2, Play, Plus, RotateCcw } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
 import { focus } from '@/lib/ipc/focus';
+import { isMac } from '@/lib/platform';
+import { useSettings } from '@/lib/settings';
 import type {
   FocusCategory,
   FocusRecentPreset,
@@ -18,7 +20,9 @@ import type {
 import { Button, Segmented } from '@/ui/controls';
 import { notify } from '@/ui/host';
 
+import { FocusInsightsTab } from './FocusInsightsTab';
 import { FocusReviewView } from './FocusReviewView';
+import { FocusSettingsPopover } from './FocusSettingsPopover';
 import { FocusSetupCard, type FocusStartPayload } from './FocusSetupCard';
 import {
   formatCompactDuration,
@@ -41,11 +45,11 @@ export function FocusTimerWorkspace({
   onClearReview,
   onBackToHub,
 }: FocusTimerWorkspaceProps) {
-  const { t, i18n } = useTranslation();
-  const lang = i18n.language || 'zh-CN';
+  const { t } = useTranslation();
   const qc = useQueryClient();
+  const settings = useSettings();
 
-  const [tab, setTab] = useState<'timer' | 'history'>('timer');
+  const [tab, setTab] = useState<'timer' | 'history' | 'insights'>('timer');
   const [inspectSession, setInspectSession] = useState<{
     sessionId: string;
     label: string;
@@ -83,9 +87,13 @@ export function FocusTimerWorkspace({
   useEvent('focus-session-saved', () => {
     void qc.invalidateQueries({ queryKey: ['focus-recent-sessions'] });
     void qc.invalidateQueries({ queryKey: ['focus-recent-presets'] });
+    void qc.invalidateQueries({ queryKey: ['focus-insights'] });
   });
   useEvent('focus-categories-changed', () => {
     void qc.invalidateQueries({ queryKey: ['focus-categories'] });
+    void qc.invalidateQueries({ queryKey: ['focus-insights'] });
+    void qc.invalidateQueries({ queryKey: ['focus-recent-sessions'] });
+    void qc.invalidateQueries({ queryKey: ['focus-review'] });
   });
 
   const snap = snapQuery.data ?? null;
@@ -153,6 +161,31 @@ export function FocusTimerWorkspace({
     }
   };
 
+  const handleResume = async () => {
+    if (!snap || busy) return;
+    setBusy('resume');
+    try {
+      qc.setQueryData(['focus-snapshot'], await focus.resume());
+    } catch (err) {
+      notify.error(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleToggleWidgetPopout = async () => {
+    if (!snap || busy) return;
+    setBusy('widget-popout');
+    try {
+      const nextSnap = await focus.toggleWidgetPopout();
+      qc.setQueryData(['focus-snapshot'], nextSnap);
+    } catch (err) {
+      notify.error(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const handleExtend = async () => {
     if (busy) return;
     setBusy('extend');
@@ -174,6 +207,7 @@ export function FocusTimerWorkspace({
       qc.setQueryData(['focus-snapshot'], await focus.snapshot());
       void qc.invalidateQueries({ queryKey: ['focus-recent-sessions'] });
       void qc.invalidateQueries({ queryKey: ['focus-recent-presets'] });
+      void qc.invalidateQueries({ queryKey: ['focus-insights'] });
       if (res.discardedShort) {
         notify.info(t('focus.discardedShort'));
       } else if (res.saved && res.sessionId) {
@@ -192,9 +226,11 @@ export function FocusTimerWorkspace({
     if (!snap?.sessionId || !undo || busy) return;
     setBusy('undo-auto');
     try {
-      const next = await focus.undoAutoPause(snap.sessionId, undo.undoToken, 'retro_only');
+      const scope = Date.now() - undo.triggeredAtMs <= 60_000 ? 'full_span' : 'retro_only';
+      const next = await focus.undoAutoPause(snap.sessionId, undo.undoToken, scope);
       qc.setQueryData(['focus-snapshot'], next);
       void qc.invalidateQueries({ queryKey: ['focus-review', snap.sessionId] });
+      void qc.invalidateQueries({ queryKey: ['focus-insights'] });
       notify.success(t('focus.restoredFocusToast'));
     } catch (err) {
       notify.error(err);
@@ -212,6 +248,38 @@ export function FocusTimerWorkspace({
   const liveClock = snap && isActive ? formatSnapshotClock(snap, nowMs) : null;
   const presets = presetsQuery.data ?? [];
   const sessions = sessionsQuery.data ?? [];
+
+  const displayMode = settings?.focus?.displayMode ?? 'auto';
+  const islandEnabled = Boolean(settings?.island?.enabled);
+  const showWidgetToggle = !isMac && displayMode !== 'none' && displayMode !== 'island';
+  const widgetLabel =
+    displayMode === 'auto' && islandEnabled
+      ? snap?.widgetVisible
+        ? t('focus.widget.dockToIsland')
+        : t('focus.widget.popOut')
+      : snap?.widgetVisible
+        ? t('focus.widget.hide')
+        : t('focus.widget.show');
+
+  const pendingUndo = snap?.autoPausePendingUndo ?? null;
+  const canRestoreAutoPause = Boolean(
+    pendingUndo && pendingUndo.reason === 'auto_static_5m' && pendingUndo.retroMs >= 30_000,
+  );
+  const showAutoPauseBanner = Boolean(
+    snap && (snap.status === 'auto_paused' || (pendingUndo && (snap.status !== 'running' || canRestoreAutoPause))),
+  );
+  const autoPauseBannerText = (() => {
+    switch (pendingUndo?.reason) {
+      case 'screen_locked':
+        return t('focus.autoPauseReasonLocked');
+      case 'system_sleep':
+        return t('focus.autoPauseReasonSleep');
+      case 'app_restart':
+        return t('focus.autoPauseReasonRestart');
+      default:
+        return t('focus.autoPauseReasonStatic');
+    }
+  })();
 
   return (
     <div className="page fc-page">
@@ -231,22 +299,93 @@ export function FocusTimerWorkspace({
           </h1>
         </div>
         <span className="page__spacer" />
-        {!isActive && !inspectSession && (
-          <Segmented
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: 'timer', label: t('focus.tabTimer') },
-              { value: 'history', label: t('focus.tabHistory') },
-            ]}
-          />
-        )}
+        <div className="fc-head__right">
+          {!inspectSession && (
+            <Segmented
+              aria-label={t('focus.title')}
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: 'timer', label: t('focus.tabTimer') },
+                { value: 'history', label: t('focus.tabHistory') },
+                { value: 'insights', label: t('focus.tabInsights') },
+              ]}
+            />
+          )}
+          <FocusSettingsPopover />
+        </div>
       </div>
 
       <div className="page__body fc-body">
         <div className="fc-stage">
           {inspectSession ? (
-            <FocusReviewView sessionId={inspectSession.sessionId} live={false} />
+            <FocusReviewView
+              sessionId={inspectSession.sessionId}
+              live={false}
+              onSessionMutated={() => void qc.invalidateQueries({ queryKey: ['focus-insights'] })}
+            />
+          ) : tab === 'insights' ? (
+            <FocusInsightsTab categories={categories} />
+          ) : tab === 'history' ? (
+            <section className="fc-history-page">
+              {majorCategories.length > 0 && (
+                <div className="fc-cats__row">
+                  <button
+                    type="button"
+                    className="fc-chip"
+                    aria-pressed={historyFilterCatId === null}
+                    data-active={historyFilterCatId === null || undefined}
+                    onClick={() => setHistoryFilterCatId(null)}
+                  >
+                    {t('focus.allCategories')}
+                  </button>
+                  {majorCategories.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      className="fc-chip"
+                      aria-pressed={historyFilterCatId === cat.id}
+                      data-active={historyFilterCatId === cat.id || undefined}
+                      onClick={() => setHistoryFilterCatId((cur) => (cur === cat.id ? null : cat.id))}
+                    >
+                      <span className="fc-chip__dot" style={{ background: cat.color }} aria-hidden="true" />
+                      <span>{cat.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="set-card">
+                {sessionsQuery.isError ? (
+                  <div className="fc-error-card" role="alert">
+                    <div className="fc-diag-empty">{t('focus.historyLoadError')}</div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={sessionsQuery.isFetching}
+                      onClick={() => void sessionsQuery.refetch()}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  </div>
+                ) : sessionsQuery.isPending ? (
+                  <div className="fc-review-loading">
+                    <div className="fc-skeleton-line" style={{ width: '48%' }} />
+                    <div className="fc-skeleton-line" style={{ width: '72%' }} />
+                  </div>
+                ) : sessions.length === 0 ? (
+                  <div className="fc-diag-empty">{t('focus.historyEmpty')}</div>
+                ) : (
+                  sessions.map((row) => (
+                    <SessionHistoryRow
+                      key={row.id}
+                      row={row}
+                      fallbackTitle={t('focus.quickFocus')}
+                      onOpen={openSessionReview}
+                    />
+                  ))
+                )}
+              </div>
+            </section>
           ) : isActive && snap ? (
             <>
               <div className="set-card fc-active-hero">
@@ -270,6 +409,21 @@ export function FocusTimerWorkspace({
                   )}
                   {liveClock?.overtime && (
                     <span className="fc-status-pill fc-status-pill--ok">{t('focus.statusOvertime')}</span>
+                  )}
+                  <span className="fc-active-hero__spacer" />
+                  {showWidgetToggle && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={PictureInPicture2}
+                      className="fc-widget-btn"
+                      aria-pressed={snap.widgetVisible}
+                      data-popped={snap.widgetVisible || undefined}
+                      loading={busy === 'widget-popout'}
+                      onClick={() => void handleToggleWidgetPopout()}
+                    >
+                      {widgetLabel}
+                    </Button>
                   )}
                 </div>
 
@@ -314,38 +468,49 @@ export function FocusTimerWorkspace({
                   </div>
                 </div>
 
-                {snap.autoPausePendingUndo && (
+                {showAutoPauseBanner && (
                   <div className="fc-recovery-strip">
-                    <span className="fc-recovery-strip__text">{t('focus.statusAutoPaused')}</span>
+                    <span className="fc-recovery-strip__text">{autoPauseBannerText}</span>
                     <div className="fc-recovery-strip__actions">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon={Play}
-                        loading={busy === 'toggle'}
-                        onClick={() => void handleTogglePause()}
-                      >
-                        {t('focus.resumeTimer')}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        icon={RotateCcw}
-                        loading={busy === 'undo-auto'}
-                        onClick={() => void handleUndoAutoPause()}
-                      >
-                        {t('focus.autoPauseRestore', {
-                          mins: Math.max(1, Math.round(snap.autoPausePendingUndo.retroMs / 60_000)),
-                        })}
-                      </Button>
+                      {snap.status !== 'running' && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={Play}
+                          loading={busy === 'resume'}
+                          onClick={() => void handleResume()}
+                        >
+                          {t('focus.resumeTimer')}
+                        </Button>
+                      )}
+                      {canRestoreAutoPause && pendingUndo && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon={RotateCcw}
+                          loading={busy === 'undo-auto'}
+                          onClick={() => void handleUndoAutoPause()}
+                        >
+                          {t('focus.autoPauseRestore', {
+                            mins: Math.round(pendingUndo.retroMs / 60_000),
+                          })}
+                        </Button>
+                      )}
                     </div>
                   </div>
                 )}
               </div>
 
-              {snap.sessionId && <FocusReviewView sessionId={snap.sessionId} live={true} snapshot={snap} />}
+              {snap.sessionId && (
+                <FocusReviewView
+                  sessionId={snap.sessionId}
+                  live={true}
+                  snapshot={snap}
+                  onSessionMutated={() => void qc.invalidateQueries({ queryKey: ['focus-insights'] })}
+                />
+              )}
             </>
-          ) : tab === 'timer' ? (
+          ) : (
             <>
               <FocusSetupCard
                 categories={categories}
@@ -362,7 +527,6 @@ export function FocusTimerWorkspace({
                       <SessionHistoryRow
                         key={row.id}
                         row={row}
-                        lang={lang}
                         fallbackTitle={t('focus.quickFocus')}
                         onOpen={openSessionReview}
                       />
@@ -371,48 +535,6 @@ export function FocusTimerWorkspace({
                 </section>
               )}
             </>
-          ) : (
-            <section className="fc-history-page">
-              {majorCategories.length > 0 && (
-                <div className="fc-cats__row">
-                  <button
-                    type="button"
-                    className="fc-chip"
-                    data-active={historyFilterCatId === null || undefined}
-                    onClick={() => setHistoryFilterCatId(null)}
-                  >
-                    {t('focus.allCategories')}
-                  </button>
-                  {majorCategories.map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      className="fc-chip"
-                      data-active={historyFilterCatId === cat.id || undefined}
-                      onClick={() => setHistoryFilterCatId((cur) => (cur === cat.id ? null : cat.id))}
-                    >
-                      <span className="fc-chip__dot" style={{ background: cat.color }} aria-hidden="true" />
-                      <span>{cat.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              <div className="set-card">
-                {sessions.length === 0 ? (
-                  <div className="fc-diag-empty">{t('focus.historyEmpty')}</div>
-                ) : (
-                  sessions.map((row) => (
-                    <SessionHistoryRow
-                      key={row.id}
-                      row={row}
-                      lang={lang}
-                      fallbackTitle={t('focus.quickFocus')}
-                      onOpen={openSessionReview}
-                    />
-                  ))
-                )}
-              </div>
-            </section>
           )}
         </div>
       </div>
@@ -422,12 +544,10 @@ export function FocusTimerWorkspace({
 
 function SessionHistoryRow({
   row,
-  lang,
   fallbackTitle,
   onOpen,
 }: {
   row: FocusSessionSummary;
-  lang: string;
   fallbackTitle: string;
   onOpen: (row: FocusSessionSummary) => void;
 }) {
@@ -449,7 +569,7 @@ function SessionHistoryRow({
         <span className="fc-hist-row__title">{label}</span>
         {showSubPath && <span className="fc-hist-row__cat">{catPath}</span>}
       </span>
-      <span className="fc-hist-row__time cn-numeric">{formatSessionDayTime(row.startedAtMs, lang)}</span>
+      <span className="fc-hist-row__time cn-numeric">{formatSessionDayTime(row.startedAtMs)}</span>
       <span className="fc-hist-row__dur cn-numeric">{formatCompactDuration(row.netFocusMs)}</span>
       <span className="fc-hist-row__rate cn-numeric">{t('focus.rateShort', { pct: ratePct })}</span>
       <ChevronRight size={14} strokeWidth={1.75} className="fc-hist-row__chev" aria-hidden="true" />

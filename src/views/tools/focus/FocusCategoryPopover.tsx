@@ -2,7 +2,7 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Archive, GitMerge, Trash2, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { focus } from '@/lib/ipc/focus';
@@ -16,11 +16,30 @@ import { Button, IconButton, Switch } from '@/ui/controls';
 import { confirmDialog, notify, useDialogStore } from '@/ui/host';
 
 const AUTO_PAUSE_PRESETS = [
+  { ms: -1, label: 'default' },
   { ms: 180_000, label: '3m' },
   { ms: 300_000, label: '5m' },
   { ms: 600_000, label: '10m' },
   { ms: 0, label: 'off' },
 ] as const;
+
+const FULLSCREEN_POLICIES: readonly FocusFullscreenPolicy[] = ['auto', 'always_on_top', 'hide'];
+
+function handleRadioKeyDown<T>(
+  e: ReactKeyboardEvent<HTMLButtonElement>,
+  items: readonly T[],
+  idx: number,
+  onSelect: (value: T) => void,
+) {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowDown' && e.key !== 'ArrowLeft' && e.key !== 'ArrowUp') {
+    return;
+  }
+  e.preventDefault();
+  const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+  const nextIdx = (idx + step + items.length) % items.length;
+  onSelect(items[nextIdx]!);
+  e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[nextIdx]?.focus();
+}
 
 export function FocusCategoryPopover({
   category,
@@ -193,6 +212,16 @@ export function FocusCategoryPopover({
     return t('focus.ruleVerdictAligned');
   };
 
+  const autoPauseActiveIdx = AUTO_PAUSE_PRESETS.findIndex((p) =>
+    p.ms === -1 ? category.autoPauseStaticMs < 0 : category.autoPauseStaticMs === p.ms,
+  );
+  const fullscreenActiveIdx = FULLSCREEN_POLICIES.indexOf(category.fullscreenPolicy);
+  const fullscreenLabel = (policy: FocusFullscreenPolicy) => {
+    if (policy === 'always_on_top') return t('focus.policyTop');
+    if (policy === 'hide') return t('focus.policyHide');
+    return t('focus.policyAuto');
+  };
+
   return (
     <div ref={popRef} className="fc-cat-pop" role="dialog" aria-label={t('focus.categorySettings')}>
       <div className="fc-cat-pop__head">
@@ -204,18 +233,34 @@ export function FocusCategoryPopover({
       <div className="fc-cat-pop__sec">
         <div className="fc-cat-pop__row">
           <span>{t('focus.autoPauseLabel')}</span>
-          <div className="fc-pill-group">
-            {AUTO_PAUSE_PRESETS.map((p) => (
-              <button
-                key={p.ms}
-                type="button"
-                className="fc-mini-pill cn-numeric"
-                data-active={category.autoPauseStaticMs === p.ms || undefined}
-                onClick={() => void handleUpdate({ autoPauseStaticMs: p.ms })}
-              >
-                {p.label === 'off' ? t('focus.autoPauseOff') : p.label}
-              </button>
-            ))}
+          <div className="fc-pill-group" role="radiogroup" aria-label={t('focus.autoPauseLabel')}>
+            {AUTO_PAUSE_PRESETS.map((p, idx) => {
+              const checked = idx === autoPauseActiveIdx;
+              const focusable = autoPauseActiveIdx === -1 ? idx === 0 : checked;
+              return (
+                <button
+                  key={p.ms}
+                  type="button"
+                  role="radio"
+                  aria-checked={checked}
+                  tabIndex={focusable ? 0 : -1}
+                  className="fc-mini-pill cn-numeric"
+                  data-active={checked || undefined}
+                  onKeyDown={(e) =>
+                    handleRadioKeyDown(e, AUTO_PAUSE_PRESETS, idx, (next) => {
+                      void handleUpdate({ autoPauseStaticMs: next.ms });
+                    })
+                  }
+                  onClick={() => void handleUpdate({ autoPauseStaticMs: p.ms })}
+                >
+                  {p.label === 'default'
+                    ? t('focus.autoPauseDefault')
+                    : p.label === 'off'
+                      ? t('focus.autoPauseOff')
+                      : p.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -230,24 +275,30 @@ export function FocusCategoryPopover({
 
         <div className="fc-cat-pop__row">
           <span>{t('focus.fullscreenPolicy')}</span>
-          <div className="fc-pill-group">
-            {(
-              [
-                ['auto', t('focus.policyAuto')],
-                ['always_on_top', t('focus.policyTop')],
-                ['hide', t('focus.policyHide')],
-              ] as [FocusFullscreenPolicy, string][]
-            ).map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                className="fc-mini-pill"
-                data-active={category.fullscreenPolicy === val || undefined}
-                onClick={() => void handleUpdate({ fullscreenPolicy: val })}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="fc-pill-group" role="radiogroup" aria-label={t('focus.fullscreenPolicy')}>
+            {FULLSCREEN_POLICIES.map((val, idx) => {
+              const checked = category.fullscreenPolicy === val;
+              const focusable = fullscreenActiveIdx === -1 ? idx === 0 : checked;
+              return (
+                <button
+                  key={val}
+                  type="button"
+                  role="radio"
+                  aria-checked={checked}
+                  tabIndex={focusable ? 0 : -1}
+                  className="fc-mini-pill"
+                  data-active={checked || undefined}
+                  onKeyDown={(e) =>
+                    handleRadioKeyDown(e, FULLSCREEN_POLICIES, idx, (next) => {
+                      void handleUpdate({ fullscreenPolicy: next });
+                    })
+                  }
+                  onClick={() => void handleUpdate({ fullscreenPolicy: val })}
+                >
+                  {fullscreenLabel(val)}
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>

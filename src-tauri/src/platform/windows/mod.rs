@@ -17,6 +17,8 @@ pub mod media;
 pub mod native_capture;
 mod native_capture_draw;
 pub mod native_deck_pill;
+pub mod native_focus_widget;
+mod native_focus_widget_draw;
 pub mod native_ghost;
 pub mod native_hud;
 pub mod native_island_pill;
@@ -43,6 +45,8 @@ pub use super::generic::{
 pub use codes::scan as scan_codes;
 pub use media::{export_video, media_access, request_media_access, Camera, VideoWriter};
 pub use elements::{elements_at, elements_near};
+#[cfg(not(test))]
+pub use native_focus_widget_draw::play_focus_chime;
 use super::types::DefaultHotkeys;
 
 pub const DEFAULT_HOTKEYS: DefaultHotkeys = DefaultHotkeys {

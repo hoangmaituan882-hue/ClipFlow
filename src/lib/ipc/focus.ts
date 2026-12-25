@@ -6,6 +6,7 @@ import type {
   FocusCategoryRule,
   FocusCategoryRuleInput,
   FocusFinishResult,
+  FocusInsightsReport,
   FocusRecentPreset,
   FocusReviewReport,
   FocusSessionSummary,
@@ -84,5 +85,11 @@ export const focus = {
     }),
   recentPresets: (limit?: number) =>
     call<FocusRecentPreset[]>('focus_recent_presets', { limit: limit ?? null }),
+  toggleWidgetPopout: () => call<FocusTimerSnapshot>('focus_toggle_widget_popout'),
+  insights: (opts?: { days?: number | null; categoryId?: string | null }) =>
+    call<FocusInsightsReport>('focus_insights', {
+      days: opts?.days ?? null,
+      categoryId: opts?.categoryId ?? null,
+    }),
   launchToolAction: (id: ToolLaunchActionId) => call<void>('tool_launch_action', { id }),
 };

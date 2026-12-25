@@ -19,7 +19,7 @@ use crate::state::state;
 use crate::storage::{focus as repo, now_ms, screen_record as sr_repo};
 
 const BRIEF_GLANCE_MS: i64 = 5_000;
-const AWAY_MERGE_GAP_MS: i64 = 15_000;
+pub(crate) const AWAY_MERGE_GAP_MS: i64 = 15_000;
 const STAYED_MERGE_GAP_MS: i64 = 15_000;
 const SR_FALLBACK_LOOKBACK_MS: i64 = 48 * 3_600 * 1_000;
 
@@ -50,14 +50,40 @@ pub(crate) fn is_own_or_shell_exe(exe_key: &str, is_own_process: bool) -> bool {
     is_own_process || OWN_AND_SHELL_EXES.iter().any(|k| *k == exe_key.trim().to_ascii_lowercase())
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct RawDistractPiece {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub exe_key: String,
+    pub display_name: String,
+    pub domain: Option<String>,
+}
+
+pub(crate) struct ReviewComputed {
+    pub report: FocusReviewReport,
+    pub raw_distract_pieces: Vec<RawDistractPiece>,
+}
+
 pub(crate) fn load_rule_context(conn: &Connection, session: &FocusSessionRow) -> AppResult<RuleContext> {
+    load_rule_context_with_sr(conn, session, None)
+}
+
+pub(crate) fn load_rule_context_with_sr(
+    conn: &Connection,
+    session: &FocusSessionRow,
+    preloaded_sr_rules: Option<&[sr_repo::SrRule]>,
+) -> AppResult<RuleContext> {
     let sub_cat = session.subcategory_id.as_deref().map(|id| repo::get_category(conn, id)).transpose()?.flatten();
     let maj_cat = session.category_id.as_deref().map(|id| repo::get_category(conn, id)).transpose()?.flatten();
     let archetype = sub_cat.as_ref().or(maj_cat.as_ref()).map(|c| c.archetype.clone()).unwrap_or_else(|| "study".into());
     let override_rules = serde_json::from_str(&session.override_rules_json).unwrap_or_default();
     let sub_rules = match session.subcategory_id.as_deref() { Some(id) => repo::list_rules(conn, Some(id))?, None => Vec::new() };
     let major_rules = match session.category_id.as_deref() { Some(id) => repo::list_rules(conn, Some(id))?, None => Vec::new() };
-    Ok(RuleContext { archetype, override_rules, sub_rules, major_rules, sr_rules: sr_repo::list_rules(conn).unwrap_or_default() })
+    let sr_rules = match preloaded_sr_rules {
+        Some(rules) => rules.to_vec(),
+        None => sr_repo::list_rules(conn).unwrap_or_default(),
+    };
+    Ok(RuleContext { archetype, override_rules, sub_rules, major_rules, sr_rules })
 }
 
 fn rule_matches(kind: &str, pat: &str, exe: &str, title: &str, dom: Option<&str>) -> bool {
@@ -301,9 +327,22 @@ fn aggregate_stayed_screens(conn: &Connection, pieces: &[ResolvedPiece]) -> Vec<
 pub(crate) fn build_review_report_conn(
     conn: &Connection, session_id: &str, sr_enabled: bool, capture_enabled: bool, at_ms: i64,
 ) -> AppResult<FocusReviewReport> {
+    Ok(build_review_with_rules(conn, session_id, sr_enabled, capture_enabled, at_ms, None, true)?.report)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_review_with_rules(
+    conn: &Connection,
+    session_id: &str,
+    sr_enabled: bool,
+    capture_enabled: bool,
+    at_ms: i64,
+    preloaded_sr_rules: Option<&[sr_repo::SrRule]>,
+    include_stayed_screens: bool,
+) -> AppResult<ReviewComputed> {
     let session = repo::get_session(conn, session_id)?.ok_or_else(|| AppError::NotFound("专注会话".into()))?;
     let spans = repo::list_spans(conn, session_id)?;
-    let rule_ctx = load_rule_context(conn, &session)?;
+    let rule_ctx = load_rule_context_with_sr(conn, &session, preloaded_sr_rules)?;
     let session_end = session.ended_at_ms.unwrap_or(at_ms).max(session.started_at_ms);
 
     let mut slices = repo::list_activity_slices(conn, session_id)?;
@@ -364,11 +403,32 @@ pub(crate) fn build_review_report_conn(
         }
     }
 
+    let raw_distract_pieces: Vec<RawDistractPiece> = all_pieces
+        .iter()
+        .filter(|p| p.kind == "distract" && !p.absorbed && !p.is_shell && !p.is_private && p.end_ms > p.start_ms)
+        .filter_map(|p| {
+            let exe_key = p.exe_key.clone()?;
+            let display_name = p.display_name.clone().unwrap_or_else(|| exe_key.clone());
+            Some(RawDistractPiece {
+                start_ms: p.start_ms,
+                end_ms: p.end_ms,
+                exe_key,
+                display_name,
+                domain: p.domain.clone(),
+            })
+        })
+        .collect();
+
     let net_focus_ms = focused_ms + distracted_ms;
     let focus_rate = if net_focus_ms > 0 { ((focused_ms as f64 / net_focus_ms as f64) * 10_000.0).round() / 10_000.0 } else { 0.0 };
     let cat_live = session.category_id.as_deref().and_then(|id| repo::get_category(conn, id).ok().flatten());
     let sub_live = session.subcategory_id.as_deref().and_then(|id| repo::get_category(conn, id).ok().flatten());
-    Ok(FocusReviewReport {
+    let stayed_screens = if include_stayed_screens {
+        aggregate_stayed_screens(conn, &all_pieces)
+    } else {
+        Vec::new()
+    };
+    let report = FocusReviewReport {
         session_id: session.id, status: session.status, mode: session.mode,
         category_id: session.category_id, subcategory_id: session.subcategory_id,
         category_name: cat_live.as_ref().map(|c| c.name.clone()).or(session.category_name_snapshot),
@@ -377,8 +437,9 @@ pub(crate) fn build_review_report_conn(
         task_title: session.task_title, started_at_ms: session.started_at_ms, ended_at_ms: session.ended_at_ms,
         target_ms: session.target_ms, net_focus_ms, focused_ms, distracted_ms, paused_ms, auto_paused_ms,
         focus_rate, auto_pause_count: session.auto_pause_count, data_source: data_source.into(), capture_enabled,
-        timeline, away_apps: aggregate_away_apps(&all_pieces), stayed_screens: aggregate_stayed_screens(conn, &all_pieces),
-    })
+        timeline, away_apps: aggregate_away_apps(&all_pieces), stayed_screens,
+    };
+    Ok(ReviewComputed { report, raw_distract_pieces })
 }
 
 pub fn summary_from_report(r: &FocusReviewReport) -> FocusSessionSummary {

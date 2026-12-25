@@ -110,7 +110,11 @@ pub async fn settings_set(
     if before.island != next.island {
         crate::island::reconfigure(&app);
     }
-    if before.focus.display_mode != next.focus.display_mode {
+    if before.focus != next.focus {
+        if before.focus.display_mode != next.focus.display_mode {
+            crate::focus::widget::clear_manual_hide();
+        }
+        crate::focus::widget::sync_current(&app);
         crate::island::refresh_native_pill_for_focus(&app);
     }
     if before.screen_record != next.screen_record {

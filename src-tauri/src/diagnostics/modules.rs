@@ -98,6 +98,7 @@ pub(super) struct ModulesContext {
     pub uses_native_deck_pill: bool,
     pub island_native_pill_active: bool,
     pub notes_native_pill_active: bool,
+    pub focus_widget_active: bool,
     pub capture_busy: bool,
     pub clipboard_busy: bool,
     pub popmenu_busy: bool,
@@ -115,6 +116,7 @@ pub(super) struct ModulesContext {
     pub native_ghost_bytes: u64,
     pub native_selbtn_bytes: u64,
     pub ai_stored_images_bytes: u64,
+    pub native_focus_widget_bytes: u64,
     pub native_toast_bytes: u64,
     pub window_monitors: HashMap<String, String>,
     pub capture_monitor_meta: HashMap<String, String>,
@@ -153,21 +155,15 @@ pub(super) fn collect_context(app: &AppHandle, monitors: &[MonitorInfo]) -> Modu
         )
     });
 
+    let mon_label = |idx: usize, m: &MonitorInfo| {
+        if !m.name.trim().is_empty() { m.name.clone() } else { format!("Display {}", idx + 1) }
+    };
     let mut capture_monitor_meta = HashMap::new();
     let mut monitor_by_capture_label: HashMap<String, String> = HashMap::new();
     for (idx, m) in monitors.iter().enumerate() {
         let cap_label = capture::overlay::label_for(m.id);
-        let mon_label = if !m.name.trim().is_empty() {
-            m.name.clone()
-        } else {
-            format!("Display {}", idx + 1)
-        };
-        monitor_by_capture_label.insert(cap_label.clone(), mon_label);
-        let meta = if m.is_primary {
-            "primary".to_string()
-        } else {
-            format!("{}", idx + 1)
-        };
+        monitor_by_capture_label.insert(cap_label.clone(), mon_label(idx, m));
+        let meta = if m.is_primary { "primary".to_string() } else { format!("{}", idx + 1) };
         capture_monitor_meta.insert(cap_label, meta);
     }
 
@@ -177,25 +173,21 @@ pub(super) fn collect_context(app: &AppHandle, monitors: &[MonitorInfo]) -> Modu
         if let Some(mname) = monitor_by_capture_label.get(&label) {
             window_monitors.insert(label.clone(), mname.clone());
         } else if let (Ok(pos), Ok(sz)) = (win.outer_position(), win.outer_size()) {
-            let cx = pos.x + (sz.width as i32) / 2;
-            let cy = pos.y + (sz.height as i32) / 2;
-            if let Some((idx, m)) = monitors
-                .iter()
-                .enumerate()
-                .find(|(_, m)| m.bounds.contains_point(cx, cy))
-            {
-                let mon_label = if !m.name.trim().is_empty() {
-                    m.name.clone()
-                } else {
-                    format!("Display {}", idx + 1)
-                };
-                window_monitors.insert(label.clone(), mon_label);
+            let (cx, cy) = (pos.x + (sz.width as i32) / 2, pos.y + (sz.height as i32) / 2);
+            if let Some((idx, m)) = monitors.iter().enumerate().find(|(_, m)| m.bounds.contains_point(cx, cy)) {
+                window_monitors.insert(label.clone(), mon_label(idx, m));
             }
         }
         if label.starts_with(pin::LABEL_PREFIX) && !label.starts_with(pin::COLOR_PREFIX) {
             if let Some(dims) = pin::pin_dimensions(app, &label) {
                 pin_dims.insert(label, dims);
             }
+        }
+    }
+    if let Some((wx, wy, ww, wh)) = platform::native_focus_widget_rect() {
+        let (cx, cy) = (wx + ww / 2, wy + wh / 2);
+        if let Some((idx, m)) = monitors.iter().enumerate().find(|(_, m)| m.bounds.contains_point(cx, cy)) {
+            window_monitors.insert("native:focus-widget".into(), mon_label(idx, m));
         }
     }
 
@@ -216,6 +208,7 @@ pub(super) fn collect_context(app: &AppHandle, monitors: &[MonitorInfo]) -> Modu
         uses_native_deck_pill: platform::uses_native_deck_pill(),
         island_native_pill_active: island::is_native_pill_active(),
         notes_native_pill_active: notes::is_native_pill_active(),
+        focus_widget_active: crate::focus::widget::is_visible(),
         capture_busy: busy.capture_busy,
         clipboard_busy: busy.clipboard_busy,
         popmenu_busy: busy.popmenu_busy,
@@ -233,6 +226,7 @@ pub(super) fn collect_context(app: &AppHandle, monitors: &[MonitorInfo]) -> Modu
         native_ghost_bytes: platform::native_ghost_memory_bytes(),
         native_selbtn_bytes: platform::native_selbtn_memory_bytes(),
         ai_stored_images_bytes: ai::stored_images_memory_bytes(app),
+        native_focus_widget_bytes: platform::native_focus_widget_memory_bytes(),
         native_toast_bytes: platform::native_toast_memory_bytes(),
         window_monitors,
         capture_monitor_meta,
@@ -584,47 +578,41 @@ pub(super) fn build_modules(
         });
     }
 
-    // 4. 注入原生静息药丸合成窗口
+    // 4. 注入原生分层合成窗口（便签药丸 / 灵动岛药丸 / 专注悬浮小组件）
+    let make_native_win = |id: &str, display_kind: &str, bytes: u64, can_close: bool| {
+        ModuleWindowItem {
+            id: id.into(),
+            kind: "native".into(),
+            display_kind: display_kind.into(),
+            index: None,
+            meta_text: None,
+            visible: true,
+            monitor_name: ctx.window_monitors.get(id).cloned(),
+            state: "native_light".into(),
+            release_left_secs: None,
+            memory_bytes: Some(bytes),
+            shared_renderer: false,
+            locate_mode: "native_pulse".into(),
+            can_close,
+            can_release: false,
+        }
+    };
     if ctx.notes_native_pill_active {
         mod_windows.entry("notes").or_default().insert(
             0,
-            ModuleWindowItem {
-                id: "native:deck-pill".into(),
-                kind: "native".into(),
-                display_kind: "notesDeckPill".into(),
-                index: None,
-                meta_text: None,
-                visible: true,
-                monitor_name: None,
-                state: "native_light".into(),
-                release_left_secs: None,
-                memory_bytes: Some(ctx.native_deck_pill_bytes),
-                shared_renderer: false,
-                locate_mode: "native_pulse".into(),
-                can_close: false,
-                can_release: false,
-            },
+            make_native_win("native:deck-pill", "notesDeckPill", ctx.native_deck_pill_bytes, false),
         );
     }
     if ctx.island_native_pill_active {
         mod_windows.entry("island").or_default().insert(
             0,
-            ModuleWindowItem {
-                id: "native:island-pill".into(),
-                kind: "native".into(),
-                display_kind: "islandPill".into(),
-                index: None,
-                meta_text: None,
-                visible: true,
-                monitor_name: None,
-                state: "native_light".into(),
-                release_left_secs: None,
-                memory_bytes: Some(ctx.native_island_pill_bytes),
-                shared_renderer: false,
-                locate_mode: "native_pulse".into(),
-                can_close: false,
-                can_release: false,
-            },
+            make_native_win("native:island-pill", "islandPill", ctx.native_island_pill_bytes, false),
+        );
+    }
+    if ctx.focus_widget_active {
+        mod_windows.entry("tools").or_default().insert(
+            0,
+            make_native_win("native:focus-widget", "focusWidget", ctx.native_focus_widget_bytes, true),
         );
     }
 
@@ -668,7 +656,11 @@ pub(super) fn build_modules(
         ),
         ("clipboard", ctx.native_ghost_bytes),
         ("translate", ctx.native_selbtn_bytes),
-        ("tools", ctx.ai_stored_images_bytes),
+        (
+            "tools",
+            ctx.ai_stored_images_bytes
+                .saturating_add(ctx.native_focus_widget_bytes),
+        ),
         ("telemetry_sync", 0),
     ]);
     let other_native_sum: u64 = native_map.values().copied().fold(0u64, u64::saturating_add);
@@ -697,6 +689,7 @@ pub(super) fn build_modules(
             .saturating_add(capture_buf_bytes)
             .saturating_add(ctx.ocr_cached_jobs_bytes)
             .saturating_add(ctx.ai_stored_images_bytes)
+            .saturating_add(ctx.native_focus_widget_bytes)
             .saturating_add(ctx.island_cache_bytes);
         let floor = main_ws.min(20 * 1024 * 1024);
         main_ws.saturating_sub(transient).max(floor).min(main_ws)

@@ -317,7 +317,7 @@ pub(super) fn build_module_summary(
             (ctx.translate_selection_enabled, true, attributed_native, mem, tools)
         }
         "tools" => {
-            let tools = vec![
+            let mut tools = vec![
                 ModuleToolItem {
                     id: "focus_timer".into(),
                     kind: "service".into(),
@@ -339,6 +339,18 @@ pub(super) fn build_module_summary(
                     enabled: None,
                 },
             ];
+            if ctx.focus_widget_active || ctx.native_focus_widget_bytes > 0 {
+                tools.push(ModuleToolItem {
+                    id: "native_focus_widget".into(),
+                    kind: "native_layer".into(),
+                    status: "lightweight".into(),
+                    memory_bytes: Some(ctx.native_focus_widget_bytes),
+                    idle_secs: None,
+                    auto_release_secs: None,
+                    action: None,
+                    enabled: None,
+                });
+            }
             let mem = resolve_non_core_mem(
                 m.mod_pid_bytes.get(mid).copied().unwrap_or(0),
                 attributed_native,

@@ -503,9 +503,25 @@ impl CaptureWorker {
         }
 
         // 5. 256-bit dHash 帧差去重（阈值随设置即时生效，关闭时每帧都存；仅在真正落盘入库成功后推进基线）
+        let grid = dedupe::compute_luma_grid_17x16(image);
+        let hash = dedupe::dhash_from_grid(&grid);
+        crate::focus::stasis::ingest_sr_fingerprint(
+            captured_ts_ms,
+            (
+                captured_monitor_bounds.x,
+                captured_monitor_bounds.y,
+                captured_monitor_bounds.width as i32,
+                captured_monitor_bounds.height as i32,
+            ),
+            hash,
+            grid,
+        );
         self.deduper
             .set_threshold(dedupe::dedupe_threshold_for(&cfg.dedupe_sensitivity));
-        let Some(candidate_fp) = self.deduper.evaluate(image) else {
+        let Some(candidate_fp) = self
+            .deduper
+            .evaluate_fingerprint(dedupe::FrameFingerprint { hash, grid })
+        else {
             return false;
         };
         let dhash_hex = dedupe::dhash_to_hex(&candidate_fp.hash);

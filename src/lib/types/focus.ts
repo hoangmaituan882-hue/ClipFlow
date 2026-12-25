@@ -89,6 +89,8 @@ export interface FocusAutoPauseUndo {
   frozenSinceMs: number;
   triggeredAtMs: number;
   retroMs: number;
+  /** 触发原因：'auto_static_5m' | 'screen_locked' | 'system_sleep' | 'app_restart' | string */
+  reason: string;
 }
 
 export interface FocusTimerSnapshot {
@@ -114,6 +116,8 @@ export interface FocusTimerSnapshot {
   trackingSupported: boolean;
   screenRecordEnabled: boolean;
   captureEnabled: boolean;
+  widgetVisible: boolean;
+  widgetPoppedOut: boolean;
 }
 
 export interface FocusTimelineSegment {
@@ -215,6 +219,45 @@ export interface FocusRecentPreset {
   taskTitle: string;
   mode: FocusMode;
   targetMs: number | null;
+}
+
+export interface FocusRecurringDistractor {
+  key: string;
+  exeKey: string;
+  displayName: string;
+  domain: string | null;
+  totalMs: number;
+  totalVisits: number;
+  sessionCount: number;
+  totalSessions: number;
+  peakHourRange: string | null;
+}
+
+export interface FocusSubcategoryTotalItem {
+  id: string | null;
+  name: string;
+  totalFocusMs: number;
+  sessionCount: number;
+}
+
+export interface FocusCategoryTotalItem {
+  id: string | null;
+  name: string;
+  color: string;
+  totalFocusMs: number;
+  sessionCount: number;
+  subcategories: FocusSubcategoryTotalItem[];
+}
+
+export interface FocusInsightsReport {
+  days: number;
+  totalSessions: number;
+  totalNetFocusMs: number;
+  totalDistractedMs: number;
+  totalPausedMs: number;
+  avgFocusRate: number;
+  topDistractors: FocusRecurringDistractor[];
+  categoryBreakdown: FocusCategoryTotalItem[];
 }
 
 export type ToolLaunchActionId =

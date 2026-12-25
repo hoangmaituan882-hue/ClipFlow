@@ -228,6 +228,22 @@ export function FocusReviewView({
   const handleAwayNotDistracting = (item: FocusAwayAppItem) =>
     void handleMarkAligned(item.domain ? 'domain' : 'app', item.domain ?? item.exeKey, `away:${item.key}`);
 
+  if (reviewQuery.isError && !report) {
+    return (
+      <div className="set-card fc-diag-card fc-error-card" role="alert">
+        <div className="fc-diag-empty">{t('focus.reviewLoadError')}</div>
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={reviewQuery.isFetching}
+          onClick={() => void reviewQuery.refetch()}
+        >
+          {t('common.retry')}
+        </Button>
+      </div>
+    );
+  }
+
   if (!report) {
     return (
       <div className="set-card fc-review-loading">
@@ -400,10 +416,22 @@ export function FocusReviewView({
           <header className="fc-diag-card__head">
             <h3 className="fc-diag-card__title">{t('focus.awayAppsTitle')}</h3>
             <div className="fc-pill-group">
-              <button type="button" className="fc-mini-pill" data-active={awaySort === 'duration' || undefined} onClick={() => setAwaySort('duration')}>
+              <button
+                type="button"
+                className="fc-mini-pill"
+                aria-pressed={awaySort === 'duration'}
+                data-active={awaySort === 'duration' || undefined}
+                onClick={() => setAwaySort('duration')}
+              >
                 {t('focus.sortByDuration')}
               </button>
-              <button type="button" className="fc-mini-pill" data-active={awaySort === 'count' || undefined} onClick={() => setAwaySort('count')}>
+              <button
+                type="button"
+                className="fc-mini-pill"
+                aria-pressed={awaySort === 'count'}
+                data-active={awaySort === 'count' || undefined}
+                onClick={() => setAwaySort('count')}
+              >
                 {t('focus.sortByCount')}
               </button>
             </div>
@@ -508,12 +536,14 @@ export function FocusReviewView({
                 {activeScreen.isPrivate ? <Lock size={16} strokeWidth={1.5} /> : <Monitor size={16} strokeWidth={1.5} />}
               </span>
               <div className="fc-screen-fallback__body">
-                <div className="fc-screen-fallback__app">{activeScreen.appName}</div>
-                <div className="fc-screen-fallback__title">
-                  {activeScreen.isPrivate
-                    ? t('focus.privateWindow')
-                    : activeScreen.domain || activeScreen.title || activeScreen.exeKey}
+                <div className="fc-screen-fallback__app">
+                  {activeScreen.isPrivate ? t('focus.privateWindow') : activeScreen.appName}
                 </div>
+                {!activeScreen.isPrivate && (
+                  <div className="fc-screen-fallback__title">
+                    {activeScreen.domain || activeScreen.title || activeScreen.exeKey}
+                  </div>
+                )}
                 <div className="fc-screen-fallback__meta cn-numeric">
                   <span>{t('focus.contiguousStay', { dur: formatCompactDuration(activeScreen.contiguousMs) })}</span>
                   <span aria-hidden="true">·</span>

@@ -131,11 +131,13 @@ export function Segmented<T extends string>({
   options,
   onChange,
   className,
+  'aria-label': ariaLabel,
 }: {
   value: T;
   options: { value: T; label: ReactNode }[];
   onChange: (v: T) => void;
   className?: string;
+  'aria-label'?: string;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const btnRefs = useRef<Map<T, HTMLButtonElement>>(new Map());
@@ -167,7 +169,7 @@ export function Segmented<T extends string>({
   }, [value, options]);
 
   return (
-    <div ref={rootRef} className={clsx('cn-segmented', className)} role="radiogroup">
+    <div ref={rootRef} className={clsx('cn-segmented', className)} role="radiogroup" aria-label={ariaLabel}>
       {thumb.ready && thumb.width > 0 && (
         <span
           aria-hidden="true"

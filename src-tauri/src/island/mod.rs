@@ -497,7 +497,7 @@ fn build_native_pill_spec(app: &AppHandle) -> Option<(NativeIslandPillSpec, Moni
         right_orbit = it.next();
     }
 
-    let focus_slot = show_focus_on_island
+    let focus_slot = (show_focus_on_island && !crate::focus::widget::is_visible())
         .then(crate::focus::active_island_slot)
         .flatten();
     let spec = NativeIslandPillSpec {
@@ -584,6 +584,7 @@ fn check_native_pill_fullscreen(app: &AppHandle) {
     } else {
         refresh_native_island_pill(app);
     }
+    crate::focus::widget::sync_current(app);
 }
 
 fn make_pill_event_handler(app: AppHandle) -> Arc<dyn Fn(IslandPillEvent) + Send + Sync> {
@@ -1154,6 +1155,7 @@ fn wake_island_from_native_pill(
                     };
                     if (!hidden_fs || intent == WakeIntent::Ask) && !hidden_cap {
                         let _ = platform::show_without_activate(&win_cb);
+                        crate::focus::widget::sync_current(&app);
                     }
                     if let Some((sx, sy)) = hover_xy {
                         emit_hover(&app, true, sx, sy, origin, scale);
@@ -1218,6 +1220,7 @@ pub fn reconfigure(app: &AppHandle) {
         wake_watcher();
         live::notify_reconfigured();
         osd_suppress::sync(app);
+        crate::focus::widget::sync_current(app);
         return;
     }
 
@@ -1251,6 +1254,7 @@ pub fn reconfigure(app: &AppHandle) {
             wake_watcher();
             live::notify_reconfigured();
             osd_suppress::sync(app);
+            crate::focus::widget::sync_current(app);
             return;
         }
     } else if ISLAND.lock().native_pill_active {
@@ -1275,11 +1279,31 @@ pub fn reconfigure(app: &AppHandle) {
     wake_watcher();
     live::notify_reconfigured();
     osd_suppress::sync(app);
+    crate::focus::widget::sync_current(app);
 }
 
 /// 当前灵动岛是否正处于原生静息药丸态（零 WebView2 驻留）。
 pub fn is_native_pill_active() -> bool {
     ISLAND.lock().native_pill_active
+}
+
+/// 灵动岛当前是否开启且在屏幕上可见（供专注计时小组件“自动”互斥策略判断）。
+pub fn is_visible_for_focus(app: &AppHandle) -> bool {
+    if !state(app).settings.read().island.enabled {
+        return false;
+    }
+    let (hidden_fs, native_active) = {
+        let st = ISLAND.lock();
+        (st.hidden_for_fullscreen, st.native_pill_active)
+    };
+    if hidden_fs {
+        return false;
+    }
+    if native_active {
+        return true;
+    }
+    app.get_webview_window(WINDOW)
+        .is_some_and(|w| platform::is_window_visible(&w))
 }
 
 /// 若灵动岛当前处于原生静息药丸态，触发一次高亮脉冲提示（供设置页定位当前药丸）。
@@ -1417,6 +1441,7 @@ fn ensure_window(app: &AppHandle) {
         };
         if should_show {
             let _ = platform::show_without_activate(&win);
+            crate::focus::widget::sync_current(app);
         }
         for (ev_name, payload) in replays {
             let _ = app.emit_to(WINDOW, ev_name, payload);
@@ -1437,6 +1462,7 @@ fn ensure_window(app: &AppHandle) {
         };
         if should_show {
             let _ = platform::show_without_activate(&win);
+            crate::focus::widget::sync_current(app);
         }
         for (ev_name, payload) in replays {
             let _ = app.emit_to(WINDOW, ev_name, payload);
@@ -1820,6 +1846,7 @@ fn watcher_loop(app: AppHandle) {
                             }
                         }
                     });
+                    crate::focus::widget::sync_current(&app);
                 }
             }
         }

@@ -20,6 +20,7 @@
 //! | 系统 OCR | Windows.Media.Ocr | Vision.framework |
 
 mod generic;
+pub mod hud_types;
 pub mod types;
 
 pub use types::*;
@@ -228,16 +229,9 @@ pub fn warm_up_capture() {
     sys::capture::warm_up()
 }
 
-/// 显示器配置变化 / 睡眠唤醒 / 系统主题变化时回调（回调必须立刻返回）。
+/// 显示器配置变化 / 睡眠与唤醒 / 锁屏与解锁 / 系统主题变化时回调（回调必须立刻返回）。
 pub fn watch_system_events(handler: fn(SystemEvent)) {
     sys::system_events::install(handler)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SystemEvent {
-    DisplayChanged,
-    Resumed,
-    ThemeChanged,
 }
 
 // ───────────────────────── 窗口 ─────────────────────────
@@ -1872,6 +1866,145 @@ pub fn native_island_pill_memory_bytes() -> u64 {
     #[cfg(not(windows))]
     {
         0
+    }
+}
+
+/// 原生灵动岛静息药丸当前窗口在虚拟桌面上的物理像素矩形 `(x, y, w, h)`（隐藏时为 `None`）。
+pub fn native_island_pill_rect() -> Option<(i32, i32, i32, i32)> {
+    #[cfg(windows)]
+    {
+        sys::native_island_pill::current_screen_rect()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+// ───────────────────────── 原生专注浮窗小组件（零 WebView2、固定宽胶囊） ─────────────────────────
+
+/// 当前平台是否使用原生 Direct2D 专注浮窗小组件（Windows 启用，非 Windows 走 no-op）。
+pub fn uses_native_focus_widget() -> bool {
+    cfg!(windows)
+}
+
+/// 在 UI 线程显示（或原位刷新）原生专注浮窗小组件；成功返回原生 HWND `Some(u64)`。
+pub fn native_focus_widget_show(
+    spec: NativeFocusWidgetSpec,
+    cb: std::sync::Arc<dyn Fn(FocusWidgetEvent) + Send + Sync>,
+) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        sys::native_focus_widget::show(spec, cb)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (spec, cb);
+        None
+    }
+}
+
+/// 更新已显示的原生专注浮窗小组件（任意线程可调用）。
+pub fn native_focus_widget_update(spec: NativeFocusWidgetSpec) {
+    #[cfg(windows)]
+    {
+        sys::native_focus_widget::update(spec);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = spec;
+    }
+}
+
+/// 隐藏原生专注浮窗小组件并释放 DIB 像素内存（任意线程可调用）。
+pub fn native_focus_widget_hide() {
+    #[cfg(windows)]
+    {
+        sys::native_focus_widget::hide();
+    }
+}
+
+/// 抓屏瞬间同步隐藏或恢复原生专注浮窗小组件（规避 Win10 HDR 黑条）。
+pub fn native_focus_widget_set_capture_hidden(hidden: bool) {
+    #[cfg(windows)]
+    {
+        sys::native_focus_widget::set_capture_hidden(hidden);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hidden;
+    }
+}
+
+/// 在已显示的原生专注浮窗小组件上触发 400ms 高光描边脉动（任意线程可调用）。
+pub fn native_focus_widget_pulse() -> bool {
+    #[cfg(windows)]
+    {
+        sys::native_focus_widget::pulse()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 原生专注浮窗小组件当前是否可见（任意线程可读）。
+pub fn native_focus_widget_is_visible() -> bool {
+    #[cfg(windows)]
+    {
+        sys::native_focus_widget::is_visible()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 原生专注浮窗小组件当前胶囊在虚拟桌面上的物理像素矩形 `(x, y, w, h)`（隐藏时为 `None`）。
+pub fn native_focus_widget_rect() -> Option<(i32, i32, i32, i32)> {
+    #[cfg(windows)]
+    {
+        sys::native_focus_widget::current_screen_rect()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// 原生专注浮窗小组件当前活跃 DIB 像素字节数（隐藏时为 0）。
+pub fn native_focus_widget_memory_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        sys::native_focus_widget::memory_bytes()
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+/// 重新置顶当前可见的原生专注浮窗小组件（不抢焦点、不误显隐藏窗口）。
+pub fn native_focus_widget_reassert_topmost() {
+    #[cfg(windows)]
+    {
+        sys::native_focus_widget::reassert_topmost();
+    }
+}
+
+/// 显示器拓扑或 DPI 变化后重新对齐原生专注浮窗小组件位置与像素尺寸。
+pub fn native_focus_widget_reposition() {
+    #[cfg(windows)]
+    {
+        sys::native_focus_widget::reposition();
+    }
+}
+
+/// 播放柔和的原生专注倒计时完成提示音（非 Windows 或单测环境静默空操作）。
+pub fn play_focus_chime() {
+    #[cfg(all(windows, not(test)))]
+    {
+        sys::play_focus_chime();
     }
 }
 

@@ -3,17 +3,17 @@
 import './tools-hub.css';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronRight, MoreHorizontal, Pause, Play, Puzzle, Square, Timer } from 'lucide-react';
+import { Check, ChevronRight, MoreHorizontal, Pause, PictureInPicture2, Play, Puzzle, RotateCcw, Square, Timer } from 'lucide-react';
 import { type CSSProperties, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useEvent } from '@/lib/events';
 import { focus } from '@/lib/ipc/focus';
 import { plugins as pluginIpc } from '@/lib/ipc/system';
-import { accelLabel } from '@/lib/platform';
+import { accelLabel, isMac } from '@/lib/platform';
 import { useSettings } from '@/lib/settings';
-import type { FocusRecentPreset, FocusTimerSnapshot, ToolLaunchActionId } from '@/lib/types/focus';
-import { Button, Icon } from '@/ui/controls';
+import type { FocusCategory, FocusRecentPreset, FocusTimerSnapshot, ToolLaunchActionId } from '@/lib/types/focus';
+import { Button, Icon, IconButton } from '@/ui/controls';
 import { notify } from '@/ui/host';
 
 import { formatSnapshotClock, resolveFocusLabel } from './focus/focusUtils';
@@ -62,7 +62,14 @@ export function ToolsHubPage({
   const pluginsQuery = useQuery({ queryKey: ['plugins-list'], queryFn: pluginIpc.list, enabled: route.view === 'hub' });
 
   useEvent('focus-timer-state', (next) => { qc.setQueryData(['focus-snapshot'], next); setNowMs(Date.now()); });
-  useEvent('focus-session-saved', () => { void qc.invalidateQueries({ queryKey: ['focus-recent-presets'] }); });
+  useEvent('focus-session-saved', () => {
+    void qc.invalidateQueries({ queryKey: ['focus-recent-sessions'] });
+    void qc.invalidateQueries({ queryKey: ['focus-recent-presets'] });
+    void qc.invalidateQueries({ queryKey: ['focus-insights'] });
+  });
+  useEvent('focus-categories-changed', () => {
+    void qc.invalidateQueries({ queryKey: ['focus-categories'] });
+  });
   useEvent('plugins-changed', () => { void qc.invalidateQueries({ queryKey: ['plugins-list'] }); });
 
   const snap = snapQuery.data ?? null;
@@ -87,15 +94,37 @@ export function ToolsHubPage({
     if (busyKey) return;
     setBusyKey('quick-start');
     try {
-      const next = lastPreset
-        ? await focus.start({
-            mode: lastPreset.mode,
-            targetMs: lastPreset.targetMs,
-            categoryId: lastPreset.categoryId,
-            subcategoryId: lastPreset.subcategoryId,
-            taskTitle: lastPreset.taskTitle.trim() || null,
-          })
-        : await focus.start({ mode: 'countdown', targetMs: 25 * 60_000 });
+      let next: FocusTimerSnapshot;
+      if (lastPreset) {
+        let categoryId = lastPreset.categoryId;
+        let subcategoryId = lastPreset.subcategoryId;
+        if (categoryId || subcategoryId) {
+          const categories = await qc.fetchQuery<FocusCategory[]>({
+            queryKey: ['focus-categories'],
+            queryFn: focus.listCategories,
+            staleTime: 30_000,
+          });
+          const active = categories.filter((c) => !c.archived);
+          const major = categoryId
+            ? active.find((c) => c.id === categoryId && c.parentId === null) ?? null
+            : null;
+          const sub =
+            major && subcategoryId
+              ? active.find((c) => c.id === subcategoryId && c.parentId === major.id) ?? null
+              : null;
+          categoryId = major?.id ?? null;
+          subcategoryId = sub?.id ?? null;
+        }
+        next = await focus.start({
+          mode: lastPreset.mode,
+          targetMs: lastPreset.targetMs,
+          categoryId,
+          subcategoryId,
+          taskTitle: lastPreset.taskTitle.trim() || null,
+        });
+      } else {
+        next = await focus.start({ mode: 'countdown', targetMs: 25 * 60_000 });
+      }
       qc.setQueryData(['focus-snapshot'], next);
       openFocus(null);
     } catch (err) {
@@ -118,6 +147,37 @@ export function ToolsHubPage({
     }
   };
 
+  const handleLiveWidgetToggle = async () => {
+    if (!snap || busyKey) return;
+    setBusyKey('live-widget');
+    try {
+      const nextSnap = await focus.toggleWidgetPopout();
+      qc.setQueryData(['focus-snapshot'], nextSnap);
+    } catch (err) {
+      notify.error(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleLiveUndoAutoPause = async () => {
+    const undo = snap?.autoPausePendingUndo;
+    if (!snap?.sessionId || !undo || busyKey) return;
+    setBusyKey('live-undo');
+    try {
+      const scope = Date.now() - undo.triggeredAtMs <= 60_000 ? 'full_span' : 'retro_only';
+      const next = await focus.undoAutoPause(snap.sessionId, undo.undoToken, scope);
+      qc.setQueryData(['focus-snapshot'], next);
+      void qc.invalidateQueries({ queryKey: ['focus-review', snap.sessionId] });
+      void qc.invalidateQueries({ queryKey: ['focus-insights'] });
+      notify.success(t('focus.restoredFocusToast'));
+    } catch (err) {
+      notify.error(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleLiveFinish = async () => {
     if (!snap || busyKey) return;
     setBusyKey('live-finish');
@@ -126,6 +186,7 @@ export function ToolsHubPage({
       qc.setQueryData(['focus-snapshot'], await focus.snapshot());
       void qc.invalidateQueries({ queryKey: ['focus-recent-sessions'] });
       void qc.invalidateQueries({ queryKey: ['focus-recent-presets'] });
+      void qc.invalidateQueries({ queryKey: ['focus-insights'] });
       if (res.discardedShort) {
         notify.info(t('focus.discardedShort'));
       } else if (res.saved && res.sessionId) {
@@ -166,11 +227,28 @@ export function ToolsHubPage({
   const liveClock = snap?.active ? formatSnapshotClock(snap, nowMs) : null;
   const liveDotColor = !snap
     ? 'var(--cn-green)'
-    : snap.distracted
+    : snap.distracted || snap.status === 'auto_paused'
       ? 'var(--cn-orange)'
       : snap.status !== 'running'
         ? 'var(--cn-label-tertiary)'
         : snap.categoryColor || 'var(--cn-green)';
+
+  const displayMode = settings?.focus?.displayMode ?? 'auto';
+  const islandEnabled = Boolean(settings?.island?.enabled);
+  const showWidgetToggle = !isMac && displayMode !== 'none' && displayMode !== 'island';
+  const widgetLabel =
+    displayMode === 'auto' && islandEnabled
+      ? snap?.widgetVisible
+        ? t('focus.widget.dockToIsland')
+        : t('focus.widget.popOut')
+      : snap?.widgetVisible
+        ? t('focus.widget.hide')
+        : t('focus.widget.show');
+  const pendingUndo = snap?.autoPausePendingUndo ?? null;
+  const canRestoreAutoPause = Boolean(
+    pendingUndo && pendingUndo.reason === 'auto_static_5m' && pendingUndo.retroMs >= 30_000,
+  );
+  const restoreMins = pendingUndo ? Math.round(pendingUndo.retroMs / 60_000) : 0;
 
   const lastSummary = lastPreset
     ? `${resolveFocusLabel(lastPreset, t('focus.quickFocus'))} · ${
@@ -194,10 +272,40 @@ export function ToolsHubPage({
             <div className="set-card th-live-strip" onMouseEnter={() => void loadFocusWorkspace()}>
               <span className="th-live-strip__dot" style={{ background: liveDotColor }} aria-hidden="true" />
               <span className="th-live-strip__title">{resolveFocusLabel(snap, t('focus.quickFocus'))}</span>
+              {snap.status === 'auto_paused' && (
+                <span className="th-live-strip__badge">{t('focus.statusAutoPaused')}</span>
+              )}
               <span className="th-live-strip__clock cn-numeric" data-overtime={liveClock.overtime || undefined}>
                 {liveClock.text}
               </span>
               <div className="th-live-strip__actions">
+                {showWidgetToggle && (
+                  <IconButton
+                    size="sm"
+                    icon={PictureInPicture2}
+                    active={snap.widgetVisible}
+                    aria-pressed={snap.widgetVisible}
+                    disabled={busyKey !== null}
+                    label={widgetLabel}
+                    data-tip={widgetLabel}
+                    data-tip-side="top"
+                    onClick={() => void handleLiveWidgetToggle()}
+                  />
+                )}
+                {canRestoreAutoPause && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={RotateCcw}
+                    loading={busyKey === 'live-undo'}
+                    disabled={busyKey !== null && busyKey !== 'live-undo'}
+                    data-tip={t('focus.autoPauseRestore', { mins: restoreMins })}
+                    data-tip-side="top"
+                    onClick={() => void handleLiveUndoAutoPause()}
+                  >
+                    {t('focus.autoPauseRestoreShort')}
+                  </Button>
+                )}
                 <Button size="sm" variant="secondary" icon={snap.status === 'running' ? Pause : Play} loading={busyKey === 'live-toggle'} onClick={() => void handleLiveToggle()}>
                   {snap.status === 'running' ? t('focus.pause') : t('focus.resume')}
                 </Button>

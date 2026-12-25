@@ -14,6 +14,7 @@ use tauri::AppHandle;
 
 use crate::focus::model::FocusActivitySliceRow;
 use crate::focus::review::{load_rule_context, resolve_verdict, ActivityVerdict, RuleContext};
+use crate::focus::stasis::{self, StasisEval};
 use crate::platform::{self, ActiveWindowSample, ForegroundWatchGuard};
 use crate::screen_record::{privacy_guard, rules::parse_window_title};
 use crate::state::state;
@@ -22,6 +23,7 @@ use crate::storage::{focus as repo, now_ms};
 const DISTRACT_DEBOUNCE: Duration = Duration::from_secs(5);
 const STANDALONE_HEARTBEAT: Duration = Duration::from_secs(3);
 const AUDIO_PROBE_INTERVAL: Duration = Duration::from_secs(10);
+const WIDGET_FS_CHECK_INTERVAL: Duration = Duration::from_millis(1_200);
 const MAX_STEP_MS: i64 = 15_000;
 const PRIVACY_CACHE_TTL: Duration = Duration::from_secs(60);
 
@@ -93,6 +95,70 @@ impl StaticIdleTracker {
         }
     }
 
+    /// 结合视觉静止探测与音频保活双门控，返回 `Some((frozen_since_ms, reason))`。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_with_stasis(
+        &self,
+        stasis: StasisEval,
+        now_mono: Instant,
+        now_wall: i64,
+        idle_ms: i64,
+        threshold_ms: i64,
+        open_span_start_ms: i64,
+        is_locked_or_inactive: bool,
+    ) -> Option<(i64, &'static str)> {
+        if threshold_ms <= 0 {
+            return None;
+        }
+        match stasis {
+            StasisEval::Active | StasisEval::ActiveMotion | StasisEval::PendingBaseline => None,
+            StasisEval::StaticFallback => self
+                .evaluate_auto_pause(
+                    now_mono,
+                    now_wall,
+                    idle_ms,
+                    threshold_ms,
+                    open_span_start_ms,
+                    is_locked_or_inactive,
+                )
+                .map(|frozen| {
+                    let reason = if is_locked_or_inactive {
+                        "screen_locked"
+                    } else {
+                        "auto_static_5m"
+                    };
+                    (frozen, reason)
+                }),
+            StasisEval::VerifiedStatic {
+                since_mono,
+                since_wall_ms,
+            } => {
+                let audio_silent_ms = self
+                    .last_audio_alive_mono
+                    .map(|t| now_mono.saturating_duration_since(t).as_millis() as i64)
+                    .unwrap_or(i64::MAX);
+                let visual_static_ms = now_mono
+                    .saturating_duration_since(since_mono)
+                    .as_millis() as i64;
+                let unchanged_ms = now_mono
+                    .saturating_duration_since(self.last_change_mono)
+                    .as_millis() as i64;
+                let effective_stasis_ms = idle_ms
+                    .min(visual_static_ms)
+                    .min(audio_silent_ms)
+                    .min(unchanged_ms);
+                if effective_stasis_ms >= threshold_ms {
+                    let frozen = since_wall_ms
+                        .max(now_wall.saturating_sub(effective_stasis_ms))
+                        .max(open_span_start_ms);
+                    Some((frozen, "auto_static_5m"))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
     /// 返回 `Some(frozen_since_ms)` 表示应触发静态/离开自动暂停。
     pub(crate) fn evaluate_auto_pause(
         &self,
@@ -128,7 +194,7 @@ struct ObservationState {
     distract_since: Option<Instant>,
     rule_cache_gen: u64,
     cached_rules: Option<RuleContext>,
-    privacy_cache: HashMap<String, (Instant, bool)>,
+    privacy_cache: HashMap<String, (Instant, bool, bool)>,
 }
 
 impl Default for ObservationState {
@@ -160,6 +226,22 @@ struct WatcherControl {
 static OBS: OnceLock<Mutex<ObservationState>> = OnceLock::new();
 static RULE_CACHE_GEN: AtomicU64 = AtomicU64::new(1);
 static WATCHER: OnceLock<WatcherControl> = OnceLock::new();
+static LAST_WIDGET_FS_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn maybe_check_widget_fullscreen(app: &AppHandle, now_mono: Instant) {
+    let due = {
+        let mut last = LAST_WIDGET_FS_CHECK.lock();
+        if last.is_none_or(|t| now_mono.saturating_duration_since(t) >= WIDGET_FS_CHECK_INTERVAL) {
+            *last = Some(now_mono);
+            true
+        } else {
+            false
+        }
+    };
+    if due {
+        super::widget::on_foreground_changed(app);
+    }
+}
 
 fn obs() -> &'static Mutex<ObservationState> {
     OBS.get_or_init(|| Mutex::new(ObservationState::default()))
@@ -189,13 +271,17 @@ pub(crate) fn invalidate_rule_cache() {
 }
 
 pub(crate) fn reset_session_tracking() {
-    let mut o = obs().lock();
-    o.session_id.clear();
-    o.last_obs_mono = None;
-    o.prev_win = None;
-    o.idle = StaticIdleTracker::new(Instant::now());
-    o.distract_since = None;
-    o.cached_rules = None;
+    {
+        let mut o = obs().lock();
+        o.session_id.clear();
+        o.last_obs_mono = None;
+        o.prev_win = None;
+        o.idle = StaticIdleTracker::new(Instant::now());
+        o.distract_since = None;
+        o.cached_rules = None;
+    }
+    stasis::reset();
+    *LAST_WIDGET_FS_CHECK.lock() = None;
 }
 
 /// 暂停 / 结束 / 切会话前把驻留在内存中的尾段活跃窗口切片落盘，避免丢失最后一段停留。
@@ -233,33 +319,38 @@ pub(crate) fn flush_active_slice(app: &AppHandle, session_id: &str, now_wall: i6
 /// 由 `screen_record/tracker_loop.rs`（`if is_away` 之前）及独立监听线程共同调用。
 /// 非专注运行态下仅做一次无锁原子读即刻返回。
 pub fn on_tracker_observation(app: &AppHandle, sample: &ActiveWindowSample) {
+    if !super::service::has_active_session() {
+        return;
+    }
+    let now_mono = Instant::now();
+    maybe_check_widget_fullscreen(app, now_mono);
     if !super::service::is_running() {
         return;
     }
+    super::service::maybe_chime_overtime(app);
     let Some(ctx) = super::service::running_tracker_context() else {
         return;
     };
 
-    let now_mono = Instant::now();
     let now_wall = now_ms();
     let exe_lower = sample.exe_key.trim().to_ascii_lowercase();
     let cur_inactive = sample.is_locked_or_inactive || exe_lower.is_empty();
     let cur_gen = RULE_CACHE_GEN.load(Ordering::Acquire);
 
     // 0. 缓存命中检查（绝不持 OBS 锁跨 DB 查询）
-    let (need_rules, cached_ignored) = {
+    let (need_rules, cached_privacy) = {
         let o = obs().lock();
         let need_rules = o.session_id != ctx.session_id
             || o.cached_rules.is_none()
             || o.rule_cache_gen != cur_gen;
-        let cached_ignored = if exe_lower.is_empty() {
-            Some(false)
+        let cached_privacy = if exe_lower.is_empty() {
+            Some((false, false))
         } else {
-            o.privacy_cache.get(&exe_lower).and_then(|&(ts, val)| {
-                (now_mono.saturating_duration_since(ts) < PRIVACY_CACHE_TTL).then_some(val)
+            o.privacy_cache.get(&exe_lower).and_then(|&(ts, ign, trk)| {
+                (now_mono.saturating_duration_since(ts) < PRIVACY_CACHE_TTL).then_some((ign, trk))
             })
         };
-        (need_rules, cached_ignored)
+        (need_rules, cached_privacy)
     };
 
     let fetched_rules = if need_rules {
@@ -277,21 +368,23 @@ pub fn on_tracker_observation(app: &AppHandle, sample: &ActiveWindowSample) {
         None
     };
 
-    let is_ignored = match cached_ignored {
+    let (is_ignored, is_track_only) = match cached_privacy {
         Some(v) => v,
-        None => query_sr_app_ignored(app, &exe_lower),
+        None => query_sr_app_privacy(app, &exe_lower),
     };
     let cur_private =
         privacy_guard::is_private_session_window(&sample.exe_key, &sample.title, true) || is_ignored;
+    let forbid_capture = cur_private || is_track_only;
     let idle_ms = i64::from(sample.idle_ms);
 
-    let (step_ms, slice_target, need_audio_probe, mut frozen_since_opt, rule_ctx) = {
+    let (step_ms, slice_target, reset_stasis, need_audio_probe, rule_ctx) = {
         let mut o = obs().lock();
-        if cached_ignored.is_none() && !exe_lower.is_empty() {
+        if cached_privacy.is_none() && !exe_lower.is_empty() {
             if o.privacy_cache.len() > 256 {
                 o.privacy_cache.clear();
             }
-            o.privacy_cache.insert(exe_lower.clone(), (now_mono, is_ignored));
+            o.privacy_cache
+                .insert(exe_lower.clone(), (now_mono, is_ignored, is_track_only));
         }
 
         let new_session = o.session_id != ctx.session_id;
@@ -340,6 +433,7 @@ pub fn on_tracker_observation(app: &AppHandle, sample: &ActiveWindowSample) {
         if ctx.auto_pause_static_ms <= 0 || idle_ms < ctx.auto_pause_static_ms {
             o.idle.on_input_active();
         }
+        let reset_stasis = new_session || !same_state || ctx.auto_pause_static_ms <= 0;
 
         if cur_inactive {
             o.prev_win = None;
@@ -364,10 +458,36 @@ pub fn on_tracker_observation(app: &AppHandle, sample: &ActiveWindowSample) {
             ctx.audio_keeps_alive,
             sample.is_locked_or_inactive,
         );
-        let frozen_since_opt = if need_audio_probe {
-            None
-        } else {
-            o.idle.evaluate_auto_pause(
+        (step_ms, slice_target, reset_stasis, need_audio_probe, o.cached_rules.clone())
+    };
+
+    // 1. 双门控静态画面 / 离开自动暂停检测（绝不持 OBS 锁调用抓屏或 WASAPI）
+    if reset_stasis {
+        stasis::reset();
+    }
+    let stasis_eval = if ctx.auto_pause_static_ms > 0 {
+        stasis::evaluate_global(sample, forbid_capture, idle_ms, now_mono, now_wall)
+    } else {
+        StasisEval::Active
+    };
+    let audio_active_opt = if need_audio_probe
+        && matches!(
+            stasis_eval,
+            StasisEval::StaticFallback | StasisEval::VerifiedStatic { .. }
+        )
+    {
+        Some(!platform::list_active_audio_apps().is_empty())
+    } else {
+        None
+    };
+    let pause_trigger = {
+        let mut o = obs().lock();
+        if o.session_id == ctx.session_id {
+            if let Some(audio_active) = audio_active_opt {
+                o.idle.record_audio_probe(now_mono, audio_active);
+            }
+            o.idle.evaluate_with_stasis(
+                stasis_eval,
                 now_mono,
                 now_wall,
                 idle_ms,
@@ -375,28 +495,12 @@ pub fn on_tracker_observation(app: &AppHandle, sample: &ActiveWindowSample) {
                 ctx.open_span_start_ms,
                 sample.is_locked_or_inactive,
             )
-        };
-        (step_ms, slice_target, need_audio_probe, frozen_since_opt, o.cached_rules.clone())
-    };
-
-    // 1. 静态画面 / 离开自动暂停检测（每 10s 节流查一次活跃音频，绝不持锁调用 WASAPI）
-    if need_audio_probe {
-        let audio_active = !platform::list_active_audio_apps().is_empty();
-        let mut o = obs().lock();
-        if o.session_id == ctx.session_id {
-            o.idle.record_audio_probe(now_mono, audio_active);
-            frozen_since_opt = o.idle.evaluate_auto_pause(
-                now_mono,
-                now_wall,
-                idle_ms,
-                ctx.auto_pause_static_ms,
-                ctx.open_span_start_ms,
-                sample.is_locked_or_inactive,
-            );
+        } else {
+            None
         }
-    }
-    if let Some(static_frozen_since) = frozen_since_opt {
-        let reason = if sample.is_locked_or_inactive { "screen_locked" } else { "static_idle" };
+    };
+    if let Some((static_frozen_since, reason)) = pause_trigger {
+        stasis::reset();
         super::service::trigger_auto_pause(app, &ctx.session_id, static_frozen_since, now_wall, reason);
         return;
     }
@@ -481,20 +585,23 @@ fn build_slice(
     }
 }
 
-fn query_sr_app_ignored(app: &AppHandle, exe_lower: &str) -> bool {
+fn query_sr_app_privacy(app: &AppHandle, exe_lower: &str) -> (bool, bool) {
     state(app).db.with_read(|c| {
         let mode: Option<String> = c.query_row(
             "SELECT privacy_mode FROM sr_apps WHERE exe_key = ?1 LIMIT 1",
             [exe_lower], |r| r.get(0),
         ).optional()?;
-        Ok(mode.as_deref() == Some("ignore"))
-    }).unwrap_or(false)
+        Ok((
+            mode.as_deref() == Some("ignore"),
+            mode.as_deref() == Some("track_only"),
+        ))
+    }).unwrap_or((false, false))
 }
 
 /// 根据当前专注状态、屏幕时间开关与平台能力同步独立轻量监听线程（静息 0 Hz）。
 pub(crate) fn sync_standalone_watcher(app: &AppHandle) {
     let want = !super::service::is_shutting_down()
-        && super::service::is_running()
+        && super::service::has_active_session()
         && !state(app).with_settings(|s| s.screen_record.enabled)
         && platform::supports_focus_activity_tracking();
     if want { start_standalone_watcher(app); } else { stop_standalone_watcher(); }
@@ -516,7 +623,7 @@ fn start_standalone_watcher(app: &AppHandle) {
         let _ = h.join();
     }
     *w.thread_id.lock() = None;
-    if super::service::is_shutting_down() || !super::service::is_running() {
+    if super::service::is_shutting_down() || !super::service::has_active_session() {
         w.running.store(false, Ordering::SeqCst);
         w.exiting.store(false, Ordering::SeqCst);
         return;
@@ -576,7 +683,7 @@ fn standalone_loop(app: AppHandle) {
 
     while !w.stop.load(Ordering::Acquire) {
         if super::service::is_shutting_down()
-            || !super::service::is_running()
+            || !super::service::has_active_session()
             || state(&app).with_settings(|s| s.screen_record.enabled)
         {
             break;

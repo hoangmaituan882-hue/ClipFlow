@@ -83,6 +83,7 @@ static LAST_WHEEL_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_DRAG_MS: AtomicU64 = AtomicU64::new(0);
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 static HIT_RECTS: Mutex<HitRects> = Mutex::new(HitRects { pill: ScreenRect { left: 0, top: 0, right: 0, bottom: 0 }, left_orbit: None, right_orbit: None });
+static LAST_RECT: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
 static EVENT_CB: OnceLock<Mutex<Option<EventCallback>>> = OnceLock::new();
 static PENDING_SPEC: OnceLock<Mutex<Option<NativeIslandPillSpec>>> = OnceLock::new();
 static PENDING_VOLUME: OnceLock<Mutex<Option<NativeIslandVolumeSpec>>> = OnceLock::new();
@@ -260,6 +261,7 @@ impl IslandPillState {
             .and_then(|k| spec.ticker_slots.iter().position(|s| s.key == k)).unwrap_or(0);
         (self.spec, self.layout) = (Some(spec), Some(layout));
         *HIT_RECTS.lock() = layout.hit_rects;
+        *LAST_RECT.lock() = Some((layout.win_x, layout.win_y, layout.win_w as i32, layout.win_h as i32));
 
         if self.render_and_present().is_err() { self.hide_inner(); return None; }
         self.logical_visible = true;
@@ -386,6 +388,7 @@ impl IslandPillState {
         (self.logical_visible, self.capture_hidden) = (false, false);
         let _ = pending_volume_slot().lock().take();
         *HIT_RECTS.lock() = HitRects::default();
+        *LAST_RECT.lock() = None;
         LAST_DRAG_MS.store(0, Ordering::SeqCst);
     }
 }
@@ -458,6 +461,11 @@ pub fn set_hidden_for_capture(hidden: bool) {
 
 /// 原生灵动岛药丸当前是否可见（任意线程可读）。
 pub fn is_visible() -> bool { VISIBLE.load(Ordering::SeqCst) }
+/// 原生灵动岛静息药丸当前窗口在虚拟桌面上的物理像素矩形 `(x, y, w, h)`（隐藏时为 `None`）。
+pub fn current_screen_rect() -> Option<(i32, i32, i32, i32)> {
+    if !VISIBLE.load(Ordering::SeqCst) { return None; }
+    *LAST_RECT.lock()
+}
 /// 原生灵动岛药丸当前活跃 DIB 像素字节数（任意线程可读，隐藏为 0）。
 pub fn memory_bytes() -> u64 { LIVE_BYTES.load(Ordering::Relaxed) }
 /// 在已显示的原生灵动岛药丸上触发 400ms 高光描边脉动（任意线程可调，零 WebView2 唤醒）。
@@ -592,6 +600,7 @@ unsafe extern "system" fn island_pill_wndproc(hwnd: HWND, msg: u32, wparam: WPAR
             SURFACE_HWND.store(0, Ordering::SeqCst); LIVE_BYTES.store(0, Ordering::Relaxed);
             for f in [&TRACKING_LEAVE, &VISIBLE, &PENDING_PULSE, &HIDDEN_FOR_CAPTURE] { f.store(false, Ordering::SeqCst); }
             *HIT_RECTS.lock() = HitRects::default();
+            *LAST_RECT.lock() = None;
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }; // SAFETY: 转发默认窗口过程。
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }, // SAFETY: 转发默认窗口过程。

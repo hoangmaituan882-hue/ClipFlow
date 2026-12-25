@@ -9,8 +9,8 @@ use super::blocking;
 use crate::error::{AppError, AppResult};
 use crate::focus::{
     self, FocusCategory, FocusCategoryInput, FocusCategoryRule, FocusCategoryRuleInput,
-    FocusFinishResult, FocusRecentPreset, FocusReviewReport, FocusSessionSummary, FocusStartInput,
-    FocusTimerSnapshot,
+    FocusFinishResult, FocusInsightsReport, FocusRecentPreset, FocusReviewReport,
+    FocusSessionSummary, FocusStartInput, FocusTimerSnapshot,
 };
 use crate::hotkeys::{self, HotkeyAction};
 
@@ -182,6 +182,20 @@ pub async fn focus_recent_presets(
     limit: Option<usize>,
 ) -> AppResult<Vec<FocusRecentPreset>> {
     blocking(move || focus::list_recent_presets(&app, limit.unwrap_or(8))).await
+}
+
+#[tauri::command]
+pub async fn focus_toggle_widget_popout(app: AppHandle) -> AppResult<FocusTimerSnapshot> {
+    blocking(move || Ok(focus::widget::toggle_popout(&app))).await
+}
+
+#[tauri::command]
+pub async fn focus_insights(
+    app: AppHandle,
+    days: Option<u32>,
+    category_id: Option<String>,
+) -> AppResult<FocusInsightsReport> {
+    blocking(move || focus::build_insights(&app, days.unwrap_or(7), category_id.as_deref())).await
 }
 
 /// 工具箱一键动作（延时截图 / 贴图 / 输入翻译 / AI）。

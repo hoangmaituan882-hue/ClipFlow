@@ -2,6 +2,9 @@
 
 use std::time::{Duration, Instant};
 
+use chrono::{Local, TimeZone};
+
+use crate::focus::insights::build_insights_conn;
 use crate::focus::light_tracker::StaticIdleTracker;
 use crate::focus::model::{
     compute_span_totals, parse_hex_rgb, FocusActivitySliceRow, FocusCategoryInput,
@@ -12,6 +15,7 @@ use crate::focus::review::{
     ActivityVerdict,
 };
 use crate::focus::service::normalize_task_title;
+use crate::focus::stasis::{build_ignore_mask, is_visually_changed, StasisEval, VisualFingerprint};
 use crate::focus::recover_stale_sessions_conn;
 use crate::settings::Settings;
 use crate::storage::{focus as repo, Db};
@@ -122,6 +126,7 @@ fn spans_atomic_pause_resume_undo_and_crash_recovery() {
         assert_eq!(rec.0.status, "auto_paused");
         assert_eq!(rec.0.auto_pause_count, 1);
         let undo = rec.2.unwrap();
+        assert_eq!(undo.reason, "app_restart");
         assert_eq!(undo.frozen_since_ms, 70_000);
         assert_eq!(undo.retro_ms, 430_000);
 
@@ -568,6 +573,199 @@ fn undo_auto_pause_retro_only_splits_open_span_and_resumes() {
         assert_eq!(totals.net_focus_ms, 650_000); // 300s + 300s + 50s
         assert_eq!(totals.manual_pause_ms, 200_000); // 700s..900s
         assert_eq!(totals.auto_pause_ms, 0);
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn make_fp(grid: [u8; 272], bounds: (i32, i32, i32, i32)) -> VisualFingerprint {
+    VisualFingerprint {
+        ts_ms: 0,
+        captured_mono: Instant::now(),
+        monitor_bounds: bounds,
+        hash: crate::screen_record::dedupe::dhash_from_grid(&grid),
+        grid,
+    }
+}
+
+#[test]
+fn stasis_ignore_mask_masks_taskbar_and_widget_and_distinguishes_motion() {
+    let bounds = (0, 0, 1920, 1080);
+    let widget = (1680, 20, 220, 44);
+    let pill = (840, 0, 240, 36);
+    let mask = build_ignore_mask(bounds, Some(widget), Some(pill));
+
+    // 底行任务栏全部 17 格必须被遮罩
+    for col in 0..17 {
+        assert!(mask[15 * 17 + col], "bottom row col {col} must be masked");
+    }
+    // 右上角悬浮小组件与顶部中央原生灵动岛药丸覆盖的网格必须被遮罩，中心区保持未遮罩
+    assert!(mask[15]);
+    assert!(mask[16]);
+    assert!(mask[8]);
+    assert!(!mask[7 * 17 + 8]);
+
+    // 负坐标副屏同样准确遮罩
+    let neg_mask = build_ignore_mask((-1920, 0, 1920, 1080), Some((-240, 20, 220, 44)), None);
+    assert!(neg_mask[15]);
+    assert!(neg_mask[16]);
+    assert!(!neg_mask[7 * 17 + 8]);
+
+    let base_grid = [120u8; 272];
+    let base_fp = make_fp(base_grid, bounds);
+
+    // 1. 仅底行任务栏时钟跳秒 + 小组件区域跳秒 + 1 格光标闪烁 => 必须判定静止
+    let mut static_grid = base_grid;
+    for col in 0..17 {
+        static_grid[15 * 17 + col] = 240;
+    }
+    static_grid[15] = 10;
+    static_grid[16] = 250;
+    static_grid[5 * 17 + 5] = 200; // 单格光标闪烁 (< 4 格)
+    assert!(!is_visually_changed(&base_fp, &make_fp(static_grid, bounds), &mask));
+
+    // 2. 未遮罩区域视频播放（>= 4 格亮度变化 >= 18）=> 必须判定动态
+    let mut video_grid = base_grid;
+    for col in 4..10 {
+        video_grid[6 * 17 + col] = 180;
+    }
+    assert!(is_visually_changed(&base_fp, &make_fp(video_grid, bounds), &mask));
+
+    // 3. 双门控评估：视频播放中 ActiveMotion 绝不误暂停；视频结束后静止满 5 分钟准确回溯至定格锚点
+    let t0 = Instant::now();
+    let wall0 = 10_000_000i64;
+    let threshold = 300_000i64;
+    let mut tracker = StaticIdleTracker::new(t0);
+    let t7m = t0 + Duration::from_secs(420);
+    assert_eq!(
+        tracker.evaluate_with_stasis(StasisEval::ActiveMotion, t7m, wall0 + 420_000, 420_000, threshold, wall0, false),
+        None
+    );
+    let t12m = t0 + Duration::from_secs(720);
+    assert_eq!(
+        tracker.evaluate_with_stasis(
+            StasisEval::VerifiedStatic { since_mono: t7m, since_wall_ms: wall0 + 420_000 },
+            t12m, wall0 + 720_000, 720_000, threshold, wall0, false
+        ),
+        Some((wall0 + 420_000, "auto_static_5m"))
+    );
+    // 音频仍在播放时即使视觉静止也不暂停
+    tracker.record_audio_probe(t12m - Duration::from_secs(10), true);
+    assert_eq!(
+        tracker.evaluate_with_stasis(
+            StasisEval::VerifiedStatic { since_mono: t7m, since_wall_ms: wall0 + 420_000 },
+            t12m, wall0 + 720_000, 720_000, threshold, wall0, false
+        ),
+        None
+    );
+}
+
+#[test]
+fn insights_aggregates_recurring_distractors_peak_hour_and_two_level_categories() {
+    let db = Db::open_in_memory().unwrap();
+    db.with(|c| {
+        repo::ensure_default_categories(c)?;
+
+        // 构造本地时区 2026-06-15 20:10 / 20:40 / 10:15 三个已完成会话 + 1 个 20 天前会话
+        let local_ms = |y: i32, m: u32, d: u32, h: u32, min: u32| -> i64 {
+            Local.with_ymd_and_hms(y, m, d, h, min, 0).single().unwrap().timestamp_millis()
+        };
+        let t_now = local_ms(2026, 6, 15, 22, 0);
+        let t_s1 = local_ms(2026, 6, 15, 20, 10);
+        let t_s2 = local_ms(2026, 6, 15, 20, 40);
+        let t_s3 = local_ms(2026, 6, 14, 10, 15);
+        let t_old = local_ms(2026, 5, 20, 15, 0);
+
+        // Session 1: 日语 · 阅读，20m 专注 + 1m 手动暂停；内含 2 次微博分心（各 1m，间隔 2m > 15s）
+        let mut s1 = make_session("ins_s1", Some("cat_jp"), Some("sub_jp_read"), t_s1);
+        s1.category_name_snapshot = Some("日语".into());
+        s1.subcategory_name_snapshot = Some("阅读".into());
+        repo::create_session_with_span(c, &s1)?;
+        repo::pause_open_span(c, "ins_s1", "manual_pause", None, t_s1 + 600_000, None, None)?;
+        repo::resume_with_new_span(c, "ins_s1", t_s1 + 660_000)?;
+        repo::finish_session(c, "ins_s1", "completed", t_s1 + 1_260_000, None)?;
+        for (a, b, exe, disp, title, dom) in [
+            (0, 60_000, "chrome.exe", "Chrome", "热搜 - 微博", Some("weibo.com")),
+            (180_000, 240_000, "chrome.exe", "Chrome", "热搜 - 微博", Some("weibo.com")),
+        ] {
+            repo::append_or_merge_activity_slice(c, &FocusActivitySliceRow {
+                session_id: "ins_s1".into(), start_ms: t_s1 + a, end_ms: t_s1 + b,
+                app_id: None, title_id: None, exe_key: exe.into(), display_name: disp.into(),
+                subwindow_name: title.into(), domain: dom.map(str::to_string), is_private: false,
+            })?;
+        }
+
+        // Session 2: 日语 · 听力，20m 专注；内含 3m 微博分心 + 1m 抖音分心
+        let mut s2 = make_session("ins_s2", Some("cat_jp"), Some("sub_jp_listen"), t_s2);
+        s2.category_name_snapshot = Some("日语".into());
+        s2.subcategory_name_snapshot = Some("听力".into());
+        repo::create_session_with_span(c, &s2)?;
+        repo::finish_session(c, "ins_s2", "completed", t_s2 + 1_200_000, None)?;
+        for (a, b, title, dom) in [
+            (0, 180_000, "微博首页", "weibo.com"),
+            (300_000, 360_000, "推荐 - 抖音", "douyin.com"),
+        ] {
+            repo::append_or_merge_activity_slice(c, &FocusActivitySliceRow {
+                session_id: "ins_s2".into(), start_ms: t_s2 + a, end_ms: t_s2 + b,
+                app_id: None, title_id: None, exe_key: "chrome.exe".into(), display_name: "Chrome".into(),
+                subwindow_name: title.into(), domain: Some(dom.into()), is_private: false,
+            })?;
+        }
+
+        // Session 3: 工作 · 编码，30m 专注；内含 1m 抖音分心
+        let mut s3 = make_session("ins_s3", Some("cat_work"), Some("sub_work_code"), t_s3);
+        s3.category_name_snapshot = Some("工作".into());
+        s3.subcategory_name_snapshot = Some("编码".into());
+        repo::create_session_with_span(c, &s3)?;
+        repo::finish_session(c, "ins_s3", "completed", t_s3 + 1_800_000, None)?;
+        repo::append_or_merge_activity_slice(c, &FocusActivitySliceRow {
+            session_id: "ins_s3".into(), start_ms: t_s3, end_ms: t_s3 + 60_000,
+            app_id: None, title_id: None, exe_key: "chrome.exe".into(), display_name: "Chrome".into(),
+            subwindow_name: "推荐 - 抖音".into(), domain: Some("douyin.com".into()), is_private: false,
+        })?;
+
+        // Session 4: 20 天前已完成，近 7 天应排除，近 30 天应包含
+        let s_old = make_session("ins_old", Some("cat_work"), Some("sub_work_code"), t_old);
+        repo::create_session_with_span(c, &s_old)?;
+        repo::finish_session(c, "ins_old", "completed", t_old + 600_000, None)?;
+
+        let rep7 = build_insights_conn(c, 7, None, false, false, t_now)?;
+        assert_eq!(rep7.days, 7);
+        assert_eq!(rep7.total_sessions, 3);
+        assert_eq!(rep7.total_net_focus_ms, 4_200_000); // 20m + 20m + 30m
+        assert_eq!(rep7.total_distracted_ms, 420_000);  // 2m + 4m + 1m
+        assert_eq!(rep7.total_paused_ms, 60_000);       // 1m
+        assert!((rep7.avg_focus_rate - 0.9).abs() < 1e-4);
+
+        assert_eq!(rep7.top_distractors.len(), 2);
+        let top0 = &rep7.top_distractors[0];
+        assert_eq!(top0.key, "domain:weibo.com");
+        assert_eq!(top0.total_ms, 300_000);
+        assert_eq!(top0.total_visits, 3);
+        assert_eq!(top0.session_count, 2);
+        assert_eq!(top0.total_sessions, 3);
+        assert_eq!(top0.peak_hour_range.as_deref(), Some("20:00\u{2013}22:00"));
+
+        let top1 = &rep7.top_distractors[1];
+        assert_eq!(top1.key, "domain:douyin.com");
+        assert_eq!(top1.total_ms, 120_000);
+        assert_eq!(top1.session_count, 2);
+
+        // 两级分类汇总：日语(40m, 2 sessions, 2 subs) 排在 工作(30m, 1 session, 1 sub) 之前
+        assert_eq!(rep7.category_breakdown.len(), 2);
+        assert_eq!(rep7.category_breakdown[0].id.as_deref(), Some("cat_jp"));
+        assert_eq!(rep7.category_breakdown[0].total_focus_ms, 2_400_000);
+        assert_eq!(rep7.category_breakdown[0].session_count, 2);
+        assert_eq!(rep7.category_breakdown[0].subcategories.len(), 2);
+        assert_eq!(rep7.category_breakdown[1].id.as_deref(), Some("cat_work"));
+        assert_eq!(rep7.category_breakdown[1].total_focus_ms, 1_800_000);
+        assert_eq!(rep7.category_breakdown[1].subcategories[0].id.as_deref(), Some("sub_work_code"));
+
+        // 按分类筛选与 30 天范围
+        let rep_jp = build_insights_conn(c, 7, Some("cat_jp"), false, false, t_now)?;
+        assert_eq!(rep_jp.total_sessions, 2);
+        let rep30 = build_insights_conn(c, 30, None, false, false, t_now)?;
+        assert_eq!(rep30.total_sessions, 4);
         Ok(())
     })
     .unwrap();
